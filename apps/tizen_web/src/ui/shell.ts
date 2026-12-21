@@ -116,7 +116,7 @@ export abstract class MainScreen implements Screen {
       if (id !== '__anonymous__') { this.ctx.selectProfile(id); return; }
       if (this.ctx.core.raw.anonymous?.()) this.ctx.setAnonymous?.(false);
       else this.ctx.modal.confirm(tr('anonymous.description'), () => this.ctx.setAnonymous?.(true), undefined, true);
-    });
+    }, () => this.ctx.discardHomeLink?.());
   }
 
   private paintMenu(): void {

@@ -23,7 +23,7 @@ class ThinCoreBridge(
     private val onMark: (String) -> Unit = {},
     /** Mudança de progresso/voto/favorito/histórico: atualiza o Watch Next e o canal da tela inicial em segundo plano. */
     private val onHomeDirty: () -> Unit = {},
-    /** Manipulador de deep link da tela inicial (`take_home_link`, `resolve_home_link`). */
+    /** Manipulador de deep link da tela inicial. */
     private val homeHandler: ((String, String) -> String?)? = null,
 ) {
     constructor(
@@ -47,6 +47,9 @@ class ThinCoreBridge(
         if (method == "home_refresh") {
             onHomeDirty()
             return "u"
+        }
+        if (method == "discard_home_link") {
+            return homeHandler?.invoke(method, argsJson) ?: "b0"
         }
         if (method == "take_home_link" || method == "resolve_home_link") {
             return homeHandler?.invoke(method, argsJson) ?: if (method == "take_home_link") "s" else "s{\"status\":\"unavailable\"}"

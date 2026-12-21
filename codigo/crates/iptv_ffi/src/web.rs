@@ -1318,7 +1318,12 @@ impl Engine {
                 self.forget_web_caches();
                 undef()
             }
-            "verify_current_profile_access" => b(self.verify_current_profile_access(arg_pid(a, 0)?, arg_str(a, 1)).unwrap_or(false)),
+            "verify_current_profile_access" => {
+                if self.rt.pending_profile_id().is_some() {
+                    return Ok(b(false));
+                }
+                b(self.verify_current_profile_access(arg_pid(a, 0)?, arg_str(a, 1)).unwrap_or(false))
+            }
             "sensitive_allowed" => b(self.web_sensitive_allowed()),
             "unlock" => {
                 let ok = self.verify_pin(arg_str(a, 0)).unwrap_or(false);
@@ -1614,17 +1619,26 @@ impl Engine {
                 undef()
             }
             "set_recommendation_watched" => {
-                if self.rt.pending_profile_id().is_some() {
+                let ticket = self.rt.access_ticket();
+                if self.rt.pending_profile_id().is_some() || self.anonymous() {
                     return Ok(undef());
                 }
                 let id = arg_str(a, 0);
                 let on = arg_bool(a, 1);
-                if let Some(m) = self.web_lookup(&id).filter(|m| self.web_item_visible(m)) {
-                    if !self.anonymous() {
-                        // Igual ao wasm (`recommendation_history`): nunca marca todos os episódios da série.
-                        self.set_watched(m.kind, m.source_id, m.id, on, m.duration_secs)
-                            .map_err(|e| e.to_string())?;
-                    }
+                let Some(m) = self.web_lookup(&id).filter(|m| self.web_item_visible(m)) else {
+                    return Ok(undef());
+                };
+                let _guard = self.rt.profile_guard();
+                if !self.rt.access_ticket_valid(ticket) || self.anonymous() {
+                    return Ok(undef());
+                }
+                if m.kind == MediaKind::Series {
+                    let pid = self.profile_id();
+                    self.rt.write(|st| st.set_recommendation_series_watched(pid, &m.source_id, &m.id, on))
+                        .map_err(|e| e.to_string())?;
+                } else {
+                    self.set_watched(m.kind, m.source_id, m.id, on, m.duration_secs)
+                        .map_err(|e| e.to_string())?;
                 }
                 undef()
             }
@@ -1689,18 +1703,23 @@ impl Engine {
                 b(next)
             }
             "set_favorites_batch" => {
+                let ticket = self.rt.access_ticket();
                 if self.rt.pending_profile_id().is_some() {
                     return Err("PIN necessário".into());
                 }
                 let ids: Vec<String> = serde_json::from_str(&arg_str(a, 0)).map_err(|e| format!("ids inválidos: {e}"))?;
                 let on = arg_bool(a, 1);
-                let refs: Vec<FavoriteRef> = ids
+                let refs = ids
                     .into_iter()
-                    .filter_map(|id| self.web_lookup(&id).filter(|m| self.web_item_visible(m)))
-                    .map(|m| FavoriteRef { source_id: m.source_id, kind: m.kind, item_id: m.id })
-                    .collect();
+                    .map(|id| {
+                        self.web_lookup(&id)
+                            .filter(|m| self.web_item_visible(m))
+                            .map(|m| FavoriteRef { source_id: m.source_id, kind: m.kind, item_id: m.id })
+                            .ok_or("item indisponível")
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
                 if !refs.is_empty() {
-                    self.set_favorites_batch(refs, on).map_err(|e| e.to_string())?;
+                    self.set_favorites_batch_with_access(refs, on, Some(ticket)).map_err(|e| e.to_string())?;
                 }
                 undef()
             }

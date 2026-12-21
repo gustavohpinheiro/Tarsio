@@ -2450,7 +2450,9 @@ fn home_candidates_bloqueia_m3u_entre_listas_e_paridade_wasm() {
 #EXTINF:-1 group-title=\"Livres\",Filme Aberto A (2020)\nhttps://a.invalid/m/open1.mp4\n\
 #EXTINF:-1 group-title=\"Adultos\",Filme Restrito A (2020)\nhttps://a.invalid/m/priv1.mp4\n\
 #EXTINF:-1 group-title=\"Series\",Minha Serie (2021) S01E01\nhttps://a.invalid/s/e1.mp4\n\
-#EXTINF:-1 group-title=\"Series\",Minha Serie (2021) S01E02\nhttps://a.invalid/s/e2.mp4\n";
+#EXTINF:-1 group-title=\"Series\",Minha Serie (2021) S01E02\nhttps://a.invalid/s/e2.mp4\n\
+#EXTINF:-1 group-title=\"Series\",Outra Serie (2022) S01E01\nhttps://a.invalid/s/other1.mp4\n\
+#EXTINF:-1 group-title=\"Series\",Outra Serie (2022) S01E02\nhttps://a.invalid/s/other2.mp4\n";
     let list_b = "#EXTM3U\n\
 #EXTINF:-1 group-title=\"Livres\",Filme Aberto B (2021)\nhttps://b.invalid/m/open2.mp4\n\
 #EXTINF:-1 group-title=\"Adultos\",Filme Restrito B (2021)\nhttps://b.invalid/m/priv2.mp4\n";
@@ -2466,10 +2468,21 @@ fn home_candidates_bloqueia_m3u_entre_listas_e_paridade_wasm() {
     assert_eq!(call(&e, "toggle_vote", &format!(r#"["{vod_open}",0,1002]"#)), "n0");
     assert_eq!(call(&e, "vote", &format!(r#"["{vod_open}"]"#)), "n1");
 
-    let ser_id = json(&e, "items_page", r#"["series","",0,10]"#)["items"][0]["id"].as_str().unwrap().to_string();
+    let series = json(&e, "items_page", r#"["series","",0,10]"#);
+    let series_id = |title: &str| series["items"].as_array().unwrap().iter()
+        .find(|it| it["name"].as_str().unwrap().starts_with(title)).unwrap()["id"].as_str().unwrap();
+    let ser_id = series_id("Minha Serie");
+    let other = series_id("Outra Serie");
+    assert_eq!(call(&e, "toggle_vote", &format!(r#"["{other}",1,1003]"#)), "n1");
+    let recommends_series = || json(&e, "home_candidates", "[2000,20]")["recommendations"].as_array().unwrap()
+        .iter().any(|it| it["id"] == ser_id);
+    assert!(recommends_series());
     assert_eq!(call(&e, "set_recommendation_watched", &format!(r#"["{ser_id}",true,1003]"#)), "u");
+    assert!(!recommends_series());
     assert!(e.watched_ids(MediaKind::Episode).unwrap().is_empty(), "não deve marcar episódios ao marcar série nas recomendações");
     assert!(e.series_watch_counts().unwrap().is_empty());
+    assert_eq!(call(&e, "set_recommendation_watched", &format!(r#"["{ser_id}",false,1004]"#)), "u");
+    assert!(recommends_series());
 
     // Progresso em item restrito e em aberto; bloqueia "Adultos" na lista A e adiciona lista B com mesmo grupo
     assert_eq!(call(&e, "set_pin", r#"["1234",""]"#), "u");
@@ -2503,11 +2516,16 @@ fn home_candidates_bloqueia_m3u_entre_listas_e_paridade_wasm() {
 
     // Com auth_pending (reabertura com ask_pin_on_open), set_anonymous/set_favorites_batch lançam `x...` e vote/toggle_favorite/home_candidates recusam
     assert_eq!(call(&e, "lock_now", "[]"), "u");
+    let args = serde_json::json!([serde_json::json!([vod_open, priv_b_id]).to_string(), true]);
+    assert_eq!(call(&e, "set_favorites_batch", &args.to_string()), "xitem indisponível");
+    assert_eq!(json(&e, "favorites", "[10]"), serde_json::json!([]));
     let active = json(&e, "profiles", "[]")["active"].as_str().unwrap().parse::<i64>().unwrap();
     assert_eq!(call(&e, "set_profile_pin", &format!(r#"["{active}","1234","4321",true]"#)), "u");
     drop(e);
     let e2 = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
     assert_eq!(json(&e2, "profiles", "[]")["auth_pending"], true);
+    assert_eq!(call(&e2, "verify_current_profile_access", &format!(r#"["{active}","4321"]"#)), "b0");
+    assert_eq!(call(&e2, "verify_current_profile_access", r#"["desconhecido","4321"]"#), "b0");
     assert!(call(&e2, "set_anonymous", "[true]").starts_with('x'));
     assert!(call(&e2, "set_favorites_batch", &format!(r#"["[\"{vod_open}\"]",true]"#)).starts_with('x'));
     assert_eq!(call(&e2, "vote", &format!(r#"["{vod_open}"]"#)), "n0");
@@ -2515,4 +2533,6 @@ fn home_candidates_bloqueia_m3u_entre_listas_e_paridade_wasm() {
     let hc_pending = json(&e2, "home_candidates", r#"[2000,20]"#);
     assert!(hc_pending["continue"].as_array().unwrap().is_empty());
     assert!(hc_pending["recommendations"].as_array().unwrap().is_empty());
+    assert_eq!(call(&e2, "select_profile_with_pin", &format!(r#"["{active}","4321"]"#)), "u");
+    assert_eq!(call(&e2, "verify_current_profile_access", &format!(r#"["{active}","4321"]"#)), "b1");
 }

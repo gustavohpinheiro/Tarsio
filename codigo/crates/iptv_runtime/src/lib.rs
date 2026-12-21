@@ -535,7 +535,7 @@ impl Runtime {
 
     pub fn verify_current_profile_access(&self, id: i64, pin: &str) -> Result<bool> {
         let _gate = lock(&self.inner.profile_gate);
-        if self.snapshot().profile.id.parse::<i64>().ok() != Some(id) { return Ok(false); }
+        if self.pending_profile_id().is_some() || self.snapshot().profile.id.parse::<i64>().ok() != Some(id) { return Ok(false); }
         let st = lock(&self.inner.reader);
         if !st.has_profile_pin(id)? { return Ok(false); }
         if st.verify_profile_pin(id, pin)? { return Ok(true); }

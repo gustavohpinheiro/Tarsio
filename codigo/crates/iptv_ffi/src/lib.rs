@@ -2541,14 +2541,7 @@ impl Engine {
     }
 
     pub fn set_favorites_batch(&self, items: Vec<FavoriteRef>, on: bool) -> Res<()> {
-        let _guard = self.rt.profile_guard();
-        let pid = self.profile_id();
-        self.rt.write(|st| {
-            if items.iter().any(|item| !Self::favorite_ref_allowed(st, pid, item)) { return Err(FfiError::Invalid { detail: "item indisponível".into() }); }
-            let refs: Vec<_> = items.into_iter().map(|i| (i.source_id, i.kind.store_kind(), i.item_id)).collect();
-            st.set_favorites_batch(pid, &refs, on)?;
-            Ok(())
-        })
+        self.set_favorites_batch_with_access(items, on, None)
     }
 
     /// Voto local do perfil: -1, 0 (neutro) ou 1.
@@ -3347,6 +3340,20 @@ impl Engine {
 }
 
 impl Engine {
+    fn set_favorites_batch_with_access(&self, items: Vec<FavoriteRef>, on: bool, ticket: Option<u64>) -> Res<()> {
+        let _guard = self.rt.profile_guard();
+        if ticket.is_some_and(|ticket| !self.rt.access_ticket_valid(ticket)) {
+            return Err(FfiError::Invalid { detail: "acesso alterado".into() });
+        }
+        let pid = self.profile_id();
+        self.rt.write(|st| {
+            if items.iter().any(|item| !Self::favorite_ref_allowed(st, pid, item)) { return Err(FfiError::Invalid { detail: "item indisponível".into() }); }
+            let refs: Vec<_> = items.into_iter().map(|i| (i.source_id, i.kind.store_kind(), i.item_id)).collect();
+            st.set_favorites_batch(pid, &refs, on)?;
+            Ok(())
+        })
+    }
+
     /// Casco web fino: desbloqueia a categoria com a sessão já liberada pelo PIN (a página não reenvia o PIN).
     #[allow(dead_code)]
     pub(crate) fn unlock_category_session(&self, kind: MediaKind, category_id: &str) -> Res<()> {

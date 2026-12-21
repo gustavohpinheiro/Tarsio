@@ -449,6 +449,16 @@ DROP INDEX IF EXISTS idx_series_pos;
 CREATE INDEX idx_series_pos ON series (source_id, generation, position, rkey);
 ";
 
+const V17_SERIES_ASSISTIDAS: &str = "
+CREATE TABLE recommendation_watched_series (
+    profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    source_id TEXT NOT NULL,
+    item_key TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (profile_id, source_id, item_key)
+) WITHOUT ROWID;
+";
+
 /// Lista ordenada de migrações; a versão do esquema é o tamanho do prefixo aplicado.
 pub const MIGRATIONS: &[&str] = &[
     V1_CATALOGO,
@@ -467,6 +477,7 @@ pub const MIGRATIONS: &[&str] = &[
     V14_TKEY_VERSOES,
     V15_WEB_DUPS,
     V16_WEB_DUPS_NOTAS,
+    V17_SERIES_ASSISTIDAS,
 ];
 
 /// Passos em Rust que rodam logo depois do SQL da migração de mesmo índice, na mesma transação.

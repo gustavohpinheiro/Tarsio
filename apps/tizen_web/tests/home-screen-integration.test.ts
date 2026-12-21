@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
@@ -13,6 +13,7 @@ import { createThinRaw, type ThinBridge } from '../src/core/thin';
 import { applySmartHubPreviewConfig } from '../scripts/package-tizen.mjs';
 import type { ResumeEntry } from '../src/core/resume';
 import type { Item } from '../src/types';
+import { App } from '../src/ui/app';
 
 function makeInput(overrides: Partial<SmartHubBuildInput> = {}): SmartHubBuildInput {
   const entries: ResumeEntry[] = [
@@ -230,22 +231,94 @@ describe('Tizen Smart Hub Preview (atrás de opção desligada)', () => {
 });
 
 describe('casco fino Android: deep link da tela inicial pela ponte', () => {
-  it('encaminha take_home_link, resolve_home_link e home_refresh', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('encaminha o perfil da resolução, o descarte e a atualização', () => {
     const calls: [string, string][] = [];
     const bridge: ThinBridge = {
       call: (m, a) => {
         calls.push([m, a]);
         if (m === 'take_home_link') return 'starsio://home/MOVIE/s1/m1?mode=play';
         if (m === 'resolve_home_link') return 's{"status":"ok","action":"play","item":{"id":"m1","kind":"vod","name":"Filme"}}';
+        if (m === 'discard_home_link') return 'b1';
         return 'u';
       },
     };
     const raw = createThinRaw(bridge);
     const uri = raw.take_home_link?.();
     expect(uri).toBe('tarsio://home/MOVIE/s1/m1?mode=play');
-    const resolved = JSON.parse(raw.resolve_home_link?.(uri!, '') ?? '{}');
+    const resolved = JSON.parse(raw.resolve_home_link?.(uri!, '', '1') ?? '{}');
     expect(resolved).toMatchObject({ status: 'ok', action: 'play', item: { id: 'm1', kind: 'vod' } });
+    expect(raw.discard_home_link?.()).toBe(true);
     raw.home_refresh?.();
-    expect(calls.map(([m]) => m)).toEqual(['take_home_link', 'resolve_home_link', 'home_refresh']);
+    expect(calls).toEqual([
+      ['take_home_link', '[]'], ['resolve_home_link', JSON.stringify([uri, '', '1'])],
+      ['discard_home_link', '[]'], ['home_refresh', '[]'],
+    ]);
+  });
+
+  function homeLinkApp(authPending = false) {
+    vi.stubGlobal('location', { origin: 'https://appassets.androidplatform.net' });
+    vi.stubGlobal('window', { TarsioCore: { call: vi.fn() }, setTimeout });
+    const uri = 'tarsio://home/MOVIE/s1/m1';
+    const resolveLink = vi.fn((_uri: string, pin: string, _profile: string) => pin
+      ? '{"status":"ok","action":"play","item":{"id":"m1"}}'
+      : '{"status":"pin_required"}');
+    const discard = vi.fn();
+    const take = vi.fn(() => uri);
+    const modalPin = vi.fn((_title: string, _submit: (pin: string) => unknown, _min: number, _max: number, _cancel: () => void) => {});
+    const app = Object.assign(Object.create(App.prototype) as Pick<App, 'selectProfile' | 'playItem'> & {
+      handleHomeLink(): Promise<void>;
+      dropHomeLinkForProfile(profile: string): void;
+    }, {
+      homeLinkRunning: false, homeLinkId: 0, pendingHomeLink: null,
+      core: { raw: {
+        profiles: () => JSON.stringify({ active: '1', auth_pending: authPending, profiles: [{ id: '1', has_pin: true }] }),
+        take_home_link: take, resolve_home_link: resolveLink, discard_home_link: discard,
+      } },
+      modal: { pin: modalPin }, playItem: vi.fn(),
+    });
+    return { app, modalPin, resolveLink, discard, take };
+  }
+
+  it('descarta o link da página e o nativo ao cancelar o PIN do deep link', async () => {
+    const { app, modalPin, resolveLink, discard } = homeLinkApp();
+    await app.handleHomeLink();
+    const [, submit,,, cancel] = modalPin.mock.calls[0];
+    cancel();
+    submit('1234');
+    expect(discard).toHaveBeenCalledOnce();
+    expect(resolveLink).toHaveBeenCalledOnce();
+    expect(app.playItem).not.toHaveBeenCalled();
+  });
+
+  it('abre o deep link após confirmar o PIN no mesmo perfil', async () => {
+    const { app, modalPin, resolveLink } = homeLinkApp();
+    await app.handleHomeLink();
+    modalPin.mock.calls[0][1]('1234');
+    await new Promise<void>(done => setTimeout(done, 0));
+    expect(resolveLink).toHaveBeenLastCalledWith('tarsio://home/MOVIE/s1/m1', '1234', '1');
+    expect(app.playItem).toHaveBeenCalledWith('m1', 'resume');
+  });
+
+  it('descarta o link retido no nativo ao cancelar a seleção protegida', async () => {
+    const { app, modalPin, take, discard } = homeLinkApp(true);
+    await app.handleHomeLink();
+    const onCancel = vi.fn();
+    app.selectProfile('1', undefined, onCancel);
+    modalPin.mock.calls[0][4]();
+    expect(take).not.toHaveBeenCalled();
+    expect(discard).toHaveBeenCalledOnce();
+    expect(onCancel).toHaveBeenCalledOnce();
+  });
+
+  it('invalida o PIN do deep link quando outro caminho troca o perfil', async () => {
+    const { app, modalPin, resolveLink } = homeLinkApp();
+    await app.handleHomeLink();
+    app.dropHomeLinkForProfile('2');
+    app.dropHomeLinkForProfile('1');
+    modalPin.mock.calls[0][1]('1234');
+    expect(resolveLink).toHaveBeenCalledOnce();
+    expect(app.playItem).not.toHaveBeenCalled();
   });
 });

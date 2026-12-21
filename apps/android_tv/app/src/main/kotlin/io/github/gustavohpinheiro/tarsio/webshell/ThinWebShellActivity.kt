@@ -31,7 +31,8 @@ class ThinWebShellActivity : WebShellActivity() {
     private var mux: io.github.gustavohpinheiro.tarsio.ListenerMux? = null
     private var accessMux: io.github.gustavohpinheiro.tarsio.AccessListenerMux? = null
     private var cast: CastGateway? = null
-    @Volatile private var pendingHomeUri: String? = null
+    private val pendingHomeUri = PendingHomeLink()
+    private var homeEngine: Engine? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         if (savedInstanceState == null) captureHomeUri(intent)
@@ -50,9 +51,11 @@ class ThinWebShellActivity : WebShellActivity() {
         val data = intent?.data ?: return false
         val raw = data.toString()
         if (parseHomeUrl(raw) == null) return false
-        pendingHomeUri = raw
+        pendingHomeUri.capture(raw, homeEngine?.let(::homeProfile))
         return true
     }
+
+    private fun homeProfile(engine: Engine): Long = engine.pendingProfileId() ?: engine.snapshot().profileId
 
     override fun onDestroy() {
         // a transmissão não sobrevive à tela: o controle de acesso (trava, troca de perfil) vive aqui
@@ -78,6 +81,8 @@ class ThinWebShellActivity : WebShellActivity() {
         }
         app.ensureHomePublisher()
         ThinDebugHooks.apply(this, engine, intent)
+        homeEngine = engine
+        pendingHomeUri.profileChanged(homeProfile(engine))
         web.addJavascriptInterface(
             ThinCoreBridge(
                 engine = engine,
@@ -100,7 +105,11 @@ class ThinWebShellActivity : WebShellActivity() {
             object : AccessListener {
                 override fun beforeAccessChange(): Boolean = true
                 override fun afterAccessChange(revision: ULong, changed: Boolean) {
-                    if (changed) main.post { runInPage("window.__tnThinAccessChanged&&window.__tnThinAccessChanged()") }
+                    if (changed) {
+                        val profile = homeProfile(engine)
+                        pendingHomeUri.profileChanged(profile)
+                        main.post { runInPage("window.__tnThinAccessChanged&&window.__tnThinAccessChanged('$profile')") }
+                    }
                 }
             },
         )
@@ -122,16 +131,22 @@ class ThinWebShellActivity : WebShellActivity() {
     }
 
     private fun handleHomeBridge(engine: Engine, method: String, argsJson: String): String {
+        if (method == "discard_home_link") {
+            pendingHomeUri.discard()
+            return "b1"
+        }
         if (method == "take_home_link") {
             // Na partida a frio ou troca pendente de PIN, guarda o link até a autenticação concluir.
             if (engine.pendingProfileId() != null) return "s"
-            val raw = pendingHomeUri.orEmpty()
-            pendingHomeUri = null
-            return "s$raw"
+            return "s" + pendingHomeUri.take(engine.snapshot().profileId).orEmpty()
         }
         val args = runCatching { JSONArray(argsJson) }.getOrNull() ?: return "s{\"status\":\"unavailable\"}"
         val rawUri = args.optString(0, "")
         val pin = args.optString(1, "").ifEmpty { null }
+        val expectedProfile = args.optString(2).toLongOrNull()
+        if (engine.pendingProfileId() != null || engine.snapshot().profileId != expectedProfile) {
+            return "s{\"status\":\"unavailable\"}"
+        }
         val uri = runCatching { Uri.parse(rawUri) }.getOrNull() ?: return "s{\"status\":\"unavailable\"}"
         return when (val res = HomePublisher.resolveOutcome(uri, pin)) {
             HomeResolveResult.PinRequired -> "s{\"status\":\"pin_required\"}"
@@ -141,7 +156,7 @@ class ThinWebShellActivity : WebShellActivity() {
                 val reply = runCatching {
                     engine.webCall("home_item", JSONArray(listOf(res.item.kind.name, res.item.sourceId, res.item.id)).toString())
                 }.getOrDefault("snull")
-                if (!reply.startsWith("s") || reply == "snull") {
+                if (!reply.startsWith("s") || reply == "snull" || engine.snapshot().profileId != expectedProfile) {
                     "s{\"status\":\"unavailable\"}"
                 } else {
                     val out = JSONObject()
@@ -193,5 +208,33 @@ class ThinWebShellActivity : WebShellActivity() {
         const val LISTENER_KEY = "web-fino"
         const val CAST_ACCESS_KEY = "web-fino-cast"
         const val THIN_ACCESS_KEY = "web-fino-access"
+    }
+}
+
+/** Vincula o intent ao perfil ativo ou ao que aguarda PIN na partida a frio. */
+internal class PendingHomeLink {
+    private var uri: String? = null
+    private var profile: Long? = null
+
+    @Synchronized fun capture(uri: String, profile: Long?) {
+        this.uri = uri
+        this.profile = profile
+    }
+
+    @Synchronized fun profileChanged(active: Long) {
+        if (uri == null) return
+        if (profile == null) profile = active
+        else if (profile != active) discard()
+    }
+
+    @Synchronized fun take(active: Long): String? {
+        val result = uri.takeIf { profile == active }
+        discard()
+        return result
+    }
+
+    @Synchronized fun discard() {
+        uri = null
+        profile = null
     }
 }

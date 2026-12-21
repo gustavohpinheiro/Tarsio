@@ -44,6 +44,7 @@ export interface Ctx {
   sourceRemoved?(id: string): void;
   unlockPin(pin: string): boolean;
   selectProfile(id: string): void;
+  discardHomeLink?(): void;
   setAnonymous?(enabled: boolean): void;
   /** Abre os detalhes de um filme/série. */
   openDetail(item: Item): void;

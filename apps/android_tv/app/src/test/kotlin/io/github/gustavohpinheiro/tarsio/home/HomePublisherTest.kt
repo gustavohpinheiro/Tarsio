@@ -14,6 +14,7 @@ import android.database.MatrixCursor
 import android.media.tv.TvContract
 import android.net.Uri
 import io.github.gustavohpinheiro.tarsio.webshell.ThinWebShellActivity
+import io.github.gustavohpinheiro.tarsio.webshell.PendingHomeLink
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -108,6 +109,7 @@ private class FakeHomeEngineState {
     var recommendations = emptyList<RecommendationInfo>()
     var lockedCategoryIds = emptySet<String>()
     var webCallCount = 0
+    var homeCandidatesReply: (() -> String)? = null
     var progressUpdatedAt = 1_700_000_000L
     var validPin = "1234"
     var pinWait = 0uL
@@ -142,8 +144,6 @@ private class FakeHomeEngineState {
             )
             "profiles" -> profiles
             "pendingProfileId" -> pendingProfile
-            "continueWatching" -> continueItems
-            "recommendations" -> recommendations
             "progressUpdatedAt" -> progressUpdatedAt
             "verifyCurrentProfileAccess" -> (args?.get(1) as? String) == validPin
             "profilePinWaitSeconds" -> if (method.returnType == java.lang.Long.TYPE) pinWait.toLong() else pinWait
@@ -151,7 +151,8 @@ private class FakeHomeEngineState {
                 webCallCount++
                 val m = args?.get(0) as? String
                 if (m == "home_candidates") {
-                    if (pendingProfile != null) "s{\"continue\":[],\"recommendations\":[]}"
+                    if (homeCandidatesReply != null) homeCandidatesReply!!.invoke()
+                    else if (pendingProfile != null) "s{\"continue\":[],\"recommendations\":[]}"
                     else {
                         val cw = JSONArray()
                         for (it in continueItems) if (it.categoryId !in lockedCategoryIds) cw.put(candidateJson(it, progressUpdatedAt))
@@ -255,6 +256,49 @@ class HomePublisherTest {
         assertTrue(resDetail is HomeResolveResult.Found)
         assertEquals("detail", (resDetail as HomeResolveResult.Found).action)
         assertEquals("ser2", resDetail.item.id)
+    }
+
+    @Test
+    fun `erro na fachada limpa publicacao e impede abertura do link`() {
+        state.continueItems = listOf(media("m1", MediaKind.MOVIE, "Filme"))
+        state.recommendations = listOf(RecommendationInfo(media("m2", MediaKind.MOVIE, "Rec"), 9.0, null, "drama"))
+        val uri = Uri.parse("tarsio://home/MOVIE/s1/m1")
+        val failures: List<() -> String> = listOf(
+            { "u" }, { "eerro" }, { "sinvalido" },
+            { "s{\"continue\":[],\"recommendations\":[{}]}" },
+            { throw IllegalStateException("falha na ponte") },
+        )
+        for (failure in failures) {
+            state.homeCandidatesReply = null
+            HomePublisher.refresh(context, explicit = true)
+            assertEquals(1, provider.rows.count { it.table == "watch_next" })
+            assertEquals(1, provider.rows.count { it.table == "preview" })
+            state.homeCandidatesReply = failure
+            HomePublisher.refresh(context, explicit = true)
+            assertEquals(0, provider.rows.count { it.table == "watch_next" })
+            assertEquals(0, provider.rows.count { it.table == "preview" })
+            assertEquals(HomeResolveResult.Unavailable, HomePublisher.resolveOutcome(uri))
+        }
+    }
+
+    @Test
+    fun `link pendente sobrevive ao PIN do mesmo perfil e some ao cancelar ou trocar`() {
+        val pending = PendingHomeLink()
+        val uri = "tarsio://home/MOVIE/s1/m1"
+        pending.capture(uri, null)
+        pending.profileChanged(1)
+        pending.profileChanged(1)
+        assertEquals(uri, pending.take(1))
+        assertNull(pending.take(1))
+
+        pending.capture(uri, 1)
+        pending.discard()
+        assertNull(pending.take(1))
+
+        pending.capture(uri, 1)
+        pending.profileChanged(2)
+        pending.profileChanged(1)
+        assertNull(pending.take(1))
     }
 
     @Test

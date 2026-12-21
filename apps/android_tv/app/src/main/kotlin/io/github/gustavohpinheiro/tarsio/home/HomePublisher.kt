@@ -246,30 +246,24 @@ object HomePublisher {
      * incluindo bloqueio cruzado de categorias M3U entre listas e sem vazamento de sessão desbloqueada).
      */
     private fun loadHomeCandidates(e: EngineInterface, nowSecs: Long): Pair<List<HomeCandidate>, List<HomeCandidate>> {
-        val raw = runCatching { e.webCall("home_candidates", "[$nowSecs,$LIMIT]") }.getOrDefault("u")
-        if (raw.startsWith("s")) {
-            val obj = runCatching { JSONObject(raw.drop(1)) }.getOrNull()
-            if (obj != null) {
-                return parseCandidateArray(obj.optJSONArray("continue")) to parseCandidateArray(obj.optJSONArray("recommendations"))
-            }
-        }
-        if (raw != "u") return emptyList<HomeCandidate>() to emptyList()
-        val cw = e.continueWatching(LIMIT.toUInt()).take(LIMIT).map { HomeCandidate(it, null) }
-        val recs = e.recommendations(nowSecs, LIMIT.toUInt()).map { HomeCandidate(it.item, null) }.take(LIMIT)
-        return cw to recs
+        return runCatching {
+            val raw = e.webCall("home_candidates", "[$nowSecs,$LIMIT]")
+            if (!raw.startsWith("s")) return emptyList<HomeCandidate>() to emptyList()
+            val obj = JSONObject(raw.drop(1))
+            parseCandidateArray(obj.getJSONArray("continue")) to parseCandidateArray(obj.getJSONArray("recommendations"))
+        }.getOrElse { emptyList<HomeCandidate>() to emptyList() }
     }
 
-    private fun parseCandidateArray(arr: JSONArray?): List<HomeCandidate> {
-        if (arr == null) return emptyList()
+    private fun parseCandidateArray(arr: JSONArray): List<HomeCandidate> {
         val out = ArrayList<HomeCandidate>(arr.length().coerceAtMost(LIMIT))
         for (i in 0 until arr.length()) {
             if (out.size >= LIMIT) break
-            val o = arr.optJSONObject(i) ?: continue
-            val kind = runCatching { MediaKind.valueOf(o.optString("kind", "")) }.getOrNull() ?: continue
+            val o = arr.getJSONObject(i)
+            val kind = MediaKind.valueOf(o.getString("kind"))
             val sourceId = o.optString("source_id", "")
             val id = o.optString("id", "")
             val title = o.optString("title", "")
-            if (sourceId.isEmpty() || id.isEmpty() || title.isEmpty()) continue
+            require(sourceId.isNotEmpty() && id.isNotEmpty() && title.isNotEmpty())
             val subtitle = if (o.isNull("subtitle")) null else o.optString("subtitle").ifEmpty { null }
             val image = if (o.isNull("image")) null else o.optString("image").ifEmpty { null }
             val dur = if (o.isNull("duration_secs")) null else o.optLong("duration_secs")

@@ -160,11 +160,18 @@ def rodar_gradle_release(raiz: Path, offline: bool) -> None:
         raise RuntimeError(f"build release do Gradle falhou (código {r.returncode})")
 
 
-def pode_limpar_destino(destino: Path) -> bool:
-    """Só limpa destino se tiver marcas de release anterior ou estiver dentro de `build/`."""
+def destino_padrao(raiz: Path) -> Path:
+    return raiz / "apps" / "android_tv" / "build" / "release"
+
+
+def pode_limpar_destino(destino: Path, raiz: Path) -> bool:
+    """Só limpa o destino padrão ou um diretório marcado por um release anterior."""
     if (destino / "SHA256SUMS.txt").is_file() or (destino / "SOURCE_OFFER.txt").is_file():
         return True
-    return "build" in destino.resolve().parent.parts
+    return (
+        Path(os.path.abspath(destino)) == Path(os.path.abspath(destino_padrao(raiz)))
+        and destino.resolve() == destino_padrao(raiz.resolve())
+    )
 
 
 def empacotar_release(
@@ -193,9 +200,9 @@ def empacotar_release(
     if destino.exists():
         if not destino.is_dir():
             raise RuntimeError(f"destino existe e não é diretório: {destino}")
-        if not pode_limpar_destino(destino):
+        if not pode_limpar_destino(destino, raiz):
             raise RuntimeError(
-                f"recusando apagar destino existente sem SHA256SUMS.txt ou SOURCE_OFFER.txt e fora de build/: {destino}"
+                f"recusando apagar destino existente sem SHA256SUMS.txt ou SOURCE_OFFER.txt: {destino}"
             )
         shutil.rmtree(destino)
     destino.mkdir(parents=True, exist_ok=True)
@@ -267,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
         description="Empacota APKs/AABs de release junto do tarball de fonte correspondente do FFmpeg/extensão."
     )
     ap.add_argument("--outputs-dir", type=Path, default=raiz / "apps" / "android_tv" / "app" / "build" / "outputs")
-    ap.add_argument("--destino", type=Path, default=raiz / "apps" / "android_tv" / "build" / "release")
+    ap.add_argument("--destino", type=Path, default=destino_padrao(raiz))
     ap.add_argument("--pular-build", action="store_true", help="não executa o Gradle; empacota saídas já existentes")
     ap.add_argument("--offline", action="store_true", help="passa --offline ao Gradle")
     ap.add_argument("--fonte-jellyfin", type=Path, help="tarball .tar.gz ou diretório/repo local da extensão Jellyfin")

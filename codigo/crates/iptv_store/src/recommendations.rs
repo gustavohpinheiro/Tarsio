@@ -334,15 +334,20 @@ impl Store {
     fn recommendation_signal_rows(&self, profile: i64) -> Result<Vec<SignalRow>> {
         let mut raw = self.conn.prepare(
             "SELECT k.source_id, k.kind, k.item_key,
-                    p.position_secs, p.duration_secs, p.updated_at,
+                    CASE WHEN ws.updated_at IS NOT NULL THEN 1 ELSE p.position_secs END,
+                    CASE WHEN ws.updated_at IS NOT NULL THEN 1 ELSE p.duration_secs END,
+                    COALESCE(ws.updated_at, p.updated_at),
                     f.added_at, pr.vote, pr.updated_at, ep.series_id
              FROM (SELECT source_id, kind, item_key FROM progress WHERE profile_id = ?1 AND kind IN ('vod','series')
                    UNION SELECT source_id, kind, item_key FROM favorites WHERE profile_id = ?1 AND kind IN ('vod','series')
-                   UNION SELECT source_id, kind, item_key FROM preferences WHERE profile_id = ?1 AND kind IN ('vod','series')) k
+                   UNION SELECT source_id, kind, item_key FROM preferences WHERE profile_id = ?1 AND kind IN ('vod','series')
+                   UNION SELECT source_id, 'series', item_key FROM recommendation_watched_series WHERE profile_id = ?1) k
              LEFT JOIN progress p ON p.profile_id = ?1 AND p.source_id = k.source_id AND p.kind = k.kind AND p.item_key = k.item_key
+             LEFT JOIN recommendation_watched_series ws ON k.kind = 'series' AND ws.profile_id = ?1
+                  AND ws.source_id = k.source_id AND ws.item_key = k.item_key
              LEFT JOIN favorites f ON f.profile_id = ?1 AND f.source_id = k.source_id AND f.kind = k.kind AND f.item_key = k.item_key
              LEFT JOIN preferences pr ON pr.profile_id = ?1 AND pr.source_id = k.source_id AND pr.kind = k.kind AND pr.item_key = k.item_key
-             LEFT JOIN episodes ep ON k.kind = 'series' AND ep.source_id = k.source_id AND ep.id = k.item_key
+             LEFT JOIN episodes ep ON k.kind = 'series' AND ws.updated_at IS NULL AND ep.source_id = k.source_id AND ep.id = k.item_key
                   AND NOT EXISTS (SELECT 1 FROM series sr WHERE sr.source_id = k.source_id AND sr.id = k.item_key
                                   AND sr.generation = (SELECT generation FROM sources WHERE id = k.source_id))
                   AND ep.generation = (SELECT generation FROM sources WHERE id = k.source_id)",

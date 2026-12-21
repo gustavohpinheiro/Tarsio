@@ -521,12 +521,33 @@ impl Store {
     }
 
     pub fn clear_preferences(&mut self, profile_id: i64) -> Result<()> {
-        self.conn.execute(
+        let tx = self.conn.transaction()?;
+        tx.execute(
             "DELETE FROM preferences WHERE profile_id = ?1",
             [profile_id],
         )?;
+        tx.execute("DELETE FROM recommendation_watched_series WHERE profile_id = ?1", [profile_id])?;
+        tx.commit()?;
         Ok(())
     }
+    /// Marca uma série para o rankeador sem escrever progresso nos episódios.
+    pub fn set_recommendation_series_watched(&mut self, profile: i64, source: &str, id: &str, watched: bool) -> Result<()> {
+        if watched {
+            self.conn.execute(
+                "INSERT INTO recommendation_watched_series (profile_id, source_id, item_key, updated_at)
+                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT(profile_id, source_id, item_key)
+                 DO UPDATE SET updated_at = excluded.updated_at",
+                params![profile, source, id, now_unix()],
+            )?;
+        } else {
+            self.conn.execute(
+                "DELETE FROM recommendation_watched_series WHERE profile_id = ?1 AND source_id = ?2 AND item_key = ?3",
+                params![profile, source, id],
+            )?;
+        }
+        Ok(())
+    }
+
     // --------------------------------------------------------------- progresso
 
     pub fn set_progress(
@@ -600,6 +621,7 @@ impl Store {
     pub fn clear_profile_history(&mut self, profile_id: i64, last_key: &str, recent_key: &str) -> Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM progress WHERE profile_id = ?1", [profile_id])?;
+        tx.execute("DELETE FROM recommendation_watched_series WHERE profile_id = ?1", [profile_id])?;
         tx.execute("DELETE FROM settings WHERE key IN (?1, ?2)", params![last_key, recent_key])?;
         tx.commit()?;
         Ok(())

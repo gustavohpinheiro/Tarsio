@@ -176,6 +176,8 @@ export class App implements Ctx {
   private sourcesKey = '';
   private xtreamAccountsCache: { rev: string; map: Record<string, { max: number; active: number; checkedAt: number }> } | null = null;
   private homeLinkRunning = false;
+  private pendingHomeLink: { uri: string; profile: string; id: number } | null = null;
+  private homeLinkId = 0;
   private smartHubPreview = new SmartHubPreviewController(new TizenSmartHubTransport());
   private smartHubEnabledBefore = false;
 
@@ -268,19 +270,24 @@ export class App implements Ctx {
           ], choice => {
             if (choice.recovery) { recover(0, {}); return; }
             this.selectProfile(choice.id, () => { profileReady = true; offerAfterProfile(); }, profiles.auth_pending ? choose : undefined);
-          }, () => { if (profiles.auth_pending) window.setTimeout(choose, 0); else { profileReady = true; offerAfterProfile(); } });
+          }, () => {
+            this.discardHomeLink();
+            if (profiles.auth_pending) window.setTimeout(choose, 0);
+            else { profileReady = true; offerAfterProfile(); }
+          });
+          const cancelRecovery = () => { this.discardHomeLink(); choose(); };
           const recover = (index: number, proofs: Record<string, string>) => {
             if (index === protectedProfiles.length) {
               this.modal.pin(tr('set.pin_new'), pin => {
                 try { core.raw.set_pin_with_profiles(pin, JSON.stringify(proofs)); this.persistUser(); window.setTimeout(choose, 0); }
                 catch { this.persistUser(); return tr(protectedProfiles.some(p => core.raw.profile_pin_wait_seconds(p.id) > 0) ? 'profile.pin_wait' : 'set.pin_wrong'); }
-              }, 4, 8, choose);
+              }, 4, 8, cancelRecovery);
               return;
             }
             const profile = protectedProfiles[index];
             this.modal.pin(tr('set.pin_unlock') + ': ' + profile.name, pin => {
               proofs[profile.id] = pin; window.setTimeout(() => recover(index + 1, proofs), 0);
-            }, 4, 8, choose);
+            }, 4, 8, cancelRecovery);
           };
           const prompt = profiles.auth_pending && profiles.profiles.some(p => p.id === profiles.active && p.ask_pin_on_open);
           if (prompt) this.selectProfile(profiles.active, () => { profileReady = true; offerAfterProfile(); }, choose);
@@ -638,7 +645,8 @@ export class App implements Ctx {
     if (thin) {
       // catálogo no SQLite nativo: redesenha a tela montada sem recriar o DOM (sem IndexedDB, wasm ou Workers)
       (window as unknown as { __tnThinChanged?: () => void }).__tnThinChanged = () => { this.userRev++; this.refresh(); };
-      (window as unknown as { __tnThinAccessChanged?: () => void }).__tnThinAccessChanged = () => {
+      (window as unknown as { __tnThinAccessChanged?: (profile: string) => void }).__tnThinAccessChanged = (profile) => {
+        this.dropHomeLinkForProfile(profile);
         this.playback.checkAccess();
         this.userRev++;
         this.refresh();
@@ -1336,7 +1344,10 @@ export class App implements Ctx {
     const apply = (pin: string) => {
       const session = this.core.snapshot().session;
       if (session) this.safeDispatch({ type: 'close_session', session: session.id });
-      try { this.core.raw.select_profile_with_pin(id, pin); }
+      try {
+        this.core.raw.select_profile_with_pin(id, pin);
+        this.dropHomeLinkForProfile(id);
+      }
       finally { this.persistUser(); }
       this.resume.setProfile(id);
       this.playback.applyAudio();
@@ -1351,13 +1362,18 @@ export class App implements Ctx {
     const needsPin = state.profiles.some(p => p.id === id && p.has_pin) || (id !== state.active && this.core.raw.has_pin() && state.profiles.some(p => p.id === state.active && p.child));
     if (needsPin) {
       const chooseAgain = () => {
+        this.discardHomeLink();
         const current = JSON.parse(this.core.raw.profiles()) as { profiles: { id: string; name: string; has_pin: boolean; avatar?: { gallery: number; tmdb_path?: string } }[] };
         this.modal.choose(tr('profile.select'), current.profiles.map(p => ({ label: (p.has_pin ? '🔒 ' : '') + p.name, avatar: p.avatar, value: p.id })), selected => this.selectProfile(selected, onDone, chooseAgain), chooseAgain);
       };
       this.modal.pin(tr('set.pin_unlock'), pin => {
         try { apply(pin); } catch { return tr(this.core.raw.profile_pin_wait_seconds(id) > 0 ? 'profile.pin_wait' : 'set.pin_wrong'); }
-      }, 4, 8, onCancel ?? (state.auth_pending ? chooseAgain : undefined));
-    } else { try { apply(''); } catch { this.toast(tr('profile.pin_wait')); onCancel?.(); } }
+      }, 4, 8, () => {
+        this.discardHomeLink();
+        if (onCancel) onCancel();
+        else if (state.auth_pending) chooseAgain();
+      });
+    } else { try { apply(''); } catch { this.discardHomeLink(); this.toast(tr('profile.pin_wait')); onCancel?.(); } }
   }
 
   persistUser(): void {
@@ -1373,20 +1389,39 @@ export class App implements Ctx {
     this.syncSmartHubPreview();
   }
 
+  discardHomeLink(): void {
+    this.pendingHomeLink = null;
+    if (isThinShell()) this.core.raw.discard_home_link?.();
+  }
+
+  private dropHomeLinkForProfile(profile: string): void {
+    if (this.pendingHomeLink && this.pendingHomeLink.profile !== profile) this.pendingHomeLink = null;
+  }
+
+  private homeLinkProfile(): string | null {
+    try {
+      const state = JSON.parse(this.core.raw.profiles()) as { active: string; auth_pending?: boolean };
+      return state.auth_pending ? null : state.active;
+    } catch { return null; }
+  }
+
   private async handleHomeLink(): Promise<void> {
     if (this.homeLinkRunning || !isThinShell()) return;
-    try {
-      const state = JSON.parse(this.core.raw.profiles()) as { auth_pending?: boolean };
-      if (state.auth_pending) return;
-    } catch { return; }
+    const profile = this.homeLinkProfile();
+    if (!profile) return;
     const take = this.core.raw.take_home_link;
     const resolve = this.core.raw.resolve_home_link;
     if (!take || !resolve) return;
     const uri = take.call(this.core.raw);
     if (!uri) return;
+    const id = ++this.homeLinkId;
+    this.pendingHomeLink = { uri, profile, id };
     this.homeLinkRunning = true;
     try {
       const openResolved = (action: string, item: Item): void => {
+        if (this.pendingHomeLink?.id !== id) return;
+        this.pendingHomeLink = null;
+        if (this.homeLinkProfile() !== profile) return;
         if (action === 'detail') {
           if (this.core.snapshot().screen === 'player') {
             this.playback.stopAll();
@@ -1402,28 +1437,34 @@ export class App implements Ctx {
         | { status: 'pin_required' }
         | { status: 'pin_wrong'; wait?: number }
         | { status: 'unavailable' };
-      const res = JSON.parse(resolve.call(this.core.raw, uri, '')) as HomeRes;
+      const res = JSON.parse(resolve.call(this.core.raw, uri, '', profile)) as HomeRes;
       if (res.status === 'ok') {
         openResolved(res.action, res.item);
         return;
       }
       if (res.status === 'pin_required') {
         this.modal.pin(tr('set.pin_unlock'), (pin) => {
+          if (this.pendingHomeLink?.id !== id) return;
+          if (this.homeLinkProfile() !== profile) { this.pendingHomeLink = null; return; }
           try {
-            const next = JSON.parse(resolve.call(this.core.raw, uri, pin)) as HomeRes;
+            const next = JSON.parse(resolve.call(this.core.raw, this.pendingHomeLink.uri, pin, profile)) as HomeRes;
             if (next.status === 'ok') {
               window.setTimeout(() => openResolved(next.action, next.item), 0);
               return;
             }
             if (next.status === 'pin_wrong') return tr(next.wait && next.wait > 0 ? 'profile.pin_wait' : 'set.pin_wrong');
+            this.pendingHomeLink = null;
             window.setTimeout(() => this.toast(tr('common.none')), 0);
           } catch {
             return tr('set.pin_wrong');
           }
-        }, 4, 8);
+        }, 4, 8, () => { if (this.pendingHomeLink?.id === id) this.discardHomeLink(); });
       } else {
+        this.pendingHomeLink = null;
         this.toast(tr('common.none'));
       }
+    } catch {
+      if (this.pendingHomeLink?.id === id) this.pendingHomeLink = null;
     } finally {
       this.homeLinkRunning = false;
     }
@@ -1516,7 +1557,7 @@ export class App implements Ctx {
           const ok = verify ? verify.call(this.core.raw, state.active, pin) : false;
           this.persistUser();
           if (ok) {
-            window.setTimeout(tryOpen, 0);
+            window.setTimeout(() => { if (this.homeLinkProfile() === state.active) tryOpen(); }, 0);
             return;
           }
           return tr(this.core.raw.profile_pin_wait_seconds(state.active) > 0 ? 'profile.pin_wait' : 'set.pin_wrong');
