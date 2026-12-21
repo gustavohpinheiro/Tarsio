@@ -1793,3 +1793,61 @@ fn series_info_unifica_progresso_de_episodios_por_temporada_e_numero() {
     e.set_progress(&ep_b2, 90, 1200, 2000);
     assert_eq!(e.series_info(&ser_a).unwrap()["seasons"][0]["episodes"][1]["pos"], 90);
 }
+
+#[test]
+fn coord_done_por_episodio_suprime_progresso_anterior_e_aceita_marcacao_manual() {
+    let mut e = Engine::new();
+    let list_a = "#EXTM3U\n\
+#EXTINF:-1 group-title=\"Series\",Serie Boa (2020) S01E01\nhttp://a.invalid/s/e1.mp4\n\
+#EXTINF:-1 group-title=\"Series\",Serie Boa (2020) S01E02\nhttp://a.invalid/s/e2.mp4\n";
+    let list_b = "#EXTM3U\n\
+#EXTINF:-1 group-title=\"Series\",Serie Boa (2020) S01E01\nhttp://b.invalid/s/e1.mp4\n\
+#EXTINF:-1 group-title=\"Series\",Serie Boa (2020) S01E02\nhttp://b.invalid/s/e2.mp4\n";
+    e.load_m3u("a", list_a.as_bytes(), None).unwrap();
+    e.load_m3u("b", list_b.as_bytes(), None).unwrap();
+
+    // Antes do índice de versões ficar pronto, progresso parcial em SB e conclusão em SA
+    let ser_a = page(&e, "series", "", 0, 10)["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"].as_str().unwrap().starts_with("a:"))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let ser_b = page(&e, "series", "", 0, 10)["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"].as_str().unwrap().starts_with("b:"))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let ep_a1 = e.series_info(&ser_a).unwrap()["seasons"][0]["episodes"][0]["id"].as_str().unwrap().to_string();
+    let ep_b1 = e.series_info(&ser_b).unwrap()["seasons"][0]["episodes"][0]["id"].as_str().unwrap().to_string();
+    let ep_a2 = e.series_info(&ser_a).unwrap()["seasons"][0]["episodes"][1]["id"].as_str().unwrap().to_string();
+    let ep_b2 = e.series_info(&ser_b).unwrap()["seasons"][0]["episodes"][1]["id"].as_str().unwrap().to_string();
+
+    e.set_progress(&ep_b1, 300, 1200, 1000);
+    // SA conclui S01E01 depois (sem version_index_ready ainda, ep_b1 fica em `user.progress`)
+    e.set_progress(&ep_a1, 1180, 1200, 1500);
+    while !e.prepare_access_step(256) {}
+
+    // Com o índice pronto, `coord_done` vê `ep_a1` em `recommendation_history` (at=1500 > 1000),
+    // então SB S01E01 aparece concluído (pos null) e `ep_b1` sai de continuar assistindo!
+    assert!(e.series_info(&ser_b).unwrap()["seasons"][0]["episodes"][0]["pos"].is_null());
+    assert!(e.continue_watching(10).as_array().unwrap().is_empty());
+
+    // Marcação manual por episódio (`set_recommendation_watched`) também funciona em `coord_done`
+    e.set_progress(&ep_b2, 240, 1200, 1100);
+    assert_eq!(e.series_info(&ser_a).unwrap()["seasons"][0]["episodes"][1]["pos"], 240);
+    e.set_recommendation_watched(&ep_a2, true, 1600);
+    assert!(e.series_info(&ser_b).unwrap()["seasons"][0]["episodes"][1]["pos"].is_null());
+    assert!(e.series_info(&ser_a).unwrap()["seasons"][0]["episodes"][1]["pos"].is_null());
+    // Desmarcar limpa o histórico de conclusão entre irmãs e permite retomar depois
+    e.set_recommendation_watched(&ep_a2, false, 1700);
+    e.set_progress(&ep_b2, 120, 1200, 1800);
+    assert_eq!(e.series_info(&ser_a).unwrap()["seasons"][0]["episodes"][1]["pos"], 120);
+}

@@ -5696,27 +5696,61 @@ impl Engine {
 
     pub fn set_recommendation_watched(&mut self, id: &str, on: bool, now: i64) {
         if self.user.profile_auth_pending || self.anonymous { return; }
-        if self.preview_pos(id).is_none() && !self
-            .store
-            .by_id
-            .get(id)
-            .is_some_and(|(kind, _)| *kind != Kind::Live)
+        let ep_coords = self.store.find_episode(id).map(|ep| (ep.series_id.clone(), ep.season, ep.number));
+        if ep_coords.is_none()
+            && self.preview_pos(id).is_none()
+            && !self
+                .store
+                .by_id
+                .get(id)
+                .is_some_and(|(kind, _)| *kind != Kind::Live)
         {
             return;
         }
         self.recommendation_revision += 1;
         if on {
+            let at = now.max(self.user.recommendation_cleared_at.saturating_add(1));
             self.user.recommendation_history.insert(
                 id.to_string(),
                 Progress {
                     pos: 100,
                     dur: 100,
-                    at: now.max(self.user.recommendation_cleared_at.saturating_add(1)),
+                    at,
                 },
             );
+            if let Some((series_id, season, number)) = ep_coords {
+                self.user.progress.remove(id);
+                if season > 0 && number > 0 {
+                    for sib in self.version_siblings_of(&series_id) {
+                        if let Some(seps) = self.store.episodes_of(&sib) {
+                            for se in seps {
+                                if se.season == season
+                                    && se.number == number
+                                    && self.user.progress.get(&se.id).is_some_and(|p| p.at <= at)
+                                {
+                                    self.user.progress.remove(&se.id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             self.trim_recommendation_history();
         } else {
             self.user.recommendation_history.remove(id);
+            if let Some((series_id, season, number)) = ep_coords {
+                if season > 0 && number > 0 {
+                    for sib in self.version_siblings_of(&series_id) {
+                        if let Some(seps) = self.store.episodes_of(&sib) {
+                            for se in seps {
+                                if se.season == season && se.number == number {
+                                    self.user.recommendation_history.remove(&se.id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -5741,6 +5775,10 @@ impl Engine {
                         }
                     }
                 }
+                self.user
+                    .recommendation_history
+                    .insert(id.to_string(), Progress { pos, dur, at: now });
+                self.trim_recommendation_history();
             } else if self
                 .store
                 .by_id
@@ -5857,10 +5895,36 @@ impl Engine {
             if let Some(group) = self.progress_group(&item) {
                 if !seen.insert(group) { continue; }
                 if item["kind"] == "vod" && self.version_siblings_of(id).iter().any(|s| self.user.recommendation_history.get(s).is_some_and(|done| done.at > progress.at)) { continue; }
+                if item["kind"] == "episode" && self.episode_done_later(id, progress.at) { continue; }
             }
             out.push(item);
         }
         Value::Array(out)
+    }
+
+    fn episode_done_later(&self, ep_id: &str, at: i64) -> bool {
+        if self.user.recommendation_history.get(ep_id).is_some_and(|done| done.at > at) {
+            return true;
+        }
+        let Some(ep) = self.store.find_episode(ep_id) else {
+            return false;
+        };
+        if ep.season == 0 || ep.number == 0 {
+            return false;
+        }
+        for sib in self.version_siblings_of(&ep.series_id) {
+            if let Some(seps) = self.store.episodes_of(&sib) {
+                for se in seps {
+                    if se.season == ep.season
+                        && se.number == ep.number
+                        && self.user.recommendation_history.get(&se.id).is_some_and(|done| done.at > at)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// Chave do objeto de um item de "continuar assistindo": filme pelo título, episódio pela série e número.

@@ -856,7 +856,6 @@ impl Engine {
     ) -> Result<(Vec<MediaItem>, Option<(usize, iptv_store::Cursor)>), iptv_store::StoreError> {
         use iptv_store::Cursor;
         let ck = mk.store_kind();
-        let ki = versions::kix(ck);
         let kc = match mk { MediaKind::Movie => 'v', _ => 's' };
         let opts = PageOpts { by_rating: true, min_rating10: min10 };
 
@@ -874,6 +873,7 @@ impl Engine {
             })
             .collect();
         let mut hists: Vec<Option<[usize; 101]>> = vec![None; sources_kind.len()];
+        let mut dup_hists: Vec<[usize; 101]> = vec![[0usize; 101]; sources_kind.len()];
         let mut rated_net: Vec<Option<usize>> = vec![None; sources_kind.len()];
         let mut rated_max: Vec<Option<u16>> = vec![None; sources_kind.len()];
         if cat.is_none() {
@@ -885,11 +885,13 @@ impl Engine {
                 let extra_src_key = if *sk == SourceKind::Xtream { "" } else { extra_key };
                 let hkey = format!("hist|{signature}|{src}|{pid}|{rev}|{lk}|{kc}|{ratings_rev}|{extra_src_key}");
                 if let Some(hist) = cache.rating_hists.get(&hkey).copied() {
-                    let dup_rated = ready
-                        .and_then(|r| r.dup_rated_counts[ki].get(src).copied())
-                        .unwrap_or(0);
-                    rated_net[si] = Some(hist[0].saturating_sub(dup_rated));
+                    let dup_h = ready
+                        .map(|r| r.dup_rated_hist_for(ck, src, min10))
+                        .unwrap_or([0usize; 101]);
+                    let m_idx = usize::from(min10.min(100));
+                    rated_net[si] = Some(hist[m_idx].saturating_sub(dup_h[m_idx]));
                     rated_max[si] = hist.iter().rposition(|&c| c > 0).map(|x| x as u16);
+                    dup_hists[si] = dup_h;
                     hists[si] = Some(hist);
                 }
             }
@@ -1070,11 +1072,9 @@ impl Engine {
                 && (ready.is_some() || counts.iter().filter(|&&c| c > 0).count() <= 1)
             {
                 let mut net_hist = [0usize; 101];
-                for (si, (src, _)) in sources_kind.iter().enumerate() {
+                for (si, _) in sources_kind.iter().enumerate() {
                     let Some(h) = hists[si] else { continue };
-                    let dup_h = ready
-                        .and_then(|r| r.dup_rated_hist[ki].get(src).copied())
-                        .unwrap_or([0usize; 101]);
+                    let dup_h = dup_hists[si];
                     for r in (min10 as usize)..=100 {
                         net_hist[r] += h[r].saturating_sub(dup_h[r]);
                     }

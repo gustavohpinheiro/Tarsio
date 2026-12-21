@@ -200,9 +200,34 @@ pub(super) struct ReadyVersions {
     pub dup_counts_cat: [HashMap<(String, String), usize>; 3],
     pub dup_rated_counts: [HashMap<String, usize>; 3],
     pub dup_rated_hist: [HashMap<String, [usize; 101]>; 3],
+    /// Pares `(self_r10, prev_max_r10)` de cada duplicata com nota, para filtrar `dup_rated_hist`
+    /// exatamente com qualquer `min_rating10` (evita desalinhar saltos por faixa quando `prev_max_r10 < min10`).
+    pub dup_rated_pairs: [HashMap<String, Vec<(u8, i8)>>; 3],
 }
 
 impl ReadyVersions {
+    /// Histograma cumulativo (`self_r10 >= r`) das duplicatas que permanecem ocultas quando `min10`
+    /// está ativo (com `min10 > 0`, exige também `prev_max_r10 >= min10`, igual a `scope_filter_sql`).
+    pub fn dup_rated_hist_for(&self, ck: CategoryKind, source: &str, min10: u16) -> [usize; 101] {
+        let ki = kix(ck);
+        if min10 == 0 {
+            return self.dup_rated_hist[ki].get(source).copied().unwrap_or([0usize; 101]);
+        }
+        let mut h = [0usize; 101];
+        let Some(pairs) = self.dup_rated_pairs[ki].get(source) else {
+            return h;
+        };
+        let min_i = min10.min(100) as i16;
+        for &(self_r10, prev_max_r10) in pairs {
+            if i16::from(prev_max_r10) >= min_i && i16::from(self_r10) >= min_i {
+                h[usize::from(self_r10)] += 1;
+            }
+        }
+        for i in (usize::from(min10.min(100))..100).rev() {
+            h[i] += h[i + 1];
+        }
+        h
+    }
     pub fn scope_for<'a>(
         &'a self,
         ck: CategoryKind,
@@ -741,6 +766,7 @@ impl Engine {
                 dup_counts_cat: Default::default(),
                 dup_rated_counts: Default::default(),
                 dup_rated_hist: Default::default(),
+                dup_rated_pairs: Default::default(),
             });
             return;
         }
@@ -1235,6 +1261,7 @@ impl Engine {
                 dup_counts_cat: Default::default(),
                 dup_rated_counts: Default::default(),
                 dup_rated_hist: Default::default(),
+                dup_rated_pairs: Default::default(),
             };
 
             let mut cat_max: Vec<(u32, i16)> = Vec::new();
@@ -1319,6 +1346,10 @@ impl Engine {
                                 let r_idx = (m.rating10 as usize).clamp(0, 100);
                                 let h = ready.dup_rated_hist[ki].entry(src_name.clone()).or_insert([0usize; 101]);
                                 h[r_idx] += 1;
+                                ready.dup_rated_pairs[ki]
+                                    .entry(src_name.clone())
+                                    .or_default()
+                                    .push((r_idx as u8, prev_max_r10.clamp(-1, 100) as i8));
                             }
                             if same_cat && m.web_cat != NO_CAT {
                                 *ready.dup_counts_cat[ki]

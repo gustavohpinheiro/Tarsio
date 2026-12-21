@@ -1927,6 +1927,7 @@ fn xtream_account_info_volta_pela_fachada_sem_nova_consulta_ao_provedor() {
                 std::thread::sleep(std::time::Duration::from_millis(10));
                 continue;
             };
+            let _ = stream.set_nonblocking(false);
             hits_srv.fetch_add(1, AtOrd::Relaxed);
             let mut buf = [0u8; 4096];
             let n = stream.read(&mut buf).unwrap_or(0);
@@ -2111,6 +2112,195 @@ fn ordem_global_por_nota_entre_multiplas_fontes_no_casco_fino() {
     let filtered = json(&e, "items_page_sorted", r#"["vod","",0,10,"rating",75]"#);
     assert_eq!(filtered["total"], 3);
     assert_eq!(names(&filtered), vec!["Beta Topo (2021)", "Alfa Medio (2020)", "Beta Meio (2021)"]);
+}
+
+#[test]
+fn ordem_global_por_nota_cursor_vs_deslocamento_com_e_sem_nota_minima_e_repetidos() {
+    use iptv_core::model::{Category, CategoryKind, Source, SourceKind, Vod};
+    use iptv_ratings::{item_key, Kind as RKind, RatingRecord};
+    use iptv_store::{Catalog, Store};
+
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut st = Store::open(iptv_runtime::Runtime::db_path_in(dir.path())).unwrap();
+        let make_src = |id: &str| Source {
+            id: id.into(),
+            name: id.into(),
+            kind: SourceKind::Xtream,
+            url: format!("http://{id}.invalid"),
+            username: Some("u".into()),
+            secret_ref: None,
+            user_agent: None,
+            refresh_hours: None,
+        };
+        st.add_source(&make_src("sa")).unwrap();
+        st.add_source(&make_src("sb")).unwrap();
+
+        let mut ca = Catalog::default();
+        ca.categories.push(Category { id: "c1".into(), name: "Cinema".into(), kind: CategoryKind::Vod, order: 0, hidden: false, locked: false });
+        let mut cb = Catalog::default();
+        cb.categories.push(Category { id: "c1".into(), name: "Cinema".into(), kind: CategoryKind::Vod, order: 0, hidden: false, locked: false });
+
+        let push_vod = |cat: &mut Catalog, src: &str, id: &str, title: &str, year: Option<i32>| {
+            cat.vod.push(Vod {
+                id: id.into(),
+                source_id: src.into(),
+                title: title.into(),
+                cover: None,
+                plot: None,
+                year,
+                rating: None,
+                duration_secs: None,
+                container: None,
+                category_id: Some("c1".into()),
+                url: format!("http://{src}.invalid/{id}.mp4"),
+            });
+        };
+
+        // Repetidos onde a 1ª cópia (SA) fica abaixo da nota mínima (5.0) ou sem nota,
+        // e a 2ª cópia (SB) tem nota alta (8.5 / 8.0): promove no filtro >= 7.0!
+        push_vod(&mut ca, "sa", "a_dup_low", "Tom & Jerry (2020)", Some(2020));
+        push_vod(&mut cb, "sb", "b_dup_high", "Tom Jerry (2020)", Some(2020));
+
+        push_vod(&mut ca, "sa", "a_dup_unrated", "Sol & Mar (2021)", Some(2021));
+        push_vod(&mut cb, "sb", "b_dup_rated", "Sol Mar (2021)", Some(2021));
+
+        // Repetido onde a 1ª cópia (SA) já passa na nota mínima (7.5) e a 2ª (SB) também (9.0):
+        // deve ocultar a 2ª cópia em `min10 = 70` e subtrair corretamente em `dup_rated_hist_for`!
+        push_vod(&mut ca, "sa", "a_dup_both_ok", "Lua & Azul (2022)", Some(2022));
+        push_vod(&mut cb, "sb", "b_dup_both_hi", "Lua Azul (2022)", Some(2022));
+
+        // Repetido com mesma nota em SA e SB
+        push_vod(&mut ca, "sa", "a_same", "Mesmo Filme (2019)", Some(2019));
+        push_vod(&mut cb, "sb", "b_same", "Mesmo Filme (2019) 4K", Some(2019));
+
+        // Itens únicos em várias faixas de nota (com empates) + sem nota
+        let a_ratings = [
+            ("a_dup_low", "Tom & Jerry (2020)", Some(2020), 50u16, 500u32),
+            ("a_dup_both_ok", "Lua & Azul (2022)", Some(2022), 75, 400),
+            ("a_same", "Mesmo Filme (2019)", Some(2019), 82, 600),
+        ];
+        let b_ratings = [
+            ("b_dup_high", "Tom Jerry (2020)", Some(2020), 88u16, 900u32),
+            ("b_dup_rated", "Sol Mar (2021)", Some(2021), 81, 800),
+            ("b_dup_both_hi", "Lua Azul (2022)", Some(2022), 90, 950),
+        ];
+        let mut records = Vec::new();
+        let mut processed = Vec::new();
+        let mut add_rating = |title: &str, year: Option<i32>, imdb: &str, r10: u16, votes: u32| {
+            let k = item_key(title, year).unwrap();
+            records.push(RatingRecord {
+                k: "m".into(),
+                key: k.clone(),
+                imdb_id: imdb.into(),
+                rating10: r10,
+                votes,
+                confidence: 100,
+                matched_at: 1_700_000_000,
+            });
+            processed.push((RKind::Movie, k));
+        };
+        for (idx, (_, t, y, r10, v)) in a_ratings.iter().enumerate() {
+            add_rating(t, *y, &format!("tta{idx:05}"), *r10, *v);
+        }
+        for (idx, (_, t, y, r10, v)) in b_ratings.iter().enumerate() {
+            add_rating(t, *y, &format!("ttb{idx:05}"), *r10, *v);
+        }
+        for i in 0..18usize {
+            let ta = format!("Unico Alfa {i:02} (2020)");
+            let tb = format!("Unico Beta {i:02} (2021)");
+            push_vod(&mut ca, "sa", &format!("ua_{i}"), &ta, Some(2020));
+            push_vod(&mut cb, "sb", &format!("ub_{i}"), &tb, Some(2021));
+            if i < 12 {
+                let r10_a = 95 - ((i as u16 / 2) * 5);
+                let r10_b = 93 - ((i as u16 / 2) * 5);
+                add_rating(&ta, Some(2020), &format!("ttua{i:04}"), r10_a, 1000 - (i as u32 * 10));
+                add_rating(&tb, Some(2021), &format!("ttub{i:04}"), r10_b, 950 - (i as u32 * 10));
+            }
+        }
+
+        st.refresh_source("sa", &ca).unwrap();
+        st.refresh_source("sb", &cb).unwrap();
+        st.merge_imdb_matches(&records, &processed, 1_700_000_000).unwrap();
+    }
+
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    assert!(e.wait_idle(20_000));
+    let _ = call(&e, "prepare_access_step", "[]");
+    assert!(e.wait_idle(20_000));
+    assert_eq!(call(&e, "prepare_access_step", "[]"), "b1");
+
+    for min10 in [0u16, 70u16] {
+        for page_size in [3usize, 4usize, 7usize] {
+            // 1. Percorre tudo por cursor `next`
+            let mut by_cursor: Vec<String> = Vec::new();
+            let mut cursor: Option<String> = None;
+            let mut expected_total: Option<usize> = None;
+            let mut offset = 0usize;
+            loop {
+                let args = match &cursor {
+                    Some(c) => format!(r#"["vod","",{offset},{page_size},"rating",{min10},"{c}"]"#),
+                    None => format!(r#"["vod","",{offset},{page_size},"rating",{min10}]"#),
+                };
+                let p = json(&e, "items_page_sorted", &args);
+                let tot = p["total"].as_u64().unwrap() as usize;
+                if let Some(prev) = expected_total {
+                    assert_eq!(tot, prev, "total mudou durante cursor (min10={min10})");
+                } else {
+                    expected_total = Some(tot);
+                }
+                let arr = p["items"].as_array().unwrap();
+                for it in arr {
+                    by_cursor.push(it["id"].as_str().unwrap().to_string());
+                }
+                offset += arr.len();
+                match p["next"].as_str() {
+                    Some(nc) => cursor = Some(nc.to_string()),
+                    None => break,
+                }
+            }
+            let total = expected_total.unwrap();
+            let unique_cursor: std::collections::HashSet<&String> = by_cursor.iter().collect();
+            assert_eq!(by_cursor.len(), total, "cursor teve buracos ou excesso (min10={min10}, page={page_size})");
+            assert_eq!(unique_cursor.len(), total, "cursor teve repetidos (min10={min10}, page={page_size})");
+
+            // 2. Percorre tudo por deslocamento (`offset`), sem cursor (força salto por faixa via dup_rated_hist!)
+            let mut by_offset: Vec<String> = Vec::new();
+            let mut off = 0usize;
+            while off < total {
+                let p = json(&e, "items_page_sorted", &format!(r#"["vod","",{off},{page_size},"rating",{min10}]"#));
+                assert_eq!(p["total"].as_u64().unwrap() as usize, total);
+                let arr = p["items"].as_array().unwrap();
+                assert!(!arr.is_empty(), "página por deslocamento vazia em off={off} (min10={min10})");
+                for it in arr {
+                    by_offset.push(it["id"].as_str().unwrap().to_string());
+                }
+                off += arr.len();
+            }
+            assert_eq!(
+                by_offset, by_cursor,
+                "desalinhamento entre offset e cursor (min10={min10}, page={page_size})"
+            );
+        }
+
+        // Confirma também saltos unitários (`limit = 1`) em todos os deslocamentos
+        let total = json(&e, "items_page_sorted", &format!(r#"["vod","",0,1,"rating",{min10}]"#))["total"]
+            .as_u64()
+            .unwrap() as usize;
+        let mut single_offset = Vec::new();
+        for off in 0..total {
+            let p = json(&e, "items_page_sorted", &format!(r#"["vod","",{off},1,"rating",{min10}]"#));
+            single_offset.push(p["items"][0]["id"].as_str().unwrap().to_string());
+        }
+        let full = json(&e, "items_page_sorted", &format!(r#"["vod","",0,{total},"rating",{min10}]"#));
+        let full_ids: Vec<String> = full["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|it| it["id"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(single_offset, full_ids, "salto unitário por offset divergiu (min10={min10})");
+    }
 }
 
 #[test]
