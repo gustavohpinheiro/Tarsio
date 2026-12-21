@@ -83,3 +83,16 @@ El proxy de TMDb reenvía consultas sin almacenar caché de respuestas en D1 y g
 ## Integridad de la página del teléfono
 
 `public/index.html` fija el hash SRI (sha384) de `protocol.js` y `phone.js`. Al cambiar cualquiera de esos archivos, vuelve a calcular el hash (por ejemplo, `openssl dgst -sha384 -binary public/protocol.js | openssl base64 -A`) y actualiza el atributo `integrity`; `npm test` (`test/integrity.test.js`) falla si no coinciden. Nunca publiques si esa prueba falla: el navegador rechazará el módulo y la página del teléfono dejará de funcionar.
+
+## Cuentas sin contraseña guardada y varias TVs
+
+Sobre la misma base D1 `BACKUP_DB` (`migrations_backup/0003_account_drawers.sql`), las rutas `/backup/:accountId`, `/backup/:id/rotate`, `/backup/:accountId/:drawerId` y `/backup/:accountId/:drawerId/history` almacenan sobres cifrados (hasta 128 KiB), cajones por TV (hasta 600 KiB cada uno, límite de 8 MiB y 20 cajones por cuenta) e historial de 30 días (hasta 10 versiones). Incluyen protección contra fuerza bruta: respuesta idéntica (`404`) y piso temporal mínimo (`25 ms`) ante cuenta inexistente o credencial incorrecta, límite diario por IP (`120` lecturas/día) y desaceleración global en ventanas de 5 minutos (máximo `2000 ms`).
+
+### Por qué el servidor no guarda contraseñas ni datos legibles
+
+- El usuario y la contraseña nunca salen del dispositivo: el cliente deriva localmente (`Argon2id` `32 MiB` + `HKDF-SHA256`) la dirección opaca de 32 caracteres, la clave envolvente (KEK) y el token de escritura.
+- El servidor guarda únicamente blobs cifrados en el dispositivo (`XChaCha20-Poly1305`) en direcciones no identificables; no guarda usuarios, contraseñas ni hashes de contraseñas, y ni siquiera quien opera el servidor puede leer el contenido.
+- Para autorizar escrituras solo guarda el **hash SHA-256** del token derivado (comparación en tiempo constante).
+- Solo trata un hash diario de IP (`HMAC-SHA256` por IPv4 o `/48` IPv6, borrado al cambiar el día) y los blobs cifrados, que se eliminan tras **180 días** sin uso (**30 días** en el historial) o al borrar la cuenta en el panel.
+- Perder la contraseña y también el código de recuperación de 128 bits supone perder los datos para siempre.
+- Contacto del responsable: GitHub Issues o Security Advisory privado en el repositorio del proyecto.

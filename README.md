@@ -1,5 +1,7 @@
 # Tarsio
 
+[Português](README.pt.md) | English | [Español](README.es.md)
+
 **A free, open-source, local-first IPTV player for Samsung TVs, Android TV, phones and tablets.**
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
@@ -152,6 +154,17 @@ npm run demo     # serves http://127.0.0.1:8765/lista-demo.m3u
 Add that URL as a source in the app. Most video addresses are placeholders on the reserved `.invalid` domain, so
 the demo shows the interface rather than playing video. Credits and licenses:
 [`CREDITS.md`](apps/tizen_web/demo/CREDITS.md).
+
+## Why the server never stores passwords or readable data
+
+Optional multi-TV sync (`Settings -> Tarsio Account`) and the static GitHub Pages dashboard (`painel/`) reuse the same zero-knowledge encrypted format (`XChaCha20-Poly1305`, gzip) via the Rust/WebAssembly core:
+
+- **Your username and password never leave the device.** The app derives a master secret locally with **Argon2id** (`m = 32 MiB`, `t = 3`, `p = 1`) and expands three separate keys via **HKDF-SHA256**: the 32-character non-identifying account address, the key-wrapping key (KEK), and the bearer write token.
+- **Only device-encrypted blobs live on the server.** The Worker stores encrypted account envelopes and per-TV drawers at opaque addresses. It does not know your username, stores neither your password nor any password hash, and cannot read playlists, profiles, or favorites — not even the maintainer.
+- **Only a write-token hash authorizes changes.** To verify write permission on `PUT`/`POST`/`DELETE` (including password rotation without re-encrypting drawers), the server stores only the **SHA-256 hash** of the derived token.
+- **Minimal personal data and automatic expiry.** To rate-limit abuse, the server processes only an IP hash (IPv4 or IPv6 `/48` via daily salted HMAC-SHA256) and deletes previous days' IP hashes automatically when the UTC day rolls over. Encrypted accounts and drawers expire automatically after **180 days** without use (prior drawer versions in undo history expire after **30 days**), or immediately when you erase your account in the dashboard.
+- **Loss of both password and recovery code is permanent.** Your data encryption key (DEK) is wrapped separately by your password KEK and by your 128-bit recovery code KEK. If you lose both, nobody holds a copy to recover the data.
+- **Legal basis & controller contact (LGPD/GDPR).** Processing rests on performing a user-requested sync service and legitimate interest in preventing abuse. For privacy questions or security reports, open an issue in **GitHub Issues** or a private **GitHub Security Advisory** on this repository.
 
 ## Roadmap and good first issues
 

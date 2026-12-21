@@ -97,3 +97,19 @@ Prefira token v4 (Bearer): com chave v3 o parâmetro `api_key` integra a URL env
 Os endpoints `GET/PUT/DELETE /backup/:id` guardam blobs cifrados no aparelho em um banco D1 separado (`BACKUP_DB`). Crie o banco com `npx wrangler d1 create tarsio-backup`, preencha o `database_id` no `wrangler.local.toml` e aplique o esquema com `npx wrangler d1 migrations apply tarsio-backup --remote --config wrangler.local.toml` (usa `migrations_backup/`). Configure também o segredo de hash dos endereços com `npx wrangler secret put BACKUP_IP_PEPPER --config wrangler.local.toml` (valor aleatório forte, nunca versionado no repositório; sem ele gravações `PUT` são recusadas).
 
 O servidor nunca recebe dados legíveis nem o código completo: recebe apenas o identificador público de 10 caracteres, o hash SHA-256 do token de escrita (`Authorization: Bearer tbk....` em `PUT` e `DELETE`) e o blob opaco de até 600 KiB. Registros ficam protegidos contra substituição ou remoção sem o token correspondente e expiram após 180 dias sem acesso (prazo renovado ao regravar ou ler), com limpeza diária às 04:17 UTC (`scheduled`) para backups vencidos e contadores de dias anteriores (que também são limpos nas gravações `PUT`). Endereços IPv6 são agrupados por `/48` no backup; limites por `/48` (ou IPv4): 30 leituras, 10 gravações/remoções e 5 pedidos sem IP por minuto por localidade, além de cota diária atômica no D1 via HMAC-SHA256 com `BACKUP_IP_PEPPER` (até 5 novos backups ou 2 MiB novos por IP/dia, teto global diário de 20 MiB novos por dia e cota global de armazenamento de 400 MiB).
+
+## Conta Tarsio e várias TVs (conhecimento zero)
+
+As rotas `/backup/:accountId`, `/backup/:id/rotate`, `/backup/:accountId/:drawerId` e `/backup/:accountId/:drawerId/history` (migração `0003_account_drawers.sql` no mesmo `BACKUP_DB`) guardam o envelope da conta (até 128 KiB), as gavetas individuais por TV (até 600 KiB cada, teto de 8 MiB e 20 gavetas por conta) e até 10 versões anteriores por gaveta por 30 dias.
+
+- **Defesa contra força bruta:** leituras de conta têm piso mínimo de tempo (`25 ms`), resposta idêntica (`404 {"error":"not found"}`) para endereço inexistente ou credencial errada, limite diário por IP/dia (`120` leituras/dia no `account_ip_daily`) e desaceleração global em janelas de 5 minutos após 30 falhas (teto de `2000 ms` de atraso adicional). Os hashes de IP (`HMAC-SHA256` diário) são apagados automaticamente quando o dia vira.
+- **CORS do painel estático:** origens listadas em `PAINEL_ORIGINS` (e `https://gustavohpinheiro.github.io`) são aceitas além das origens da TV.
+
+### Por que o servidor não guarda senhas nem dados legíveis
+
+- O usuário e a senha nunca saem do aparelho: o cliente deriva localmente (`Argon2id`, `32 MiB`, `t = 3`, `p = 1`, + `HKDF-SHA256`) o endereço de 32 caracteres da conta, a KEK de embrulho e o token de escrita.
+- O servidor guarda apenas blobs cifrados no aparelho (`XChaCha20-Poly1305`) em endereços opacos que não identificam ninguém; nem o mantenedor do relay consegue ler listas, perfis ou favoritos, e não existe senha nem hash de senha no D1.
+- Para autorizar gravações, o D1 guarda apenas o **hash SHA-256** do token derivado (comparado em tempo constante).
+- Apenas o hash diário de IP (apagado na virada do dia) e os blobs cifrados (apagados após 180 dias sem uso ou imediatamente quando apagados pelo painel) são tratados.
+- Perder a senha e também o código de recuperação de 128 bits significa perder os dados, pois ninguém possui outra cópia da chave.
+- Base legal (LGPD): execução do serviço de sincronização solicitado pelo titular e legítimo interesse contra abusos. Contato do controlador via **Issues** ou **Security Advisory privado** no repositório GitHub do projeto.

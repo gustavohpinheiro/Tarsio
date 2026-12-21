@@ -13,7 +13,13 @@ const words = {
     'text.ok': 'Texto enviado', 'text.nofield': 'A TV não tem campo de texto ativo. Abra a busca ou selecione um campo.',
     'text.blocked': 'A TV recusou: perfil infantil ou tela de configuração.', 'text.invalid': 'A TV não aceitou o texto.',
     'source.ok': 'Fonte adicionada na TV', 'source.blocked': 'A TV recusou: perfil infantil.', 'source.invalid': 'A TV não aceita esses dados de fonte.',
-    'source.rejected': 'A TV recusou a fonte. Confira os dados.'
+    'source.rejected': 'A TV recusou a fonte. Confira os dados.',
+    accountTitle: 'Conta Tarsio', accModeLabel: 'Ação', accOptLogin: 'Entrar na conta', accOptCreate: 'Criar conta nova',
+    accUserLabel: 'Usuário', accPassLabel: 'Senha', accDeviceLabel: 'Nome desta TV (ex.: Sala)', sendAccount: 'Enviar para a TV',
+    needAccountFields: 'Informe usuário e senha (e nome da TV ao criar).',
+    'account.ok': 'Credenciais enviadas. Confirme na TV.', 'account.blocked': 'A TV recusou: perfil infantil.',
+    'account.weak': 'Senha fraca (use >= 12 caracteres ou >= 4 palavras).', 'account.invalid_cred': 'Usuário ou senha inválidos.',
+    'account.rejected': 'Não foi possível concluir na TV.', 'account.invalid': 'Dados da conta inválidos.'
   },
   en: {
     connecting: 'Connecting…', connected: 'Connected', disconnected: 'Disconnected; retrying…', scan: 'Scan the QR on the TV to pair.',
@@ -27,7 +33,13 @@ const words = {
     'text.ok': 'Text sent', 'text.nofield': 'The TV has no active text field. Open search or select a field.',
     'text.blocked': 'The TV refused: kids profile or settings screen.', 'text.invalid': 'The TV did not accept the text.',
     'source.ok': 'Source added on the TV', 'source.blocked': 'The TV refused: kids profile.', 'source.invalid': 'The TV does not accept this source data.',
-    'source.rejected': 'The TV refused the source. Check the details.'
+    'source.rejected': 'The TV refused the source. Check the details.',
+    accountTitle: 'Tarsio Account', accModeLabel: 'Action', accOptLogin: 'Sign in', accOptCreate: 'Create new account',
+    accUserLabel: 'Username', accPassLabel: 'Password', accDeviceLabel: 'This TV name (e.g. Living Room)', sendAccount: 'Send to TV',
+    needAccountFields: 'Enter username and password (and TV name when creating).',
+    'account.ok': 'Credentials sent. Finish on the TV.', 'account.blocked': 'The TV refused: kids profile.',
+    'account.weak': 'Weak password (use >= 12 chars or >= 4 words).', 'account.invalid_cred': 'Invalid username or password.',
+    'account.rejected': 'Could not complete on the TV.', 'account.invalid': 'Invalid account details.'
   },
   es: {
     connecting: 'Conectando…', connected: 'Conectado', disconnected: 'Desconectado; reconectando…', scan: 'Escanea el QR en la TV para vincular.',
@@ -41,12 +53,23 @@ const words = {
     'text.ok': 'Texto enviado', 'text.nofield': 'La TV no tiene un campo de texto activo. Abre la búsqueda o selecciona un campo.',
     'text.blocked': 'La TV lo rechazó: perfil infantil o pantalla de ajustes.', 'text.invalid': 'La TV no aceptó el texto.',
     'source.ok': 'Fuente añadida en la TV', 'source.blocked': 'La TV lo rechazó: perfil infantil.', 'source.invalid': 'La TV no acepta estos datos de fuente.',
-    'source.rejected': 'La TV rechazó la fuente. Revisa los datos.'
+    'source.rejected': 'La TV rechazó la fuente. Revisa los datos.',
+    accountTitle: 'Cuenta Tarsio', accModeLabel: 'Acción', accOptLogin: 'Iniciar sesión', accOptCreate: 'Crear cuenta nueva',
+    accUserLabel: 'Usuario', accPassLabel: 'Contraseña', accDeviceLabel: 'Nombre de esta TV (ej.: Salón)', sendAccount: 'Enviar a la TV',
+    needAccountFields: 'Introduce usuario y contraseña (y nombre de TV al crear).',
+    'account.ok': 'Credenciales enviadas. Termina en la TV.', 'account.blocked': 'La TV lo rechazó: perfil infantil.',
+    'account.weak': 'Contraseña débil (usa >= 12 caracteres o >= 4 palabras).', 'account.invalid_cred': 'Usuario o contraseña incorrectos.',
+    'account.rejected': 'No se pudo completar en la TV.', 'account.invalid': 'Datos de cuenta no válidos.'
   }
 };
 const t = words[lang] || words.pt, $ = id => document.getElementById(id);
-const ids = { remoteTitle: 'remoteTitle', typeTitle: 'typeTitle', textLabel: 'textLabel', sendText: 'sendText', textHint: 'textHint', sourceTitle: 'sourceTitle', m3uLabel: 'm3uLabel', sendM3u: 'sendM3u', urlLabel: 'urlLabel', userLabel: 'userLabel', passwordLabel: 'passwordLabel', sendXtream: 'sendXtream', forget: 'forget' };
-for (const [key, id] of Object.entries(ids)) $(id).textContent = t[key];
+const ids = {
+  remoteTitle: 'remoteTitle', typeTitle: 'typeTitle', textLabel: 'textLabel', sendText: 'sendText', textHint: 'textHint',
+  sourceTitle: 'sourceTitle', m3uLabel: 'm3uLabel', sendM3u: 'sendM3u', urlLabel: 'urlLabel', userLabel: 'userLabel', passwordLabel: 'passwordLabel', sendXtream: 'sendXtream',
+  accountTitle: 'accountTitle', accModeLabel: 'accModeLabel', accOptLogin: 'accOptLogin', accOptCreate: 'accOptCreate', accUserLabel: 'accUserLabel', accPassLabel: 'accPassLabel', accDeviceLabel: 'accDeviceLabel', sendAccount: 'sendAccount',
+  forget: 'forget'
+};
+for (const [key, id] of Object.entries(ids)) { const el = $(id); if (el) el.textContent = t[key]; }
 document.querySelectorAll('[data-i18n]').forEach(el => { el.textContent = t[el.dataset.i18n]; });
 document.querySelectorAll('[data-i18n-label]').forEach(el => el.setAttribute('aria-label', t[el.dataset.i18nLabel]));
 document.documentElement.lang = words[lang] ? lang : 'pt';
@@ -114,7 +137,7 @@ function connect() {
 }
 // The TV answers text and source messages with { type: 'ack', of, ok, reason? }; anything else is ignored.
 function acknowledged(message) {
-  if (!message || message.type !== 'ack' || (message.of !== 'text' && message.of !== 'source')) return;
+  if (!message || message.type !== 'ack' || (message.of !== 'text' && message.of !== 'source' && message.of !== 'account')) return;
   const text = t[message.of + '.' + (message.ok === true ? 'ok' : String(message.reason || ''))];
   status(text || t[message.of + '.invalid']);
 }
@@ -162,6 +185,14 @@ $('sendText').onclick = sendText;
 $('text').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); sendText(); } });
 $('sendM3u').onclick = () => { const value = $('m3u').value; if (!pair?.upload && !/^https?:\/\//i.test(value)) { status(t.needUrl); return; } send({ type: 'source', kind: 'm3u', value }); };
 $('sendXtream').onclick = () => send({ type: 'source', kind: 'xtream', url: $('url').value, username: $('username').value, password: $('password').value });
+if ($('sendAccount')) $('sendAccount').onclick = () => {
+  const op = ($('accOp')?.value === 'create') ? 'create' : 'login';
+  const username = ($('accUser')?.value || '').trim();
+  const password = $('accPass')?.value || '';
+  const deviceName = ($('accDevice')?.value || '').trim();
+  if (!username || !password || (op === 'create' && !deviceName)) { status(t.needAccountFields); return; }
+  send({ type: 'account', op, username, password, ...(deviceName ? { deviceName } : {}) });
+};
 $('forget').onclick = () => { stopped = true; clearTimeout(retry); clearInterval(timer); pendingText = null; channel = null; localStorage.removeItem(STORE); pair = null; link(false); if (ws) ws.close(); status(t.scan); };
 document.addEventListener('visibilitychange', () => { if (document.hidden) { if (ws) ws.close(); } else if (pair && !stopped && (!ws || ws.readyState > 1)) connect(); });
 initialize().catch(() => status(t.scan));

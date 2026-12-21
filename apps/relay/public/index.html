@@ -69,7 +69,24 @@ summary{cursor:pointer;padding:.5rem 0;font-size:1.15rem;font-weight:600}
 <button class="wide" id="sendXtream" data-needs-link></button>
 </details>
 </section>
+<section id="account">
+<details>
+<summary id="accountTitle"></summary>
+<label for="accOp" id="accModeLabel"></label>
+<select id="accOp">
+<option value="login" id="accOptLogin"></option>
+<option value="create" id="accOptCreate"></option>
+</select>
+<label for="accUser" id="accUserLabel"></label>
+<input id="accUser" autocomplete="username" autocapitalize="off">
+<label for="accPass" id="accPassLabel"></label>
+<input id="accPass" type="password" autocomplete="current-password">
+<label for="accDevice" id="accDeviceLabel"></label>
+<input id="accDevice" autocomplete="off">
+<button class="wide" id="sendAccount" data-needs-link></button>
+</details>
+</section>
 <button class="wide" id="forget"></button>
-<link rel="modulepreload" href="/protocol.js" integrity="sha384-oi1Ps2jAvBiejveA4a1QchQTfFGa0z6yOoRpXxEMh4YumGbQgi4R38Yh4F4yns3j" crossorigin="anonymous"><script type="module" src="/phone.js" integrity="sha384-ludvN4JwJHY40W8Cq48FcfOwp8G09sEvUgGmEhH81dFKhWcIrzJJWSca0dQ4PC9c" crossorigin="anonymous"></script>
+<link rel="modulepreload" href="/protocol.js" integrity="sha384-oi1Ps2jAvBiejveA4a1QchQTfFGa0z6yOoRpXxEMh4YumGbQgi4R38Yh4F4yns3j" crossorigin="anonymous"><script type="module" src="/phone.js" integrity="sha384-ZZH9M9AToJ7pRLdisoBmYlPB8hsqivzaZcpKjlJmJyQXwXCP3R7vafE8W7945R3I" crossorigin="anonymous"></script>
 </body>
 </html>

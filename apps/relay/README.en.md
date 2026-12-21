@@ -91,3 +91,16 @@ The proxy forwards text queries directly to TMDb without caching responses in D1
 Per minute, interactive requests are limited to 30 per IP per location and 600 globally; scans have separate limits of 24 per IP per location and 200 globally; requests without an IP share a limit of 5 queries per minute per location. IPv6 addresses are grouped by /64; responses are limited to 1 MiB and returned with `Cache-Control: no-store`. Check current [D1 quotas and pricing](https://developers.cloudflare.com/d1/platform/pricing/) and Workers plan limits before enabling it. To disable the service, run `npx wrangler secret delete TMDB_API_KEY`; it will return 503.
 
 Prefer a v4 Bearer token: a v3 key is sent to TMDb in the `api_key` URL parameter, which observability or tracing tools may record. This product uses the TMDB API but is not endorsed or certified by TMDB; check TMDb non-commercial use terms.
+
+## Zero-knowledge accounts & multi-TV drawers
+
+Over the same `BACKUP_DB` D1 database (`migrations_backup/0003_account_drawers.sql`), `/backup/:accountId`, `/backup/:id/rotate`, `/backup/:accountId/:drawerId`, and `/backup/:accountId/:drawerId/history` store opaque encrypted envelopes (up to 128 KiB), per-TV drawers (up to 600 KiB each, 8 MiB / 20 drawers per account), and 30-day undo history (up to 10 snapshots per drawer). Brute-force protections include a `25 ms` auth floor, identical `404` responses for missing/invalid credentials, daily per-IP read caps (`120`/day), and global 5-minute window slowdown up to `2000 ms`. Unused accounts/drawers expire after **180 days**, and daily IP hashes are deleted on day rollover.
+
+### Why the server never stores passwords or readable data
+
+- Username and password never leave the client device: the client runs `Argon2id` (`32 MiB`, `t = 3`, `p = 1`) + `HKDF-SHA256` to derive the non-identifying 32-character account address, key-wrapping key, and write token.
+- The server holds only device-encrypted (`XChaCha20-Poly1305`) blobs at non-identifying addresses. Neither usernames nor passwords nor password hashes are stored, and not even the operator can read user data.
+- Writes are authorized exclusively by the **SHA-256 hash** of the derived token (constant-time check).
+- Only a daily HMAC-SHA256 IP hash (`/48` for IPv6, deleted on day rollover) and encrypted blobs (deleted after 180 days of inactivity, 30 days for undo history, or upon user deletion in the dashboard) are retained.
+- Losing both the password and the 128-bit recovery code permanently loses access, as nobody else holds the key.
+- Controller contact for privacy/LGPD requests: GitHub Issues or a private GitHub Security Advisory on the project repository.
