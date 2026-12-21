@@ -8,7 +8,7 @@ import type {
 } from '../types';
 import { loadPrefs, type BlobStore, type Prefs, type Secrets, type Store } from './storage';
 import type { Core } from './engine';
-import { cancellation, type Net } from './net';
+import { cancellation, MAX_DECODED_XMLTV, type Net } from './net';
 import { recordTiming, timeSync, timingsEnabled, TimingSamples } from './timings';
 import { concatAsync, isPackedStore } from './blobs';
 import { GuideWorkerPool, type GuideWorkers } from './epg-worker';
@@ -777,7 +777,7 @@ export class EpgManager {
       else if (cached && prior?.modified) headers['If-Modified-Since'] = prior.modified;
       let status = 0; let next: HttpState = {}; let unchanged = false;
       const opts = { timeoutMs: 120_000, signal: ctl.signal, userAgent: this.prefs().userAgent || undefined,
-        headers, allowNotModified: !!cached,
+        headers, allowNotModified: !!cached, maxBytes: MAX_DECODED_XMLTV,
         onResponse: (res: import('./net').ResponseLike) => {
           status = res.status;
           next = { etag: res.headers.get('etag') || undefined, modified: res.headers.get('last-modified') || undefined,

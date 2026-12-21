@@ -359,3 +359,26 @@ fn canal_renomeado_com_o_mesmo_id_nao_restaura_o_vinculo_antigo() {
     let names: Vec<String> = pending["channels"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap().to_string()).collect();
     assert!(names.iter().any(|n| n.contains("Outro Nome")), "canal renomeado deveria ser recasado: {names:?}");
 }
+
+#[test]
+fn xmltv_stream_bomba_sintetica_retorna_epg_too_large() {
+    use flate2::{write::GzEncoder, Compression};
+    use std::io::Write;
+    let mut xml = b"<tv><channel id='a'><display-name>A</display-name></channel>".to_vec();
+    xml.extend(std::iter::repeat_n(b' ', 3 * 1024 * 1024));
+    xml.extend_from_slice(b"</tv>");
+    let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
+    enc.write_all(&xml).unwrap();
+    let gz = enc.finish().unwrap();
+    assert!(gz.len() < 32 * 1024);
+    let mut stream = iptv_core::xmltv_stream::XmltvStream::with_max_decoded(1024 * 1024);
+    let mut err = None;
+    for chunk in gz.chunks(4096) {
+        if let Err(e) = stream.push(chunk) {
+            err = Some(e);
+            break;
+        }
+    }
+    let err = err.unwrap_or_else(|| stream.finish().unwrap_err());
+    assert!(matches!(&err, iptv_core::xmltv::XmltvError::Io(io_e) if iptv_core::limits::decoded_too_large(io_e).is_some()), "{err:?}");
+}

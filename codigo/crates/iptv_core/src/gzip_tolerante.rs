@@ -12,6 +12,8 @@ use std::io::{self, BufRead, Read, Write};
 use flate2::bufread::GzDecoder as ReadOne;
 use flate2::write::GzDecoder as WriteOne;
 
+use crate::limits::DecodedTooLarge;
+
 /// Limite máximo para lixo aceito depois do último membro gzip completo.
 const MAX_TRAILING_GARBAGE: usize = 64 * 1024;
 const GZIP_SIGNATURE: [u8; 3] = [0x1f, 0x8b, 0x08];
@@ -146,11 +148,20 @@ enum ReaderState<R: BufRead> {
 pub struct TolerantGzReader<R: BufRead> {
     state: ReaderState<R>,
     members: u32,
+    /// Teto do texto descomprimido (soma de todos os membros); passar dele é erro, nunca truncamento.
+    max_output: u64,
+    produced: u64,
 }
 
 impl<R: BufRead> TolerantGzReader<R> {
     pub fn new(reader: R) -> Self {
-        Self { state: ReaderState::Member(ReadOne::new(SentinelReader::new(reader, false))), members: 0 }
+        Self::with_limit(reader, u64::MAX)
+    }
+
+    /// Como [`new`](Self::new), com teto para o fluxo DESCOMPRIMIDO: ao passar de `max_output` bytes a leitura falha
+    /// com [`DecodedTooLarge`](crate::limits::DecodedTooLarge) (bomba de descompressão).
+    pub fn with_limit(reader: R, max_output: u64) -> Self {
+        Self { state: ReaderState::Member(ReadOne::new(SentinelReader::new(reader, false))), members: 0, max_output, produced: 0 }
     }
 }
 
@@ -185,6 +196,11 @@ impl<R: BufRead> Read for TolerantGzReader<R> {
                     if decoder.header().is_some() {
                         decoder.get_mut().track_header = false;
                         decoder.get_mut().header_bytes.clear();
+                    }
+                    self.produced = self.produced.saturating_add(count as u64);
+                    if self.produced > self.max_output {
+                        self.state = ReaderState::Done;
+                        return Err(DecodedTooLarge { limit: self.max_output }.into_io());
                     }
                     self.state = ReaderState::Member(decoder);
                     return Ok(count);
@@ -225,10 +241,23 @@ pub struct TolerantGzPush {
     /// Sobra sendo conferida (até 64 KiB e sem assinatura `1f 8b 08`).
     trailing: Option<TrailingCheck>,
     out: Vec<u8>,
+    /// Teto do texto descomprimido (soma de todos os membros).
+    max_output: u64,
+    /// Bytes descomprimidos já entregues por `take_output`.
+    taken: u64,
 }
 
 impl Default for TolerantGzPush {
     fn default() -> Self {
+        Self::with_limit(u64::MAX)
+    }
+}
+
+impl TolerantGzPush {
+    /// Descompressor com teto para o fluxo DESCOMPRIMIDO: ao passar de `max_output` bytes, `push`/`finish` falham com
+    /// [`DecodedTooLarge`](crate::limits::DecodedTooLarge). A memória pendente nunca passa de uma fatia empurrada
+    /// expandida (no máximo ~1000x o bloco) além do teto.
+    pub fn with_limit(max_output: u64) -> Self {
         Self {
             member: Some(WriteOne::new(Vec::new())),
             members: 0,
@@ -236,11 +265,18 @@ impl Default for TolerantGzPush {
             pending_header: Vec::new(),
             trailing: None,
             out: Vec::new(),
+            max_output,
+            taken: 0,
         }
     }
-}
 
-impl TolerantGzPush {
+    fn check_limit(&self) -> io::Result<()> {
+        if self.taken.saturating_add(self.out.len() as u64) > self.max_output {
+            return Err(DecodedTooLarge { limit: self.max_output }.into_io());
+        }
+        Ok(())
+    }
+
     /// Alimenta com bytes comprimidos. O texto descomprimido fica em [`take_output`](Self::take_output).
     pub fn push(&mut self, bytes: &[u8]) -> io::Result<()> {
         if let Some(check) = self.trailing.as_mut() {
@@ -274,6 +310,7 @@ impl TolerantGzPush {
                     // Fim do membro: confere CRC/tamanho e passa para o próximo (que pode ser lixo).
                     member.try_finish()?;
                     self.out.append(member.get_mut());
+                    self.check_limit()?;
                     self.member = None;
                     self.pending_header.clear();
                     self.members += 1;
@@ -290,6 +327,7 @@ impl TolerantGzPush {
                         }
                     }
                     self.out.append(member.get_mut());
+                    self.check_limit()?;
                     data = &data[consumed..];
                 }
                 // Cabeçalho inválido de um membro novo depois de pelo menos um completo: confere como sobra.
@@ -313,6 +351,7 @@ impl TolerantGzPush {
             member.try_finish()?;
             self.out.append(member.get_mut());
             self.members += 1;
+            self.check_limit()?;
         }
         self.lead.clear();
         self.pending_header.clear();
@@ -321,6 +360,7 @@ impl TolerantGzPush {
 
     /// Texto descomprimido desde a última chamada.
     pub fn take_output(&mut self, into: &mut Vec<u8>) {
+        self.taken = self.taken.saturating_add(self.out.len() as u64);
         into.append(&mut self.out);
     }
 }
@@ -480,5 +520,82 @@ mod tests {
     fn lixo_sem_nenhum_membro_decodificado_continua_sendo_erro() {
         assert!(ler(b"\x1f\x8b\x00lixo").is_err());
         assert!(empurrar(b"\x1f\x8b\x00lixo de novo", 3).is_err());
+    }
+
+    /// Bomba sintética gerada aqui: 8 MiB de zeros viram ~8 KB comprimidos.
+    fn bomba(mib: usize) -> Vec<u8> {
+        membro(&vec![0u8; mib * 1024 * 1024])
+    }
+
+    #[test]
+    fn bomba_de_descompressao_passa_do_teto_com_erro_claro_no_leitor() {
+        let dados = bomba(8);
+        assert!(dados.len() < 64 * 1024, "a bomba tem de ser pequena comprimida: {}", dados.len());
+        // Sem teto o controle prova que a bomba é válida.
+        let mut total = 0usize;
+        let mut leitor = TolerantGzReader::new(&dados[..]);
+        let mut buf = [0u8; 65536];
+        loop {
+            let n = leitor.read(&mut buf).unwrap();
+            if n == 0 { break; }
+            total += n;
+        }
+        assert_eq!(total, 8 * 1024 * 1024);
+        // Com teto de 1 MiB: erro explícito, nunca texto truncado "com sucesso".
+        let mut leitor = TolerantGzReader::with_limit(&dados[..], 1024 * 1024);
+        let mut lidos = 0u64;
+        let erro = loop {
+            match leitor.read(&mut buf) {
+                Ok(0) => panic!("a bomba terminou sem erro ({lidos} bytes)"),
+                Ok(n) => lidos += n as u64,
+                Err(e) => break e,
+            }
+        };
+        assert_eq!(crate::limits::decoded_too_large(&erro), Some(DecodedTooLarge { limit: 1024 * 1024 }));
+        assert!(erro.to_string().contains("1 MiB"), "{erro}");
+        assert!(lidos <= 1024 * 1024, "nada além do teto é entregue: {lidos}");
+        // Depois do erro o leitor não volta a produzir bytes.
+        assert_eq!(leitor.read(&mut buf).unwrap(), 0);
+    }
+
+    #[test]
+    fn teto_vale_para_a_soma_dos_membros_e_o_tamanho_exato_passa() {
+        let mut dois = membro(&vec![b'a'; 600]);
+        dois.extend(membro(&vec![b'b'; 600]));
+        let mut texto = String::new();
+        TolerantGzReader::with_limit(&dois[..], 1200).read_to_string(&mut texto).unwrap();
+        assert_eq!(texto.len(), 1200);
+        let erro = TolerantGzReader::with_limit(&dois[..], 1199).read_to_string(&mut String::new()).unwrap_err();
+        assert!(crate::limits::decoded_too_large(&erro).is_some());
+    }
+
+    #[test]
+    fn bomba_de_descompressao_passa_do_teto_com_erro_claro_nos_blocos_empurrados() {
+        let dados = bomba(8);
+        for tamanho in [1024, 4096, 64 * 1024] {
+            let mut gz = TolerantGzPush::with_limit(1024 * 1024);
+            let mut saida = Vec::new();
+            let mut erro = None;
+            for bloco in dados.chunks(tamanho) {
+                match gz.push(bloco) {
+                    Ok(()) => gz.take_output(&mut saida),
+                    Err(e) => { erro = Some(e); break; }
+                }
+            }
+            let erro = match erro {
+                Some(e) => e,
+                None => gz.finish().expect_err("a bomba deveria estourar o teto até o fim"),
+            };
+            assert_eq!(crate::limits::decoded_too_large(&erro), Some(DecodedTooLarge { limit: 1024 * 1024 }), "bloco {tamanho}");
+            // O que foi entregue ao consumidor antes do erro respeita o teto (a sobra pendente não é entregue).
+            assert!(saida.len() as u64 <= 1024 * 1024, "{}", saida.len());
+        }
+        // Dentro do teto o resultado é idêntico ao do decodificador sem teto.
+        let mut gz = TolerantGzPush::with_limit(8 * 1024 * 1024);
+        let mut saida = Vec::new();
+        for bloco in dados.chunks(4096) { gz.push(bloco).unwrap(); gz.take_output(&mut saida); }
+        gz.finish().unwrap();
+        gz.take_output(&mut saida);
+        assert_eq!(saida.len(), 8 * 1024 * 1024);
     }
 }

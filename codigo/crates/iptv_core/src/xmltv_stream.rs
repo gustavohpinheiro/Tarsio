@@ -3,6 +3,7 @@
 use std::io::Cursor;
 
 use crate::gzip_tolerante::TolerantGzPush;
+use crate::limits::{DecodedTooLarge, MAX_DECODED_XMLTV};
 
 use crate::xmltv::{XmltvError, XmltvItem, XmltvReader};
 
@@ -30,16 +31,29 @@ pub struct XmltvStream {
     skipped: u64,
     /// Itens entregues até agora: guia em que tudo foi descartado é inválido, não vazio.
     produced: u64,
+    /// Teto do texto descomprimido (`None` = [`MAX_DECODED_XMLTV`]).
+    max_decoded: Option<u64>,
+    /// Texto XML já produzido (descomprimido, se gzip).
+    decoded: u64,
 }
 
 impl XmltvStream {
+    /// Como `default`, com teto próprio para o fluxo descomprimido (bomba de descompressão = erro, não truncamento).
+    pub fn with_max_decoded(limit: u64) -> Self {
+        Self { max_decoded: Some(limit), ..Self::default() }
+    }
+
+    fn limit(&self) -> u64 {
+        self.max_decoded.unwrap_or(MAX_DECODED_XMLTV)
+    }
+
     pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<XmltvItem>, XmltvError> {
         if self.mode.is_none() {
             self.prefix.extend_from_slice(bytes);
             if self.prefix.len() < 2 { return Ok(Vec::new()); }
             let gzip = self.prefix.starts_with(&[0x1f, 0x8b]);
             self.mode = Some(gzip);
-            if gzip { self.gzip = Some(TolerantGzPush::default()); }
+            if gzip { self.gzip = Some(TolerantGzPush::with_limit(self.limit())); }
             let prefix = std::mem::take(&mut self.prefix);
             return self.push(&prefix);
         }
@@ -47,6 +61,8 @@ impl XmltvStream {
             gz.push(bytes)?;
             gz.take_output(&mut self.buf);
         } else {
+            self.decoded = self.decoded.saturating_add(bytes.len() as u64);
+            if self.decoded > self.limit() { return Err(DecodedTooLarge { limit: self.limit() }.into_io().into()); }
             self.buf.extend_from_slice(bytes);
         }
         let items = self.parse_available()?;
@@ -316,6 +332,33 @@ mod tests {
         let mut stream = XmltvStream::default();
         let result = stream.push(b"\x1f\x8b\x00 isto nao e gzip").map(|_| ()).and_then(|()| stream.finish().map(|_| ()));
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn bomba_de_descompressao_no_guia_e_erro_claro_com_gzip_e_com_texto_puro() {
+        // Bomba sintética: ~6 MiB de espaços dentro de um <tv> viram poucos KB comprimidos.
+        let mut xml = b"<tv>".to_vec();
+        xml.extend(std::iter::repeat_n(b' ', 6 * 1024 * 1024));
+        xml.extend_from_slice(b"<channel id='a'><display-name>A</display-name></channel></tv>");
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default()); encoder.write_all(&xml).unwrap();
+        let gzip = encoder.finish().unwrap();
+        assert!(gzip.len() < 64 * 1024);
+        let rodar = |dados: &[u8], limite: u64, tamanho: usize| -> Result<usize, XmltvError> {
+            let mut parser = XmltvStream::with_max_decoded(limite);
+            let mut itens = 0;
+            for bloco in dados.chunks(tamanho) { itens += parser.push(bloco)?.len(); }
+            itens += parser.finish()?.0.len();
+            Ok(itens)
+        };
+        // Dentro do teto funciona e entrega o canal.
+        assert_eq!(rodar(&gzip, 8 * 1024 * 1024, 4096).unwrap(), 1);
+        assert_eq!(rodar(&xml, 8 * 1024 * 1024, 65536).unwrap(), 1);
+        // Acima do teto: erro de leitura com a mensagem da bomba, em gzip e em texto puro.
+        for (dados, tamanho) in [(&gzip[..], 1024), (&gzip[..], 4096), (&xml[..], 65536)] {
+            let erro = rodar(dados, 1024 * 1024, tamanho).expect_err("deveria estourar o teto");
+            assert!(matches!(&erro, XmltvError::Io(e) if crate::limits::decoded_too_large(e).is_some()), "{erro:?}");
+            assert!(erro.to_string().contains("bomba de compressão"), "{erro}");
+        }
     }
 
     #[test]

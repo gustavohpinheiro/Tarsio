@@ -140,6 +140,15 @@ impl SourceGuide {
     }
 }
 
+fn map_xmltv_err(e: iptv_core::xmltv::XmltvError) -> String {
+    match &e {
+        iptv_core::xmltv::XmltvError::Io(io_e) if iptv_core::limits::decoded_too_large(io_e).is_some() => {
+            format!("{}: {e}", epg_err::TOO_LARGE)
+        }
+        _ => format!("{}: {e}", epg_err::INVALID_XML),
+    }
+}
+
 /// Importação em fatias de uma fonte XMLTV (sem inchar a janela do fuso).
 pub struct GuideSourceJob {
     pub source_id: String,
@@ -227,14 +236,14 @@ impl GuideSourceJob {
 
     pub fn push(&mut self, bytes: &[u8]) -> Result<(), String> {
         let items = self.stream.as_mut().ok_or(epg_err::IMPORT_NOT_STARTED)?.push(bytes)
-            .map_err(|e| format!("{}: {e}", epg_err::INVALID_XML))?;
+            .map_err(map_xmltv_err)?;
         for item in items { self.accept(item); }
         Ok(())
     }
 
     pub fn end_stream(&mut self) -> Result<(), String> {
         let (items, incomplete) = self.stream.as_mut().ok_or(epg_err::IMPORT_NOT_STARTED)?.finish()
-            .map_err(|e| format!("{}: {e}", epg_err::INVALID_XML))?;
+            .map_err(map_xmltv_err)?;
         for item in items { self.accept(item); }
         self.incomplete = incomplete;
         self.stream = None;
@@ -286,7 +295,7 @@ impl GuideSourceJob {
                             self.phase = 1;
                             return Ok(true);
                         }
-                        Some(Err(e)) => return Err(format!("{}: {e}", epg_err::INVALID_XML)),
+                        Some(Err(e)) => return Err(map_xmltv_err(e)),
                     }
                 }
                 Ok(true)

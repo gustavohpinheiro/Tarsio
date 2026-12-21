@@ -727,6 +727,7 @@ const S: Record<string, Row> = {
   'epg.warn_incomplete': ['Guia incompleto: foram importados os dados disponíveis.', 'Incomplete guide: available data was imported.', 'Guía incompleta: se importaron los datos disponibles.'],
   'epg.err_catalog_changed': ['O catálogo mudou durante a importação do guia.', 'The catalogue changed while importing the guide.', 'El catálogo cambió durante la importación de la guía.'],
   'epg.err_invalid_xml': ['O arquivo XMLTV está inválido ou corrompido.', 'The XMLTV guide file is invalid or corrupted.', 'El archivo XMLTV no es válido o está dañado.'],
+  'epg.err_too_large': ['O guia descomprimido passa do limite permitido (arquivo malicioso ou corrompido).', 'The decompressed guide exceeds the allowed limit (malicious or corrupted file).', 'La guía descomprimida supera el límite permitido (archivo malicioso o dañado).'],
   'epg.err_io': ['Falha ao ler os dados da guia de programação.', 'Failed to read programme guide data.', 'Error al leer los datos de la guía.'],
 };
 
@@ -944,6 +945,7 @@ export function epgErrorText(error: string, raw?: { diagnostic_key?(json: string
     epg_catalog_changed: 'epg.err_catalog_changed',
     epg_invalid_xml: 'epg.err_invalid_xml',
     epg_io_error: 'epg.err_io',
+    epg_too_large: 'epg.err_too_large',
   };
   if (map[code]) return `${tr(map[code])} [${code}]`;
   const key = diagnosticKey(raw, error) ?? 'unknown';

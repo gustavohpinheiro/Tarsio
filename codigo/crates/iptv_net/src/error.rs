@@ -30,6 +30,9 @@ pub enum NetError {
     TooManyRedirects,
     #[error("resposta maior que o limite permitido")]
     TooLarge,
+    /// O fluxo DESCOMPRIMIDO passou do teto do tipo de recurso (possível bomba de descompressão).
+    #[error("o conteúdo descomprimido passa do limite de {limit_mib} MiB (possível bomba de compressão); nada foi aproveitado")]
+    DecodedTooLarge { limit_mib: u64 },
     #[error("erro de E/S: {0}")]
     Io(String),
     #[error("resposta inválida: {0}")]
@@ -48,7 +51,7 @@ impl NetError {
             NetError::Dns => "dns",
             NetError::Tls => "tls",
             NetError::Http(_) => "http",
-            NetError::TooLarge => "grande_demais",
+            NetError::TooLarge | NetError::DecodedTooLarge { .. } => "grande_demais",
             NetError::TooManyRedirects => "redirecionamentos",
             NetError::Policy(_) | NetError::HostNotAllowed { .. } => "politica",
             NetError::Io(_) => "io",
@@ -99,7 +102,7 @@ impl NetError {
                 "Confira o endereço da fonte ou avise o provedor.",
                 false,
             ),
-            NetError::TooLarge => (
+            NetError::TooLarge | NetError::DecodedTooLarge { .. } => (
                 Fault::Provider,
                 "A resposta do servidor é grande demais para ser processada.".to_string(),
                 "Confira o endereço da lista ou avise o provedor.",
@@ -151,6 +154,9 @@ pub(crate) fn map_ureq(e: ureq::Error) -> NetError {
 /// Mapeia um erro de E/S ocorrido ao ler o corpo.
 pub(crate) fn map_io(e: &std::io::Error) -> NetError {
     use std::io::ErrorKind::*;
+    if let Some(too_large) = iptv_core::limits::decoded_too_large(e) {
+        return NetError::DecodedTooLarge { limit_mib: too_large.limit / (1024 * 1024) };
+    }
     match e.kind() {
         TimedOut | WouldBlock => NetError::Timeout,
         ConnectionReset | ConnectionAborted | BrokenPipe => NetError::ConnectionClosed,

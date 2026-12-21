@@ -23,6 +23,7 @@ pub mod episode;
 pub mod favorites;
 pub mod gzip_tolerante;
 pub mod hls;
+pub mod limits;
 pub mod m3u;
 pub mod m3u_catalog;
 pub mod metadata;

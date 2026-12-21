@@ -6,6 +6,7 @@
 use std::io::{self, BufRead, BufReader};
 
 use crate::gzip_tolerante::TolerantGzReader;
+use crate::limits::MAX_DECODED_XMLTV;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 use thiserror::Error;
@@ -192,13 +193,19 @@ pub fn html_unescape(s: &str) -> String {
 }
 
 /// Detecta gzip pelos bytes mágicos (`1f 8b`) e, se for o caso, descomprime em fluxo.
-pub fn maybe_gzip<'a, R: BufRead + 'a>(mut r: R) -> io::Result<Box<dyn BufRead + 'a>> {
+/// O texto descomprimido tem o teto de [`MAX_DECODED_XMLTV`]; passar dele é erro (bomba de descompressão).
+pub fn maybe_gzip<'a, R: BufRead + 'a>(r: R) -> io::Result<Box<dyn BufRead + 'a>> {
+    maybe_gzip_limited(r, MAX_DECODED_XMLTV)
+}
+
+/// Como [`maybe_gzip`], com teto próprio para o texto descomprimido.
+pub fn maybe_gzip_limited<'a, R: BufRead + 'a>(mut r: R, max_decoded: u64) -> io::Result<Box<dyn BufRead + 'a>> {
     let is_gz = {
         let head = r.fill_buf()?;
         head.len() >= 2 && head[0] == 0x1f && head[1] == 0x8b
     };
     if is_gz {
-        Ok(Box::new(BufReader::new(TolerantGzReader::new(r))))
+        Ok(Box::new(BufReader::new(TolerantGzReader::with_limit(r, max_decoded))))
     } else {
         Ok(Box::new(r))
     }
@@ -366,7 +373,13 @@ impl<R: BufRead> XmltvReader<R> {
             let ev = self
                 .reader
                 .read_event_into(buf)
-                .map_err(|e| XmltvError::Xml(e.to_string()))?;
+                .map_err(|e| match &e {
+                    // Bomba de descompressão: erro de leitura reconhecível (não vira "XML inválido").
+                    quick_xml::Error::Io(io_error) if crate::limits::decoded_too_large(io_error).is_some() => {
+                        XmltvError::Io(io::Error::new(io::ErrorKind::InvalidData, crate::limits::decoded_too_large(io_error).unwrap_or(crate::limits::DecodedTooLarge { limit: 0 })))
+                    }
+                    _ => XmltvError::Xml(e.to_string()),
+                })?;
             match ev {
                 Event::Eof => {
                     if !self.root_seen { return Err(XmltvError::Xml("raiz XMLTV ausente".into())); }

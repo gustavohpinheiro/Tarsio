@@ -3,7 +3,8 @@ import { createRequire } from 'node:module';
 import { gzipSync } from 'node:zlib';
 import { importGuideStream, isPausedForPlayback, type GuideStreamHooks } from '../src/core/epg-stream';
 import { PARTIAL_MAX_AGE_MS, PARTIAL_SEGMENT_BYTES, partialPrefix, sweepPartials, type PartialMeta, type PartialStore } from '../src/core/epg-partial';
-import { Net, type FetchLike } from '../src/core/net';
+import { MAX_DECODED_JSON, MAX_DECODED_M3U, MAX_DECODED_XMLTV, Net, NetError, type FetchLike } from '../src/core/net';
+import { epgErrorText } from '../src/ui/strings';
 import type { EngineApi } from '../src/types';
 
 const require = createRequire(import.meta.url);
@@ -547,6 +548,39 @@ describe('retomada do guia: pontos menores da 3ª revisão', () => {
     expect(connections[2].range).toBeUndefined();
     expect(connections[3].range).toBeUndefined();
     expect(result.stats).toMatchObject({ epg_channels: CHANNELS, kept: CHANNELS });
+    raw.free();
+  });
+
+  it('bomba de descompressão no guia falha com epg_too_large e apaga parciais', async () => {
+    expect(MAX_DECODED_XMLTV).toBe(1024 * 1024 * 1024);
+    expect(MAX_DECODED_M3U).toBe(512 * 1024 * 1024);
+    expect(MAX_DECODED_JSON).toBe(256 * 1024 * 1024);
+
+    // Bomba sintética (2 MiB de espaços -> poucos KB em gzip) com teto de 512 KiB no fluxo.
+    const big = new TextEncoder().encode(`<tv><channel id="a"><display-name>A</display-name></channel>${' '.repeat(2 * 1024 * 1024)}</tv>`);
+    const gzBomb = new Uint8Array(gzipSync(big, { level: 1 }));
+    expect(gzBomb.length).toBeLessThan(32 * 1024);
+
+    const { raw, id } = setup(); const store = new MapStore();
+    const { net } = server({ body: big, ranges: true, etag: () => '"bomb"' });
+    const err = await importGuideStream(raw, net, { id, url: URL_GUIDE, now }, {
+      ...hooksFor(store, { paused: false }),
+      maxDecodedBytes: 512 * 1024,
+    }).catch(e => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toMatch(/^epg_too_large:/);
+    expect(epgErrorText((err as Error).message)).toContain('[epg_too_large]');
+    const srcs = JSON.parse(raw.epg_sources_json!()) as Array<{ id: string; channels?: number }>;
+    expect(srcs.find(s => s.id === id)?.channels ?? 0).toBe(0);
+    expect(store.map.size).toBe(0);
+
+    // `Net.fetchBytes` com `maxBytes` por recurso falha claramente (sem truncar).
+    const netBomb = new Net({
+      fetchImpl: async () => new Response(big, { status: 200, headers: { 'Content-Length': String(big.length) } }) as never,
+    });
+    const netErr = await netBomb.fetchBytes(URL_GUIDE, { maxBytes: 512 * 1024 }).catch(e => e);
+    expect(netErr).toBeInstanceOf(NetError);
+    expect((netErr as NetError).tooLarge).toBe(true);
     raw.free();
   });
 });
