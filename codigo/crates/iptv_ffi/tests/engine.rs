@@ -552,11 +552,12 @@ fn configuracoes_exportar_importar_e_teclas() {
     let (e, id) = with_m3u(dir.path());
     e.set_buffer_ms(90_000);
     e.set_audio_passthrough(true);
+    e.set_sw_audio_decoder(true);
     e.set_light_mode(true);
     assert!(e.wait_idle(5_000));
     let s = e.snapshot();
     assert_eq!(s.buffer_ms, 50_000);
-    assert!(s.audio_passthrough && s.light_mode && !s.show_logos);
+    assert!(s.audio_passthrough && s.sw_audio_decoder && s.light_mode && !s.show_logos);
 
     assert_eq!(e.map_key(19), Some(KeyAction::Up));
     assert_eq!(e.map_key(10), Some(KeyAction::Digit { value: 3 }));
@@ -574,6 +575,7 @@ fn configuracoes_exportar_importar_e_teclas() {
     assert_eq!(rep.sources, 1);
     assert!(e2.wait_idle(20_000));
     assert!(e2.snapshot().audio_passthrough);
+    assert!(e2.snapshot().sw_audio_decoder);
     assert_eq!(e2.snapshot().buffer_ms, 50_000);
     assert_eq!(e2.snapshot().sources[0].id, id);
     assert!(matches!(

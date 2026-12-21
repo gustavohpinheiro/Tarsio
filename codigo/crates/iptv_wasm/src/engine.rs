@@ -6419,6 +6419,7 @@ impl Engine {
                 "epg_shift_hours": st.epg_shift_hours,
                 "buffer_ms": st.playback.effective_buffer_ms(),
                 "audio_passthrough": st.playback.audio_passthrough,
+                "sw_audio_decoder": st.playback.sw_audio_decoder,
                 "onboarding_completed": st.onboarding_completed,
                 "logos": st.logos_enabled(), "preview": st.preview_enabled(),
                 "animations": st.animations_enabled(),

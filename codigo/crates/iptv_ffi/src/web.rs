@@ -441,6 +441,7 @@ impl Engine {
                 "language": lang.tag(), "light_mode": st.light_mode, "show_logos": st.show_logos,
                 "show_preview": st.show_preview, "epg_shift_hours": st.epg_shift_hours,
                 "buffer_ms": st.playback.effective_buffer_ms(), "audio_passthrough": st.playback.audio_passthrough,
+                "sw_audio_decoder": st.playback.sw_audio_decoder,
                 "onboarding_completed": st.onboarding_completed, "logos": st.logos_enabled(),
                 "preview": st.preview_enabled(), "animations": st.animations_enabled(),
                 "allowed_cleartext_hosts": st.allowed_cleartext_hosts,

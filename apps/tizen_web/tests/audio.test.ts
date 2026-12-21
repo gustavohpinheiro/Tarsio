@@ -505,7 +505,7 @@ describe('adaptador Android e AVPlay', () => {
     expect(calls).toEqual([audioPlanJson(night), '{}']);
   });
 
-  it('repassa a preferencia de passthrough em playerOpen', () => {
+  it('repassa as preferencias de passthrough e swAudioDecoder em playerOpen', () => {
     (globalThis as unknown as Record<string, unknown>).window = { innerWidth: 1920 };
     const opened: Record<string, unknown>[] = [];
     const b: NativeBridge = {
@@ -514,10 +514,10 @@ describe('adaptador Android e AVPlay', () => {
       playerSeek: () => undefined, playerRect: () => undefined, playerSelectTrack: () => undefined,
     };
     const a = new AndroidPlayerAdapter(b, core);
-    void a.open('http://example.invalid/v.ts', { live: true, bufferMs: 1000, audioPassthrough: false });
-    void a.open('http://example.invalid/v.ts', { live: true, bufferMs: 1000, audioPassthrough: true });
+    void a.open('http://example.invalid/v.ts', { live: true, bufferMs: 1000, audioPassthrough: false, swAudioDecoder: false });
+    void a.open('http://example.invalid/v.ts', { live: true, bufferMs: 1000, audioPassthrough: true, swAudioDecoder: true });
     void a.open('http://example.invalid/v.ts', { live: true, bufferMs: 1000 });
-    expect(opened.map((o) => o.passthrough)).toEqual([false, true, undefined]);
+    expect(opened.map((o) => [o.passthrough, o.swAudioDecoder])).toEqual([[false, false], [true, true], [undefined, undefined]]);
     a.destroy();
   });
 

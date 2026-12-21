@@ -261,6 +261,7 @@ interface TvCore {
     fun setShowPreview(on: Boolean)
     fun setBufferMs(ms: Int)
     fun setAudioPassthrough(on: Boolean)
+    fun setSwAudioDecoder(on: Boolean) {}
     fun epgUrl(): String?
     fun setEpgUrl(url: String?)
     fun refreshEpg()
@@ -617,6 +618,7 @@ class EngineCore(
     override fun setShowPreview(on: Boolean) = engine.setShowPreview(on)
     override fun setBufferMs(ms: Int) = engine.setBufferMs(ms.coerceAtLeast(0).toUInt())
     override fun setAudioPassthrough(on: Boolean) = engine.setAudioPassthrough(on)
+    override fun setSwAudioDecoder(on: Boolean) = engine.setSwAudioDecoder(on)
     override fun epgUrl() = engine.epgUrl()
     override fun setEpgUrl(url: String?) = engine.setEpgUrl(url)
     override fun refreshEpg() = engine.refreshEpg()

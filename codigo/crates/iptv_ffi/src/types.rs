@@ -306,6 +306,7 @@ pub struct AppSnapshot {
     pub show_preview: bool,
     pub buffer_ms: u32,
     pub audio_passthrough: bool,
+    pub sw_audio_decoder: bool,
     pub epg_shift_hours: f64,
     pub sources: Vec<SourceInfo>,
     /// Chave de texto do aviso transitório, se houver (use `Engine.text`).
@@ -829,6 +830,7 @@ pub struct PlaybackInfo {
     pub resume_secs: i64,
     pub buffer_ms: u32,
     pub audio_passthrough: bool,
+    pub sw_audio_decoder: bool,
     pub kind: MediaKind,
     pub source_id: String,
     pub item_id: String,

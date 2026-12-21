@@ -167,6 +167,7 @@ fn build_snapshot(rt: &Runtime, active: &Mutex<Option<String>>) -> AppSnapshot {
         show_preview: s.settings.preview_enabled(),
         buffer_ms: s.settings.playback.effective_buffer_ms(),
         audio_passthrough: s.settings.playback.audio_passthrough,
+        sw_audio_decoder: s.settings.playback.sw_audio_decoder,
         epg_shift_hours: s.settings.epg_shift_hours,
         sources,
         notice,
@@ -335,6 +336,7 @@ impl Engine {
             resume_secs,
             buffer_ms: s.settings.playback.effective_buffer_ms(),
             audio_passthrough: s.settings.playback.audio_passthrough,
+            sw_audio_decoder: s.settings.playback.sw_audio_decoder,
             kind,
             source_id: source_id.to_string(),
             item_id: item_id.to_string(),
@@ -3194,6 +3196,11 @@ impl Engine {
     pub fn set_audio_passthrough(&self, on: bool) {
         self.rt
             .update_settings(|s| s.playback.audio_passthrough = on);
+    }
+
+    pub fn set_sw_audio_decoder(&self, on: bool) {
+        self.rt
+            .update_settings(|s| s.playback.sw_audio_decoder = on);
     }
 
     pub fn set_epg_shift_hours(&self, hours: f64) {

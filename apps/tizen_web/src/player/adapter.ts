@@ -23,6 +23,7 @@ export interface OpenOptions {
   startPaused?: boolean;
   headers?: Record<string, string>;
   audioPassthrough?: boolean;
+  swAudioDecoder?: boolean;
 }
 
 export interface Rect {

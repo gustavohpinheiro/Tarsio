@@ -242,6 +242,7 @@ export interface Snapshot {
     epg_shift_hours: number;
     buffer_ms: number;
     audio_passthrough: boolean;
+    sw_audio_decoder?: boolean;
     onboarding_completed: boolean;
     logos: boolean;
     preview: boolean;

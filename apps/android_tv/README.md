@@ -19,8 +19,10 @@ App Android TV (também instala em telefone/tablet) sobre o núcleo Rust do proj
 ```
 cd apps/android_tv
 ./gradlew assembleDebug          # compila o Rust (4 ABIs), gera os bindings Kotlin e os APKs `gms` e `foss`
-./gradlew testDebugUnitTest      # testes JVM (JUnit) das teclas e dos ViewModels nos dois flavors
+./gradlew testDebugUnitTest      # testes JVM/Robolectric nos dois flavors
 ```
+
+Para rodar `./gradlew testDebugUnitTest --offline` numa máquina nova, execute `./gradlew testDebugUnitTest` uma vez com rede (sem `--offline`) para popular o cache do Gradle (`media3-ffmpeg-decoder` e dependências) e o jar do Robolectric em `~/.m2/repository/org/robolectric/android-all-instrumented/`. Quando `--offline` é passado ao Gradle e esse jar já está em `~/.m2/repository`, o `build.gradle.kts` ativa `robolectric.offline=true` com `robolectric.dependency.dir` apontando para a pasta do jar local.
 
 Os APKs saem por flavor (`gms` com Chromecast via Play Services proprietário; `foss` 100% livre, sem Play Services):
 - `apps/android_tv/app/build/outputs/apk/gms/debug/app-gms-debug.apk` (60.067.629 bytes; 4 ABIs)
@@ -178,7 +180,7 @@ Medido com `cargo run --release -p iptv_runtime --example db_size -- lista.m3u b
 
 ## Limitações conhecidas
 
-- **Áudio AC-3/E-AC-3/DTS por software**: o Media3 não publica `decoder-ffmpeg` no Maven; os dois flavors (`gms` e `foss`) usam `org.jellyfin.media3:media3-ffmpeg-decoder:1.5.0+1` (FFmpeg 6.0 LGPL-2.1-or-later, só decodificadores de áudio) ligada em `TarsioRenderersFactory` (`EXTENSION_RENDERER_MODE_ON`, aparelho preferido; FFmpeg só quando não há decodificador nativo) respeitando passthrough e o `TarsioAudioProcessor`. Validação em aparelho real sem decodificador nativo fica no `TODO.md`.
+- **Áudio AC-3/E-AC-3/DTS por software**: o Media3 não publica `decoder-ffmpeg` no Maven; os dois flavors (`gms` e `foss`) usam `org.jellyfin.media3:media3-ffmpeg-decoder:1.5.0+1` (declarada `GPL-3.0` no POM; componentes `Apache-2.0` + FFmpeg 6.0 `Lavc60.3.100` `LGPL-2.1-or-later`, tag Jellyfin `v1.5.0+1`, commit do submódulo FFmpeg `831958d0b1f000cfd297847561071c5e43903331`, só decodificadores de áudio), ligada em `TarsioRenderersFactory`. Por padrão (`passthrough = false`, conforme o rótulo `"Áudio passthrough: Desligado"`), o áudio é decodificado no aparelho ou pelo FFmpeg para PCM (passando pelo `TarsioAudioProcessor`); com `passthrough = true`, o bitstream vai direto quando o HDMI/aparelho anuncia o formato. A preferência `sw_audio_decoder` do núcleo (`EXTENSION_RENDERER_MODE_PREFER`, FFmpeg antes do aparelho) já está ligada na fábrica, ainda sem botão na interface. Toda release distribuindo o APK deve arquivar junto o tarball da fonte correspondente (`v1.5.0+1` + FFmpeg `831958d0b1f000cfd297847561071c5e43903331`) para atender à oferta de fonte GPL-3.0. Validação em aparelho real sem decodificador nativo fica no `TODO.md`.
 - **Pareamento pelo celular** (servidor HTTP local para enviar a configuração) não foi implementado; use exportar/importar JSON (arquivo em `Android/data/io.github.gustavohpinheiro.tarsio/files/`, acessível por `adb pull/push`).
 - Importar configuração lê um caminho de arquivo local (sem seletor de arquivos do sistema, que muitas TVs não têm).
 - O desbloqueio de categoria por PIN é permanente até bloquear de novo em Configurações.

@@ -163,6 +163,18 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
         unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            if (gradle.startParameter.isOffline) {
+                val base = File(System.getProperty("user.home"), ".m2/repository/org/robolectric/android-all-instrumented")
+                val jarDir = if (base.isDirectory) {
+                    base.walkTopDown().firstOrNull { f -> f.isFile && f.name.startsWith("android-all-instrumented-") && f.name.endsWith(".jar") }?.parentFile
+                } else null
+                if (jarDir != null) {
+                    it.systemProperty("robolectric.offline", "true")
+                    it.systemProperty("robolectric.dependency.dir", jarDir.absolutePath)
+                }
+            }
+        }
     }
 
     packaging {

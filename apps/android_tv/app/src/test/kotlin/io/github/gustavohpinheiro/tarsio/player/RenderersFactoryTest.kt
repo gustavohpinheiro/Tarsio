@@ -2,8 +2,12 @@ package io.github.gustavohpinheiro.tarsio.player
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
+import android.media.AudioFormat
+import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
+import android.view.SurfaceView
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.Metadata
@@ -19,11 +23,13 @@ import androidx.media3.exoplayer.RendererCapabilities
 import androidx.media3.exoplayer.audio.AudioCapabilities
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DecoderAudioRenderer
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.metadata.MetadataOutput
 import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.video.VideoRendererEventListener
 import io.github.gustavohpinheiro.tarsio.webshell.NativePlayer
+import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -35,10 +41,12 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
 
 /**
- * a fábrica de renderizadores liga as extensões (FFmpeg) com o decodificador do aparelho
- * preferido, usa o mesmo sink (e os processadores do ) e respeita a preferência de passthrough.
+ * a fábrica de renderizadores liga as extensões (FFmpeg) respeitando `sw_audio_decoder`
+ * (`EXTENSION_RENDERER_MODE_ON` vs `PREFER`), entrega o mesmo `AudioSink` ao `FfmpegAudioRenderer` e
+ * fixa PCM quando `passthrough = false` mesmo com HDMI anunciando AC-3/E-AC-3/DTS.
  */
 @UnstableApi
 @RunWith(RobolectricTestRunner::class)
@@ -64,15 +72,35 @@ class RenderersFactoryTest {
 
     private fun audio(list: List<Renderer>) = list.filter { it.trackType == C.TRACK_TYPE_AUDIO }
 
+    @Suppress("DEPRECATION") // ACTION_HDMI_AUDIO_PLUG ainda é lido pelo AudioCapabilities quando não é TV/API 33+
+    private fun advertiseHdmiSurround() {
+        val intent = Intent(AudioManager.ACTION_HDMI_AUDIO_PLUG).apply {
+            putExtra(AudioManager.EXTRA_AUDIO_PLUG_STATE, 1)
+            putExtra(
+                AudioManager.EXTRA_ENCODINGS,
+                intArrayOf(AudioFormat.ENCODING_AC3, AudioFormat.ENCODING_E_AC3, AudioFormat.ENCODING_DTS),
+            )
+            putExtra(AudioManager.EXTRA_MAX_CHANNEL_COUNT, 8)
+        }
+        context.sendStickyBroadcast(intent)
+    }
+
     @Test
-    fun `liga a extensao FFmpeg depois do decodificador do aparelho`() {
-        val audio = audio(renderers(TarsioRenderersFactory(context)))
-        val ffmpeg = audio.indexOfFirst { it is FfmpegAudioRenderer }
-        val device = audio.indexOfFirst { it.name == "MediaCodecAudioRenderer" }
-        assertTrue("renderizador FFmpeg ausente: ${audio.map { it.name }}", ffmpeg >= 0)
-        assertTrue("MediaCodecAudioRenderer ausente: ${audio.map { it.name }}", device >= 0)
-        // EXTENSION_RENDERER_MODE_ON: o decodificador do aparelho tem prioridade; o FFmpeg vem depois
-        assertTrue("o aparelho deve vir antes do FFmpeg: ${audio.map { it.name }}", device < ffmpeg)
+    fun `liga a extensao FFmpeg depois do decodificador do aparelho por padrao e antes quando sw_audio_decoder ligado`() {
+        val normal = audio(renderers(TarsioRenderersFactory(context)))
+        val ffmpegNormal = normal.indexOfFirst { it is FfmpegAudioRenderer }
+        val deviceNormal = normal.indexOfFirst { it.name == "MediaCodecAudioRenderer" }
+        assertTrue("renderizador FFmpeg ausente: ${normal.map { it.name }}", ffmpegNormal >= 0)
+        assertTrue("MediaCodecAudioRenderer ausente: ${normal.map { it.name }}", deviceNormal >= 0)
+        // EXTENSION_RENDERER_MODE_ON: aparelho preferido, FFmpeg entra como fallback
+        assertTrue("o aparelho deve vir antes do FFmpeg: ${normal.map { it.name }}", deviceNormal < ffmpegNormal)
+
+        val preferSw = audio(renderers(TarsioRenderersFactory(context, preferSoftwareAudio = true)))
+        val ffmpegSw = preferSw.indexOfFirst { it is FfmpegAudioRenderer }
+        val deviceSw = preferSw.indexOfFirst { it.name == "MediaCodecAudioRenderer" }
+        assertTrue(ffmpegSw >= 0 && deviceSw >= 0)
+        // EXTENSION_RENDERER_MODE_PREFER: sw_audio_decoder = true coloca o FFmpeg antes do aparelho
+        assertTrue("com sw_audio_decoder o FFmpeg deve vir antes: ${preferSw.map { it.name }}", ffmpegSw < deviceSw)
     }
 
     @Test
@@ -99,11 +127,10 @@ class RenderersFactoryTest {
     }
 
     @Test
-    fun `passthrough ligado deixa o aparelho decidir e desligado fixa PCM`() {
-        assertNull(TarsioRenderersFactory(context).capabilitiesOverride())
+    fun `passthrough desligado e o padrao e fixa PCM enquanto ligado deixa o aparelho decidir`() {
+        assertNotNull(TarsioRenderersFactory(context).capabilitiesOverride())
         assertNull(TarsioRenderersFactory(context, passthrough = true).capabilitiesOverride())
         val fixed = TarsioRenderersFactory(context, passthrough = false).capabilitiesOverride()
-        assertNotNull(fixed)
         assertSame(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES, fixed)
         assertFalse(fixed!!.supportsEncoding(C.ENCODING_AC3))
         assertFalse(fixed.supportsEncoding(C.ENCODING_E_AC3))
@@ -112,51 +139,73 @@ class RenderersFactoryTest {
     }
 
     @Test
-    fun `sink com passthrough desligado recusa AC-3, E-AC-3 e DTS direto e aceita PCM para o processador do `() {
+    fun `com HDMI anunciando AC-3 E-AC-3 e DTS, passthrough desligado recusa bitstream e ligado aceita`() {
+        advertiseHdmiSurround()
+        // Confirma que a simulacao de HDMI realmente anuncia os codecs para o AudioCapabilities do contexto.
+        val detected = AudioCapabilities.getCapabilities(context, androidx.media3.common.AudioAttributes.DEFAULT, null)
+        assertTrue(detected.supportsEncoding(C.ENCODING_AC3))
+        assertTrue(detected.supportsEncoding(C.ENCODING_E_AC3))
+        assertTrue(detected.supportsEncoding(C.ENCODING_DTS))
+
         val processor = TarsioAudioProcessor()
-        val off = TarsioRenderersFactory(context, listOf<AudioProcessor>(processor), passthrough = false)
-        val sink = off.buildAudioSink(context, enableFloatOutput = false, enableAudioTrackPlaybackParams = false)
-        assertTrue(sink is DefaultAudioSink)
+        val offSink = TarsioRenderersFactory(context, listOf<AudioProcessor>(processor), passthrough = false)
+            .buildAudioSink(context, enableFloatOutput = false, enableAudioTrackPlaybackParams = false)
+        val onSink = TarsioRenderersFactory(context, listOf<AudioProcessor>(processor), passthrough = true)
+            .buildAudioSink(context, enableFloatOutput = false, enableAudioTrackPlaybackParams = false)
+
         for (mime in listOf(MimeTypes.AUDIO_AC3, MimeTypes.AUDIO_E_AC3, MimeTypes.AUDIO_DTS)) {
             val encoded = Format.Builder().setSampleMimeType(mime).setChannelCount(6).setSampleRate(48_000).build()
-            // sem passthrough o sink não aceita fluxo comprimido cru: só PCM (que o FFmpeg/MediaCodec entregam decodificado)
-            assertEquals(mime, AudioSink.SINK_FORMAT_UNSUPPORTED, sink.getFormatSupport(encoded))
+            assertEquals("$mime com passthrough=false", AudioSink.SINK_FORMAT_UNSUPPORTED, offSink.getFormatSupport(encoded))
+            assertEquals("$mime com passthrough=true", AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY, onSink.getFormatSupport(encoded))
         }
         val pcm = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW).setPcmEncoding(C.ENCODING_PCM_16BIT)
             .setChannelCount(2).setSampleRate(48_000).build()
-        assertTrue(sink.supportsFormat(pcm))
+        assertTrue(offSink.supportsFormat(pcm))
+        assertTrue(onSink.supportsFormat(pcm))
     }
 
     @Test
-    fun `sink com passthrough ligado usa as capacidades do aparelho sem travar o build`() {
-        val on = TarsioRenderersFactory(context, listOf(TarsioAudioProcessor()), passthrough = true)
-        val sink = on.buildAudioSink(context, enableFloatOutput = false, enableAudioTrackPlaybackParams = false)
-        assertTrue(sink is DefaultAudioSink)
-        val pcm = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW).setPcmEncoding(C.ENCODING_PCM_16BIT)
-            .setChannelCount(2).setSampleRate(48_000).build()
-        assertTrue(sink.supportsFormat(pcm))
-    }
-
-    @Test
-    fun `renderizador de audio usa o sink da fabrica`() {
-        // o FFmpeg e o MediaCodec recebem o mesmo sink criado aqui (com os processadores): um sink por createRenderers
+    fun `FfmpegAudioRenderer recebe o mesmo AudioSink criado pela fabrica`() {
+        var builtSink: AudioSink? = null
         val factory = object : TarsioRenderersFactory(context, listOf(TarsioAudioProcessor())) {
             var built = 0
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink {
                 built++
-                return super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)
+                return super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams).also { builtSink = it }
             }
         }
         val list = renderers(factory)
         assertEquals(1, factory.built)
-        assertTrue(audio(list).size >= 2)
+        val ffmpeg = audio(list).filterIsInstance<FfmpegAudioRenderer>().single()
+        val sinkField = DecoderAudioRenderer::class.java.getDeclaredField("audioSink").apply { isAccessible = true }
+        assertNotNull(builtSink)
+        assertSame(builtSink, sinkField.get(ffmpeg))
     }
 
     @Test
-    fun `NativePlayer le a preferencia de passthrough do JSON sem quebrar o padrao`() {
-        assertFalse(NativePlayer.parsePassthrough("""{"passthrough":false}"""))
-        assertTrue(NativePlayer.parsePassthrough("""{"passthrough":true}"""))
-        assertTrue(NativePlayer.parsePassthrough("""{}"""))
-        assertTrue(NativePlayer.parsePassthrough("invalido"))
+    fun `NativePlayer playerOpen aplica padrao desligado de passthrough e encaminha preferencias`() {
+        val captured = mutableListOf<Pair<Boolean, Boolean>>()
+        val np = NativePlayer(
+            context = context,
+            surface = SurfaceView(context),
+            http = OkHttpClient(),
+            emit = {},
+            moveSurface = { _, _, _, _ -> },
+            viewWidth = { 1920 },
+            exit = {},
+            renderersFactory = { ctx, procs, pass, sw ->
+                captured += pass to sw
+                TarsioRenderersFactory(ctx, procs, pass, sw)
+            },
+        )
+        try {
+            np.playerOpen(1, "http://127.0.0.1/a.ts", "{}")
+            np.playerOpen(2, "http://127.0.0.1/b.ts", """{"passthrough":true}""")
+            np.playerOpen(3, "http://127.0.0.1/c.ts", """{"passthrough":false,"swAudioDecoder":true}""")
+            ShadowLooper.idleMainLooper()
+            assertEquals(listOf(false to false, true to false, false to true), captured)
+        } finally {
+            np.release()
+        }
     }
 }

@@ -51,7 +51,7 @@ fun item(
 fun snapshot() = AppSnapshot(
     screen = ScreenId.HOME, onboardingStep = OnboardingStep.WELCOME, onboardingCompleted = true,
     language = "pt-BR", lightMode = false, showLogos = true, showPreview = true, bufferMs = 2500u,
-    audioPassthrough = false, epgShiftHours = 0.0, sources = emptyList(), notice = null,
+    audioPassthrough = false, swAudioDecoder = false, epgShiftHours = 0.0, sources = emptyList(), notice = null,
     noticeSourceId = null, profileId = 1, child = false, activeSourceId = null, pageSize = 50u,
 )
 
@@ -201,7 +201,7 @@ open class StubCore : TvCore {
     override fun playbackRequest(kind: MediaKind, sourceId: String, itemId: String) = PlaybackInfo(
         accessTicket = 1uL,
         url = "http://x/$itemId", headers = listOf(HeaderPair("User-Agent", "t")), title = itemId,
-        isLive = kind == MediaKind.LIVE, resumeSecs = if (kind == MediaKind.LIVE) 0 else resumeSecs, bufferMs = 2500u, audioPassthrough = false,
+        isLive = kind == MediaKind.LIVE, resumeSecs = if (kind == MediaKind.LIVE) 0 else resumeSecs, bufferMs = 2500u, audioPassthrough = false, swAudioDecoder = false,
         kind = kind, sourceId = sourceId, itemId = itemId,
     )
     var playbackAllowed = true

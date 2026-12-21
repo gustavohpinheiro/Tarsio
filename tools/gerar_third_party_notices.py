@@ -37,7 +37,7 @@ RAIZ = achar_raiz()
 OK = {
     "MIT", "Apache-2.0", "ISC", "BSD-2-Clause", "BSD-3-Clause", "Zlib", "Unlicense", "0BSD", "CC0-1.0",
     "Unicode-3.0", "Unicode-DFS-2016", "MPL-2.0", "CDLA-Permissive-2.0", "LGPL-2.1-or-later", "LGPL-3.0-or-later",
-    "LLVM-exception", "BSL-1.0",
+    "GPL-3.0-only", "GPL-3.0-or-later", "GPL-3.0", "LLVM-exception", "BSL-1.0",
 }
 
 
@@ -92,11 +92,15 @@ def licenca_ok(expr: str) -> bool:
     resultado = ou()
     return resultado and pos == len(toks)
 
-# Extensão FFmpeg do Media3: AAR pré-compilado do projeto Jellyfin no Maven Central. O código da extensão é
-# do Media3 (Apache-2.0) e as bibliotecas nativas são o FFmpeg 6.0 compilado SEM `--enable-gpl`/`--enable-version3`,
-# só com decodificadores de áudio (LGPL-2.1-or-later). Linkagem dinâmica (libffmpegJNI.so dentro do APK).
+# Extensão FFmpeg do Media3: AAR pré-compilado do projeto Jellyfin no Maven Central. O POM declara GPL-3.0;
+# os componentes internos são o código da extensão Media3 (Apache-2.0) e as bibliotecas FFmpeg 6.0 (Lavc60.3.100)
+# compiladas SEM `--enable-gpl`/`--enable-version3`, só com decodificadores de áudio (LGPL-2.1-or-later).
+# Ambas as licenças passam por `licenca_ok`.
 FFMPEG_DECODER = "org.jellyfin.media3:media3-ffmpeg-decoder"
-FFMPEG_LICENCA = "Apache-2.0 AND LGPL-2.1-or-later"
+FFMPEG_LICENCA_DECLARADA = "GPL-3.0-only"
+FFMPEG_LICENCA_COMPONENTES = "Apache-2.0 AND LGPL-2.1-or-later"
+FFMPEG_JELLYFIN_TAG = "v1.5.0+1"
+FFMPEG_COMMIT = "831958d0b1f000cfd297847561071c5e43903331"
 
 
 def ffmpeg_decoder_versao() -> str:
@@ -190,7 +194,7 @@ resolves them from Google Maven and Maven Central):
 | --- | --- |
 | AndroidX (core, activity, lifecycle, profileinstaller, Compose, TV Material) | Apache-2.0 |
 | AndroidX Media3 (ExoPlayer, HLS, DASH, RTSP, UI, OkHttp data source) | Apache-2.0 |
-| AndroidX Media3 FFmpeg extension (`org.jellyfin.media3:media3-ffmpeg-decoder` {ffmpeg_versao}, prebuilt by the Jellyfin project, Maven Central): software audio decoding (AC-3, E-AC-3, DTS, MLP/TrueHD, AAC, MP3, FLAC, ALAC, PCM A-law/µ-law) | Extension code **Apache-2.0**; bundled FFmpeg 6.0 libraries (`libavcodec`, `libavutil`, `libswresample`) **LGPL-2.1-or-later** |
+| AndroidX Media3 FFmpeg extension (`org.jellyfin.media3:media3-ffmpeg-decoder` {ffmpeg_versao}, prebuilt by the Jellyfin project, Maven Central): software audio decoding (AC-3, E-AC-3, DTS, MLP/TrueHD, AAC, MP3, FLAC, ALAC, PCM A-law/µ-law) | Declared **GPL-3.0** (POM); components: extension code **Apache-2.0** + bundled FFmpeg 6.0 (`Lavc60.3.100`, `libavcodec`, `libavutil`, `libswresample`) **LGPL-2.1-or-later** |
 | Kotlin standard library, kotlinx.coroutines | Apache-2.0 |
 | OkHttp (including DNS over HTTPS) | Apache-2.0 |
 | Coil | Apache-2.0 |
@@ -198,13 +202,15 @@ resolves them from Google Maven and Maven Central):
 | JNA 5.14.0 (needed by the UniFFI bindings) | **Apache-2.0** (dual-licensed LGPL-2.1-or-later OR Apache-2.0) |
 | JUnit 4, Robolectric, org.json, MockWebServer, kotlinx-coroutines-test (tests only, not shipped) | EPL-1.0 / MIT / JSON / Apache-2.0 |
 
-FFmpeg notice: the FFmpeg libraries inside `media3-ffmpeg-decoder` are built from the official FFmpeg 6.0 sources
-(<https://ffmpeg.org/>, branch `release/6.0` of <https://git.ffmpeg.org/ffmpeg.git>) with only the audio decoders listed
-above and **without** `--enable-gpl` or `--enable-version3`, so they stay under the LGPL-2.1-or-later. They are shipped
-as a separate shared library (`libffmpegJNI.so`) that the app loads at run time, and the Jellyfin build scripts used to
-produce them are at <https://github.com/jellyfin/jellyfin-androidx-media> (the Maven metadata of that project declares
-GPL-3.0 for its repository; the app only consumes the compiled artifact). FFmpeg is used only when the device has no
-decoder for the audio format (the device decoder is preferred); no video decoder of the extension is enabled.
+FFmpeg notice: the FFmpeg libraries inside `media3-ffmpeg-decoder` are built from FFmpeg 6.0 (`Lavc60.3.100`,
+pinned `release/6.0` submodule commit `831958d0b1f000cfd297847561071c5e43903331` of <https://git.ffmpeg.org/ffmpeg.git>
+in Jellyfin tag `v1.5.0+1` at <https://github.com/jellyfin/jellyfin-androidx-media/releases/tag/v1.5.0+1>) with only the
+audio decoders listed above and **without** `--enable-gpl` or `--enable-version3` (LGPL-2.1-or-later). They are shipped
+as a separate shared library (`libffmpegJNI.so`) loaded at run time. Because the POM metadata of `media3-ffmpeg-decoder`
+declares **GPL-3.0**, every release distributing the APK must archive the corresponding source tarball (Jellyfin tag
+`v1.5.0+1` + FFmpeg commit `831958d0b1f000cfd297847561071c5e43903331`) alongside the release artifacts to satisfy the
+GPL-3.0 corresponding source offer. FFmpeg is used only as fallback when the device has no decoder (or when
+`sw_audio_decoder` is enabled); no video decoder of the extension is enabled.
 
 Additional dependencies included **only** in the **`gms`** flavor:
 
@@ -241,15 +247,19 @@ def gerar() -> str:
     prod = npm(web, True)
     dev = [x for x in npm(web, False) if x not in prod]
     relay = npm(rel, False)
-    ffmpeg = (FFMPEG_DECODER, ffmpeg_decoder_versao(), FFMPEG_LICENCA)
-    ruins = [(n, v, l) for n, v, l in r + prod + dev + relay + [ffmpeg] if not licenca_ok(l)]
+    ffmpeg_v = ffmpeg_decoder_versao()
+    ffmpeg_itens = [
+        (FFMPEG_DECODER, ffmpeg_v, FFMPEG_LICENCA_DECLARADA),
+        (FFMPEG_DECODER, ffmpeg_v, FFMPEG_LICENCA_COMPONENTES),
+    ]
+    ruins = [(n, v, l) for n, v, l in r + prod + dev + relay + ffmpeg_itens if not licenca_ok(l)]
     if ruins:
         print("LICENÇAS NÃO RECONHECIDAS COMO COMPATÍVEIS:", file=sys.stderr)
         for n, v, l in ruins:
             print(f"  {n} {v}: {l}", file=sys.stderr)
         raise SystemExit(2)
     return (CABECALHO
-            .replace("{ffmpeg_versao}", ffmpeg[1])
+            .replace("{ffmpeg_versao}", ffmpeg_v)
             .replace("{npm_prod}", tabela(prod))
             .replace("{npm_dev}", resumo(dev))
             .replace("{npm_relay}", resumo(relay))

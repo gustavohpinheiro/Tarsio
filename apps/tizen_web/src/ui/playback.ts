@@ -519,6 +519,7 @@ export class PlaybackController implements PlayerPort {
         startPaused: !!a.startPaused,
         headers: a.req.headers,
         audioPassthrough: snap.settings.audio_passthrough,
+        swAudioDecoder: snap.settings.sw_audio_decoder,
       });
       if (generation === this.openGeneration && this.suspended?.reopening) {
         this.suspended.reopening = false;
