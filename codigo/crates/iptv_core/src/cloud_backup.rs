@@ -416,9 +416,23 @@ mod tests {
 
     #[test]
     fn digito_trocado_ou_caractere_ambiguo_falha() {
-        let code = generate_backup_code();
+        // Código fixo: o dígito de conferência tem 5 bits, então 1 em 32 trocas coincide por acaso.
+        let mut raw = b"ABCDEFGHJKLMNPQRSTUVWXY2".to_vec();
+        raw[BACKUP_CODE_LEN - 1] = checksum_char(&raw[..BACKUP_CODE_LEN - 1]);
+        let code = format_code(&raw);
+        assert!(parse_backup_code(&code).is_ok());
+        let accepted = BACKUP_CODE_ALPHABET[1..]
+            .iter()
+            .filter(|&&c| c != raw[0])
+            .filter(|&&c| {
+                let mut other = code.as_bytes().to_vec();
+                other[0] = c;
+                parse_backup_code(std::str::from_utf8(&other).unwrap()).is_ok()
+            })
+            .count();
+        assert!(accepted <= 4, "{accepted} trocas aceitas de 30");
         let mut bad = code.as_bytes().to_vec();
-        bad[0] = if bad[0] == b'2' { b'3' } else { b'2' };
+        bad[0] = b'2';
         assert_eq!(
             parse_backup_code(std::str::from_utf8(&bad).unwrap()).err(),
             Some(CloudBackupError::InvalidCode)

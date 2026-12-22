@@ -1068,12 +1068,21 @@ mod tests {
         assert_eq!(open_drawer(&dek_from_pw2, &dev_id, &drawer_blob).unwrap(), drawer);
 
         // Recuperação pelo código (com dígito errado falha antes da rede)
-        let mut bad_rec = rec_code.as_bytes().to_vec();
-        bad_rec[0] = if bad_rec[0] == b'2' { b'3' } else { b'2' };
-        assert_eq!(
-            derive_recovery_keys(std::str::from_utf8(&bad_rec).unwrap()).err(),
-            Some(AccountError::InvalidRecoveryCode)
-        );
+        // A conferência tem 10 bits: 1 em 1024 trocas coincide por acaso, por isso conta sobre todas.
+        let first = rec_code.as_bytes()[0];
+        let rejected = BACKUP_CODE_ALPHABET
+            .iter()
+            .filter(|&&c| c != first)
+            .filter(|&&c| {
+                let mut bad_rec = rec_code.as_bytes().to_vec();
+                bad_rec[0] = c;
+                matches!(
+                    derive_recovery_keys(std::str::from_utf8(&bad_rec).unwrap()),
+                    Err(AccountError::InvalidRecoveryCode)
+                )
+            })
+            .count();
+        assert!(rejected >= 28, "{rejected} de 31 trocas recusadas");
 
         let rec_parsed = derive_recovery_keys(&rec_code.to_lowercase().replace('-', " ")).unwrap();
         let (dek_from_rec, _) = open_envelope_with_recovery(&rec_parsed, &env2).unwrap();
