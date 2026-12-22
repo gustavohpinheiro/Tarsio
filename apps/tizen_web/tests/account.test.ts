@@ -516,6 +516,27 @@ describe('TV preparada pelo painel', () => {
     expect((await syncTvAccountNow(tv, store, RELAY, '{}', '')).kind).toBe('pushed');
   });
 
+  it('no cofre nativo a conta nova só é gravada depois que o servidor confirma a troca', async () => {
+    const vault = { account_id: 'a'.repeat(32), write_token: 'tbk.antigo', device_id: 'D' };
+    const updates: Record<string, unknown>[] = [];
+    const native = {
+      account_has_session: () => true,
+      account_session_auth: () => JSON.stringify(vault),
+      account_session_update: (patch: string) => updates.push(JSON.parse(patch)),
+      account_tv_rewrap_password: () => JSON.stringify({ new_account_id: 'b'.repeat(32), new_write_token: 'tbk.novo', envelope: {} }),
+    } as unknown as EngineApi;
+    let status = 500;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url.endsWith('/rotate')
+      ? new Response('{}', { status })
+      : new Response(JSON.stringify({ envelope: '{}', version: 1 }), { status: 200 })));
+    const store = new Store(new MemoryKV());
+    await expect(changeTvAccountPassword(native, store, RELAY, 'ana', 'nuvem barco folha vento', '')).rejects.toThrow();
+    expect(updates).toEqual([]);
+    status = 200;
+    await changeTvAccountPassword(native, store, RELAY, 'ana', 'nuvem barco folha vento', '');
+    expect(updates).toEqual([{ account_id: 'b'.repeat(32), write_token: 'tbk.novo', username_display: 'ana' }]);
+  });
+
   it('quem nunca sincronizou pode recusar o conteúdo e entrar como aparelho novo, sem tocar no preparado', async () => {
     const t = await prepare();
     const { tv, store } = await join(t.deviceId);

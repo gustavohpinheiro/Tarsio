@@ -3744,6 +3744,12 @@ impl Engine {
                 v.device_name = trimmed.to_string();
             }
         }
+        if let Some(s) = patch.get("account_id").and_then(|x| x.as_str()) {
+            v.account_id = s.to_string();
+        }
+        if let Some(s) = patch.get("write_token").and_then(|x| x.as_str()) {
+            v.write_token = s.to_string();
+        }
         if let Some(s) = patch.get("device_id").and_then(|x| x.as_str()) {
             v.device_id = s.trim().to_string();
         }
@@ -4183,17 +4189,14 @@ impl Engine {
         pin: &str,
     ) -> Res<String> {
         self.authorize_main_profile_pin(pin)?;
-        let mut v = self.load_account_vault()?.ok_or_else(|| FfiError::Invalid { detail: "conta não conectada".into() })?;
+        // nada é gravado aqui: o cofre só muda depois que o servidor confirma (`account_session_update`)
+        let v = self.load_account_vault()?.ok_or_else(|| FfiError::Invalid { detail: "conta não conectada".into() })?;
         let dek = account::decode_dek_b64(&v.dek_b64).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
         let env: account::AccountEnvelope = serde_json::from_str(envelope_json).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
-        let norm_user = account::normalize_username(new_username).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        account::normalize_username(new_username).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
         account::require_strong_password(new_password, Some(new_username)).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
         let new_auth = account::derive_account_keys(new_username, new_password).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
         let next_env = account::rewrap_envelope_password(&env, &dek, &new_auth).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
-        v.account_id = new_auth.account_id.clone();
-        v.write_token = (*new_auth.write_token).to_string();
-        v.username_display = norm_user;
-        self.save_account_vault(&v)?;
         Ok(serde_json::json!({
             "new_account_id": new_auth.account_id,
             "new_write_token": &*new_auth.write_token,
@@ -4644,6 +4647,26 @@ mod account_vault_tests {
         eng.account_session_mark_dirty(true).unwrap();
         let v = eng.load_account_vault().unwrap().unwrap();
         assert_eq!((v.logical_clock, v.max_seen_clock), (16, 0));
+    }
+
+    #[test]
+    fn troca_de_senha_so_grava_o_cofre_depois_da_confirmacao() {
+        let dir = tempfile::tempdir().unwrap();
+        let eng = super::Engine::new(dir.path().to_string_lossy().into_owned(), std::sync::Arc::new(Secrets::default()), "Teste".into()).unwrap();
+        let created: serde_json::Value =
+            serde_json::from_str(&eng.account_tv_create_json("ana", "casa verde lago frio", "Sala", 1, "").unwrap()).unwrap();
+        let before = eng.load_account_vault().unwrap().unwrap();
+        let next: serde_json::Value = serde_json::from_str(
+            &eng.account_tv_rewrap_password_json(&created["envelope"].to_string(), "ana", "nuvem barco folha vento", "").unwrap(),
+        )
+        .unwrap();
+        // o servidor ainda não confirmou (ou recusou): o cofre continua na conta antiga
+        let kept = eng.load_account_vault().unwrap().unwrap();
+        assert_eq!((&kept.account_id, &kept.write_token), (&before.account_id, &before.write_token));
+        assert_ne!(next["new_account_id"], before.account_id.as_str());
+        let patch = serde_json::json!({"account_id": next["new_account_id"], "write_token": next["new_write_token"]});
+        eng.account_session_update_json(&patch.to_string(), "").unwrap();
+        assert_eq!(next["new_account_id"], eng.load_account_vault().unwrap().unwrap().account_id.as_str());
     }
 
     #[test]

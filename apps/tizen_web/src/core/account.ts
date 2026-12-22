@@ -965,7 +965,14 @@ export async function recoverTvAccountByCode(
       remember
     );
   } else {
-    updateStoredMeta(raw, store, { username_display: normUser, max_seen_clock: 0, dirty: true, last_synced_version: 0 }, pin);
+    updateStoredMeta(raw, store, {
+      account_id: rewrapped.new_account_id,
+      write_token: rewrapped.new_write_token,
+      username_display: normUser,
+      max_seen_clock: 0,
+      dirty: true,
+      last_synced_version: 0,
+    }, pin);
   }
   return {
     account_id: rewrapped.new_account_id,
