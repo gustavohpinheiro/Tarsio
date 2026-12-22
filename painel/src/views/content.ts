@@ -49,7 +49,13 @@ function commit(wasm: WasmCore, session: PanelSession, draft: DrawerPayload, don
   });
 }
 
-const addTvAction = (): HTMLElement => button(t('nav.tvs'), () => go('tvs'), { kind: 'primary', icon: 'tv' });
+const addTvAction = (): HTMLElement =>
+  button(t('tv.add'), () => {
+    go('tvs');
+    state.addingTv = true;
+    rerender();
+    document.getElementById('f-tv-name')?.focus?.();
+  }, { kind: 'primary', icon: 'plus' });
 
 function hostOf(url: string): string {
   try {

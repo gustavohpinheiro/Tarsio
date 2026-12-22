@@ -252,6 +252,28 @@ async function putIndex(wasm: WasmCore, session: PanelSession, nextIndex: Accoun
   session.index = nextIndex;
 }
 
+/**
+ * Prepara um aparelho antes de a TV existir. `last_sync_at = 0` marca que nenhuma TV o escolheu ainda;
+ * a TV grava a própria data ao escolher o nome na lista.
+ */
+export async function addTvDevice(wasm: WasmCore, session: PanelSession, name: string): Promise<AccountDevice> {
+  const clean = name.trim();
+  if (!clean) throw new Error('tv.name_required');
+  await refreshPanelSession(wasm, session);
+  if (session.index.devices.some((d) => d.name.trim().toLowerCase() === clean.toLowerCase())) {
+    throw new Error('tv.name_taken');
+  }
+  const now = Math.floor(Date.now() / 1000);
+  // O núcleo gera o identificador no mesmo formato dos aparelhos criados pela TV.
+  const bound = JSON.parse(
+    wasm.account_tv_bind_device(JSON.stringify(session.envelope), session.dekB64, '', clean, now, '')
+  ) as { device_id: string };
+  const device: AccountDevice = { id: bound.device_id, name: clean, created_at: now, last_sync_at: 0 };
+  await putIndex(wasm, session, { v: 1, devices: [...session.index.devices, device] });
+  session.drawers[device.id] = { device, version: 0, logical_clock: 0, updated_at: 0, payload: null };
+  return device;
+}
+
 async function fetchAccount(relayUrl: string, id: string, token: string): Promise<{
   envelope: AccountEnvelope;
   version: number;
@@ -463,7 +485,10 @@ export async function saveDrawerPayload(
   const cur = session.drawers[drawerId];
   const baseVersion = cur ? cur.version : 0;
   const now = Math.floor(Date.now() / 1000);
-  const nextClock = Math.max((cur?.logical_clock || 0) + 1, (payload.logical_clock || 0) + 1, (session.maxSeenClocks[drawerId] || 0) + 1);
+  let nextClock = Math.max((cur?.logical_clock || 0) + 1, (payload.logical_clock || 0) + 1, (session.maxSeenClocks[drawerId] || 0) + 1);
+  // Aparelho preparado e ainda sem TV: a TV recém-vinculada começa a contar do 1 e soma 1 a cada ajuste local.
+  // Um relógio alto garante que ela continue vendo o conteúdo preparado como mais novo, mesmo que adie a aplicação.
+  if (session.index.devices.find((d) => d.id === drawerId)?.last_sync_at === 0) nextClock = Math.max(nextClock, now);
   const nextPayload: DrawerPayload = {
     ...payload,
     config: {

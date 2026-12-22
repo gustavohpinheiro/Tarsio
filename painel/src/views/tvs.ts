@@ -4,6 +4,7 @@
 /** Cartões das TVs, "Adicionar TV" e versões anteriores. */
 
 import {
+  addTvDevice,
   fetchDrawerHistory,
   refreshPanelSession,
   removeTvDevice,
@@ -14,7 +15,7 @@ import {
 } from '../api';
 import { t } from '../i18n';
 import { formatDate, go, rerender, run, setBanner, state } from '../state';
-import { button, confirmDialog, emptyState, h, icon, technicalDetails } from '../ui';
+import { button, confirmDialog, emptyState, field, h, icon, technicalDetails } from '../ui';
 import { mascotUrl, pageHead, selectedTv } from './common';
 
 const count = (n: number, key: string): string => (n === 1 ? t(`${key}_one`) : t(key, n));
@@ -42,6 +43,7 @@ export function openHistory(wasm: WasmCore, session: PanelSession, id: string): 
 function tvCard(wasm: WasmCore, session: PanelSession, dev: AccountDevice): HTMLElement {
   const drawer = session.drawers[dev.id];
   const payload = drawer?.payload;
+  const waiting = dev.last_sync_at === 0;
   const updated = Math.max(drawer?.updated_at || 0, dev.last_sync_at || 0);
   const lists = payload?.config.sources.length || 0;
   const profiles = payload?.profiles.length || 0;
@@ -72,11 +74,19 @@ function tvCard(wasm: WasmCore, session: PanelSession, dev: AccountDevice): HTML
         'div',
         { class: 'tv-title' },
         h('h2', { text: dev.name }),
-        h('span', { class: 'chip ok', text: t('tv.linked') })
+        h('span', { class: waiting ? 'chip wait' : 'chip ok', text: waiting ? t('tv.waiting') : t('tv.linked') })
       )
     ),
     h('p', { class: 'tv-counts', text: unreadable ? t('tv.unreadable') : `${count(lists, 'tv.counts_lists')} · ${count(profiles, 'tv.counts_profiles')}` }),
-    h('p', { class: 'muted small', text: t('tv.updated', formatDate(updated)) }),
+    h('p', { class: 'muted small', text: waiting ? t('tv.not_linked') : t('tv.updated', formatDate(updated)) }),
+    waiting
+      ? h(
+          'div',
+          { class: 'steps' },
+          h('h3', { text: t('tv.steps_title') }),
+          h('ol', null, h('li', { text: t('tv.step1') }), h('li', { text: t('tv.step2') }), h('li', { text: t('tv.step3', dev.name) }))
+        )
+      : null,
     h(
       'div',
       { class: 'tv-actions' },
@@ -98,7 +108,46 @@ function tvCard(wasm: WasmCore, session: PanelSession, dev: AccountDevice): HTML
   );
 }
 
+function addTvForm(wasm: WasmCore, session: PanelSession): HTMLElement {
+  const name = field(state.form, 'tv.name', t('tv.name'), { placeholder: t('tv.name_placeholder'), maxlength: '40', autocomplete: 'off' }, t('tv.add_hint'));
+  const form = h(
+    'form',
+    { class: 'card add-tv', novalidate: true },
+    h('h2', { text: t('tv.add_title') }),
+    name.el,
+    h(
+      'div',
+      { class: 'actions' },
+      h('button', { type: 'submit', class: 'btn primary', text: t('tv.create') }),
+      button(t('common.cancel'), () => {
+        state.addingTv = false;
+        delete state.form['tv.name'];
+        rerender();
+        document.getElementById('add-tv')?.focus?.();
+      })
+    )
+  );
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const value = (state.form['tv.name'] || '').trim();
+    void run(t('common.saving'), async () => {
+      const device = await addTvDevice(wasm, session, value);
+      state.addingTv = false;
+      state.selectedTvId = device.id;
+      delete state.form['tv.name'];
+      return t('tv.added', device.name);
+    });
+  });
+  return form;
+}
+
 export function tvsView(wasm: WasmCore, session: PanelSession): HTMLElement {
+  const startAdding = (): void => {
+    state.addingTv = true;
+    state.banner = null;
+    rerender();
+    document.getElementById('f-tv-name')?.focus?.();
+  };
   const devices = session.index.devices;
   const refresh = button(t('common.refresh'), () => {
     void run(t('common.loading'), async () => {
@@ -106,12 +155,16 @@ export function tvsView(wasm: WasmCore, session: PanelSession): HTMLElement {
       return t('common.updated');
     });
   }, { icon: 'refresh', id: 'refresh' });
+  const add = button(t('tv.add'), startAdding, { kind: 'primary', icon: 'plus', id: 'add-tv' });
   return h(
     'div',
     null,
-    pageHead(t('tv.heading'), t('tv.sub'), h('div', { class: 'actions' }, refresh)),
+    pageHead(t('tv.heading'), t('tv.sub'), h('div', { class: 'actions' }, refresh, devices.length ? add : null)),
+    state.addingTv ? addTvForm(wasm, session) : null,
     devices.length === 0
-      ? emptyState(mascotUrl, t('tv.empty_title'), t('tv.empty'))
+      ? state.addingTv
+        ? null
+        : emptyState(mascotUrl, t('tv.empty_title'), t('tv.empty'), add)
       : h('div', { class: 'tv-grid' }, ...devices.map((d) => tvCard(wasm, session, d)))
   );
 }
