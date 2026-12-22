@@ -28,515 +28,12 @@ import {
   MAX_BACKUP_TOTAL_BYTES,
   MIN_BACKUP_BYTES,
 } from '../src/limits.js';
+import { createDb } from './sqlite-d1.js';
 
-function createDb(initialUsage = { rows: 0, bytes: 0 }, opts = {}) {
-  const rows = new Map();
-  const daily = new Map();
-  const accounts = new Map();
-  const drawers = new Map();
-  const drawerHistory = [];
-  let nextHistoryId = 1;
-  const acctDaily = new Map();
-  const failWin = new Map();
-  const usage = { ...initialUsage };
-  const makePrepared = (sql) => {
-    const exec = (...args) => ({
-            sql,
-            args,
-            async all() {
-              if (sql.startsWith('SELECT drawer_id, version, logical_clock, updated_at, bytes FROM account_drawers')) {
-                const results = [...drawers.values()]
-                  .filter((d) => d.account_id === args[0])
-                  .sort((a, b) => b.updated_at - a.updated_at);
-                return { results };
-              }
-              if (sql.startsWith('SELECT id, version, logical_clock, replaced_at, expires_at, bytes FROM account_drawer_history')) {
-                const results = drawerHistory
-                  .filter((h) => h.account_id === args[0] && h.drawer_id === args[1] && h.expires_at > args[2])
-                  .sort((a, b) => b.id - a.id);
-                return { results };
-              }
-              return { results: [] };
-            },
-            async first() {
-              if (sql.startsWith('SELECT blob, expires_at FROM backups')) {
-                const row = rows.get(args[0]);
-                return row && row.expires_at > args[1] ? { blob: row.blob, expires_at: row.expires_at } : null;
-              }
-              if (sql.startsWith('SELECT token_hash, bytes, expires_at FROM backups')) {
-                const row = rows.get(args[0]);
-                return row ? { token_hash: row.token_hash, bytes: row.bytes, expires_at: row.expires_at } : null;
-              }
-              if (sql.startsWith('SELECT token_hash, expires_at FROM backups')) {
-                const row = rows.get(args[0]);
-                return row ? { token_hash: row.token_hash, expires_at: row.expires_at } : null;
-              }
-              if (sql.startsWith('SELECT rows, bytes FROM backup_usage')) {
-                return { ...usage };
-              }
-              if (sql.startsWith('SELECT fail_count FROM account_ip_daily')) {
-                const c = acctDaily.get(`${args[0]}:${args[1]}`);
-                return c ? { fail_count: c.fail_count || 0 } : null;
-              }
-              if (sql.startsWith('SELECT failures FROM account_fail_window')) {
-                const f = failWin.get(args[0]);
-                return f !== undefined ? { failures: f } : null;
-              }
-              if (sql.startsWith('SELECT id, recovery_id, token_hash, recovery_token_hash, envelope, version, bytes, updated_at, expires_at FROM accounts')) {
-                for (const a of accounts.values()) {
-                  if ((a.id === args[0] || a.recovery_id === args[1]) && a.expires_at > args[2]) return { ...a };
-                }
-                return null;
-              }
-              if (sql.startsWith('SELECT id, token_hash, version, bytes, expires_at FROM accounts')) {
-                const a = accounts.get(args[0]);
-                return a ? { ...a } : null;
-              }
-              if (sql.startsWith('SELECT 1 FROM accounts WHERE (id = ? OR recovery_id = ?) AND id != ?')) {
-                for (const a of accounts.values()) {
-                  if ((a.id === args[0] || a.recovery_id === args[1]) && a.id !== args[2] && a.expires_at > args[3]) return { 1: 1 };
-                }
-                return null;
-              }
-              if (sql.startsWith('SELECT 1 FROM accounts WHERE (id = ? OR recovery_id = ?) AND expires_at > ?')) {
-                for (const a of accounts.values()) {
-                  if ((a.id === args[0] || a.recovery_id === args[1]) && a.expires_at > args[2]) return { 1: 1 };
-                }
-                return null;
-              }
-              if (sql.startsWith('SELECT blob, version, logical_clock, replaced_at, expires_at FROM account_drawer_history')) {
-                const h = drawerHistory.find((x) => x.account_id === args[0] && x.drawer_id === args[1] && x.id === args[2] && x.expires_at > args[3]);
-                return h ? { ...h } : null;
-              }
-              if (sql.startsWith('SELECT blob, version, logical_clock, updated_at FROM account_drawers')) {
-                const d = drawers.get(`${args[0]}:${args[1]}`);
-                return d ? { ...d } : null;
-              }
-              if (sql.startsWith('SELECT blob, bytes, version, logical_clock, updated_at FROM account_drawers')) {
-                const d = drawers.get(`${args[0]}:${args[1]}`);
-                return d ? { ...d } : null;
-              }
-              if (sql.startsWith('SELECT COUNT(*) AS cnt FROM account_drawers')) {
-                let cnt = 0;
-                for (const d of drawers.values()) if (d.account_id === args[0]) cnt++;
-                return { cnt };
-              }
-              if (sql.startsWith('SELECT COALESCE((SELECT SUM(bytes) FROM account_drawers')) {
-                let total = 0;
-                for (const d of drawers.values()) if (d.account_id === args[0]) total += d.bytes;
-                for (const h of drawerHistory) if (h.account_id === args[1]) total += h.bytes;
-                return { total };
-              }
-              return null;
-            },
-            async run() {
-              if (sql.startsWith('DELETE FROM backups WHERE id = ? AND expires_at <= ?')) {
-                const row = rows.get(args[0]);
-                if (row && row.expires_at <= args[1]) {
-                  rows.delete(args[0]);
-                  usage.rows--;
-                  usage.bytes -= row.bytes;
-                }
-                return { meta: { changes: row ? 1 : 0 } };
-              }
-              if (sql.startsWith('DELETE FROM backups WHERE expires_at <= ?')) {
-                let changes = 0;
-                for (const [k, v] of rows.entries()) {
-                  if (v.expires_at <= args[0]) {
-                    rows.delete(k);
-                    usage.rows--;
-                    usage.bytes -= v.bytes;
-                    changes++;
-                  }
-                }
-                return { meta: { changes } };
-              }
-              if (sql.startsWith('DELETE FROM backup_ip_daily WHERE day < ?')) {
-                let changes = 0;
-                for (const [k, v] of daily.entries()) {
-                  if (v.day < args[0]) {
-                    daily.delete(k);
-                    changes++;
-                  }
-                }
-                return { meta: { changes } };
-              }
-              if (sql.startsWith('DELETE FROM backups WHERE id = ? AND token_hash = ?')) {
-                const row = rows.get(args[0]);
-                if (row && row.token_hash === args[1]) {
-                  rows.delete(args[0]);
-                  usage.rows--;
-                  usage.bytes -= row.bytes;
-                  return { meta: { changes: 1 } };
-                }
-                return { meta: { changes: 0 } };
-              }
-              if (sql.startsWith('UPDATE backups SET expires_at = ?')) {
-                const row = rows.get(args[1]);
-                if (row && row.expires_at > args[2]) {
-                  row.expires_at = args[0];
-                  return { meta: { changes: 1 } };
-                }
-                return { meta: { changes: 0 } };
-              }
-              if (sql.startsWith('INSERT INTO backups')) {
-                if (opts.throwOnInsert) throw opts.throwOnInsert;
-                const [id, token_hash, blob, bytes, updated_at, expires_at] = args;
-                const existing = rows.get(id);
-                if (!existing) {
-                  rows.set(id, { token_hash, blob: new Uint8Array(blob), bytes, updated_at, expires_at });
-                  usage.rows++;
-                  usage.bytes += bytes;
-                  return { meta: { changes: 1 } };
-                }
-                if (existing.token_hash === token_hash || existing.expires_at <= updated_at) {
-                  usage.bytes = usage.bytes - existing.bytes + bytes;
-                  rows.set(id, { token_hash, blob: new Uint8Array(blob), bytes, updated_at, expires_at });
-                  return { meta: { changes: 1 } };
-                }
-                return { meta: { changes: 0 } };
-              }
-              // Incremento condicional atômico por IP e global ('*')
-              if (sql.startsWith('INSERT INTO backup_ip_daily (day, ip_hash, new_ids, new_bytes) VALUES (?, ?, ?, ?)')) {
-                const [day, ip_hash, deltaIds, deltaBytes, maxIds, maxBytes] = args;
-                const key = `${day}:${ip_hash}`;
-                const cur = daily.get(key);
-                if (!cur) {
-                  if (deltaIds > maxIds || deltaBytes > maxBytes) return { meta: { changes: 0 } };
-                  daily.set(key, { day, ip_hash, new_ids: deltaIds, new_bytes: deltaBytes });
-                  return { meta: { changes: 1 } };
-                }
-                if (cur.new_ids + deltaIds > maxIds || cur.new_bytes + deltaBytes > maxBytes) {
-                  return { meta: { changes: 0 } };
-                }
-                cur.new_ids += deltaIds;
-                cur.new_bytes += deltaBytes;
-                return { meta: { changes: 1 } };
-              }
-              if (sql.startsWith('INSERT INTO backup_ip_daily (day, ip_hash, new_ids, new_bytes) VALUES (?, ?, 0, ?)')) {
-                const [day, ip_hash, deltaBytes, maxGlobalBytes] = args;
-                const key = `${day}:${ip_hash}`;
-                const cur = daily.get(key);
-                if (!cur) {
-                  if (deltaBytes > maxGlobalBytes) return { meta: { changes: 0 } };
-                  daily.set(key, { day, ip_hash, new_ids: 0, new_bytes: deltaBytes });
-                  return { meta: { changes: 1 } };
-                }
-                if (cur.new_bytes + deltaBytes > maxGlobalBytes) {
-                  return { meta: { changes: 0 } };
-                }
-                cur.new_bytes += deltaBytes;
-                return { meta: { changes: 1 } };
-              }
-              if (sql.startsWith('UPDATE backup_ip_daily SET new_ids = MAX(0, new_ids - ?)')) {
-                const [deltaIds, deltaBytes, day, ip_hash] = args;
-                const cur = daily.get(`${day}:${ip_hash}`);
-                if (!cur) return { meta: { changes: 0 } };
-                cur.new_ids = Math.max(0, cur.new_ids - deltaIds);
-                cur.new_bytes = Math.max(0, cur.new_bytes - deltaBytes);
-                return { meta: { changes: 1 } };
-              }
-              if (sql.startsWith('UPDATE backup_ip_daily SET new_bytes = MAX(0, new_bytes - ?)')) {
-                const [deltaBytes, day, ip_hash] = args;
-                const cur = daily.get(`${day}:${ip_hash}`);
-                if (!cur) return { meta: { changes: 0 } };
-                cur.new_bytes = Math.max(0, cur.new_bytes - deltaBytes);
-                return { meta: { changes: 1 } };
-              }
-              // Contas e gavetas
-              if (sql.startsWith('DELETE FROM account_ip_daily WHERE day < ?')) {
-                let changes = 0;
-                for (const [k, v] of acctDaily.entries()) {
-                  if (v.day < args[0]) { acctDaily.delete(k); changes++; }
-                }
-                return { meta: { changes } };
-              }
-              if (sql.startsWith('DELETE FROM account_fail_window WHERE window < ?')) {
-                for (const k of failWin.keys()) if (k < args[0]) failWin.delete(k);
-                return { meta: { changes: 1 } };
-              }
-              if (sql.startsWith('INSERT INTO account_fail_window')) {
-                failWin.set(args[0], (failWin.get(args[0]) || 0) + 1);
-                return { meta: { changes: 1 } };
-              }
-              if (sql.startsWith('INSERT INTO account_ip_daily (day, ip_hash, fail_count)')) {
-                const [day, ip_hash] = args;
-                const k = `${day}:${ip_hash}`;
-                const cur = acctDaily.get(k);
-                if (!cur) acctDaily.set(k, { day, ip_hash, read_count: 0, new_accounts: 0, new_bytes: 0, fail_count: 1 });
-                else cur.fail_count = (cur.fail_count || 0) + 1;
-                return { meta: { changes: 1 } };
-              }
-              if (sql.startsWith('INSERT INTO account_ip_daily (day, ip_hash, read_count, new_accounts, new_bytes) VALUES (?, ?, 1, 0, 0)')) {
-                const [day, ip_hash, maxReads] = args;
-                const k = `${day}:${ip_hash}`;
-                const cur = acctDaily.get(k);
-                if (!cur) {
-                  acctDaily.set(k, { day, ip_hash, read_count: 1, new_accounts: 0, new_bytes: 0, fail_count: 0 });
-                  return { meta: { changes: 1 } };
-                }
-                if (cur.read_count + 1 > maxReads) return { meta: { changes: 0 } };
-                cur.read_count += 1;
-                return { meta: { changes: 1 } };
-              }
-              if (sql.startsWith('INSERT INTO account_ip_daily (day, ip_hash, read_count, new_accounts, new_bytes) VALUES (?, ?, 0, 1, ?)')) {
-                const [day, ip_hash, b, maxAcc, maxBytes] = args;
-                const k = `${day}:${ip_hash}`;
-                const cur = acctDaily.get(k);
-                if (!cur) {
-                  if (1 > maxAcc || b > maxBytes) return { meta: { changes: 0 } };
-                  acctDaily.set(k, { day, ip_hash, read_count: 0, new_accounts: 1, new_bytes: b });
-                  return { meta: { changes: 1 } };
-                }
-                if (cur.new_accounts + 1 > maxAcc || cur.new_bytes + b > maxBytes) return { meta: { changes: 0 } };
-                cur.new_accounts += 1;
-                cur.new_bytes += b;
-                return { meta: { changes: 1 } };
-              }
-              if (sql.startsWith('INSERT INTO account_ip_daily (day, ip_hash, read_count, new_accounts, new_bytes) VALUES (?, ?, 0, 0, ?)')) {
-                const [day, ip_hash, b, maxBytes] = args;
-                const k = `${day}:${ip_hash}`;
-                const cur = acctDaily.get(k);
-                if (!cur) {
-                  if (b > maxBytes) return { meta: { changes: 0 } };
-                  acctDaily.set(k, { day, ip_hash, read_count: 0, new_accounts: 0, new_bytes: b });
-                  return { meta: { changes: 1 } };
-                }
-                if (cur.new_bytes + b > maxBytes) return { meta: { changes: 0 } };
-                cur.new_bytes += b;
-                return { meta: { changes: 1 } };
-              }
-              if (sql.startsWith('UPDATE account_ip_daily SET new_accounts = MAX')) {
-                const [da, db, day, ip_hash] = args;
-                const cur = acctDaily.get(`${day}:${ip_hash}`);
-                if (!cur) return { meta: { changes: 0 } };
-                cur.new_accounts = Math.max(0, cur.new_accounts - da);
-                cur.new_bytes = Math.max(0, cur.new_bytes - db);
-                return { meta: { changes: 1 } };
-              }
-              if (sql.startsWith('UPDATE accounts SET expires_at = ? WHERE id = ? AND expires_at > ?')) {
-                const a = accounts.get(args[1]);
-                if (a && a.expires_at > args[2]) { a.expires_at = args[0]; return { meta: { changes: 1 } }; }
-                return { meta: { changes: 0 } };
-              }
-              if (sql.startsWith('UPDATE accounts SET envelope = ?')) {
-                const [envelope, bytes, version, updated_at, expires_at, id, expected] = args;
-                const a = accounts.get(id);
-                if (!a || a.version !== expected) return { meta: { changes: 0 } };
-                usage.bytes = usage.bytes - a.bytes + bytes;
-                Object.assign(a, { envelope, bytes, version, updated_at, expires_at });
-                return { meta: { changes: 1 } };
-              }
-              if (sql.startsWith('UPDATE accounts SET id = ?')) {
-                const [newId, nextRecId, token_hash, recTokenHash, envelope, bytes, version, updated_at, expires_at, oldId] = args;
-                const a = accounts.get(oldId);
-                if (!a) return { meta: { changes: 0 } };
-                accounts.delete(oldId);
-                usage.bytes = usage.bytes - a.bytes + bytes;
-                accounts.set(newId, { ...a, id: newId, recovery_id: nextRecId, token_hash, recovery_token_hash: recTokenHash, envelope, bytes, version, updated_at, expires_at });
-                return { meta: { changes: 1 } };
-              }
-              if (sql.startsWith('DELETE FROM account_drawer_history WHERE account_id NOT IN')) {
-                let changes = 0;
-                for (let i = drawerHistory.length - 1; i >= 0; i--) {
-                  if (!accounts.has(drawerHistory[i].account_id)) {
-                    usage.rows--; usage.bytes -= drawerHistory[i].bytes;
-                    drawerHistory.splice(i, 1);
-                    changes++;
-                  }
-                }
-                return { meta: { changes } };
-              }
-              if (sql.startsWith('DELETE FROM account_drawers WHERE account_id NOT IN')) {
-                let changes = 0;
-                for (const [k, d] of drawers.entries()) {
-                  if (!accounts.has(d.account_id)) {
-                    usage.rows--; usage.bytes -= d.bytes;
-                    drawers.delete(k);
-                    changes++;
-                  }
-                }
-                return { meta: { changes } };
-              }
-              if (sql.startsWith('UPDATE accounts SET updated_at = ?, expires_at = ? WHERE id = ?')) {
-                const a = accounts.get(args[2]);
-                if (a) { a.updated_at = args[0]; a.expires_at = args[1]; }
-                return { meta: { changes: a ? 1 : 0 } };
-              }
-              if (sql.startsWith('INSERT INTO accounts')) {
-                const [id, recovery_id, token_hash, recovery_token_hash, envelope, bytes, updated_at, expires_at] = args;
-                accounts.set(id, { id, recovery_id, token_hash, recovery_token_hash, envelope, version: 1, bytes, updated_at, expires_at });
-                usage.rows++;
-                usage.bytes += bytes;
-                return { meta: { changes: 1 } };
-              }
-              if (sql.startsWith('DELETE FROM account_drawer_history WHERE expires_at <= ?')) {
-                for (let i = drawerHistory.length - 1; i >= 0; i--) {
-                  if (drawerHistory[i].expires_at <= args[0]) {
-                    usage.rows--; usage.bytes -= drawerHistory[i].bytes;
-                    drawerHistory.splice(i, 1);
-                  }
-                }
-                return { meta: { changes: 1 } };
-              }
-              if (sql.startsWith('DELETE FROM account_drawer_history WHERE account_id IN')) {
-                const expired = new Set([...accounts.values()].filter((a) => a.expires_at <= args[0]).map((a) => a.id));
-                for (let i = drawerHistory.length - 1; i >= 0; i--) {
-                  if (expired.has(drawerHistory[i].account_id)) {
-                    usage.rows--; usage.bytes -= drawerHistory[i].bytes;
-                    drawerHistory.splice(i, 1);
-                  }
-                }
-                return { meta: { changes: 1 } };
-              }
-              if (sql.startsWith('DELETE FROM account_drawers WHERE account_id IN')) {
-                const expired = new Set([...accounts.values()].filter((a) => a.expires_at <= args[0]).map((a) => a.id));
-                for (const [k, d] of drawers.entries()) {
-                  if (expired.has(d.account_id)) { usage.rows--; usage.bytes -= d.bytes; drawers.delete(k); }
-                }
-                return { meta: { changes: 1 } };
-              }
-              if (sql.startsWith('DELETE FROM accounts WHERE expires_at <= ?')) {
-                for (const [k, a] of accounts.entries()) {
-                  if (a.expires_at <= args[0]) { usage.rows--; usage.bytes -= a.bytes; accounts.delete(k); }
-                }
-                return { meta: { changes: 1 } };
-              }
-              if (sql.startsWith('DELETE FROM accounts WHERE id = ? AND expires_at <= ?')) {
-                const a = accounts.get(args[0]);
-                if (a && a.expires_at <= args[1]) { usage.rows--; usage.bytes -= a.bytes; accounts.delete(args[0]); }
-                return { meta: { changes: a ? 1 : 0 } };
-              }
-              if (sql.startsWith('DELETE FROM accounts WHERE id = ?')) {
-                const a = accounts.get(args[0]);
-                if (a) { usage.rows--; usage.bytes -= a.bytes; accounts.delete(args[0]); }
-                return { meta: { changes: a ? 1 : 0 } };
-              }
-              if (sql.startsWith('DELETE FROM account_drawer_history WHERE account_id = ? AND drawer_id = ? AND id NOT IN')) {
-                const [acc, drw, , , lim] = args;
-                const matches = drawerHistory.filter((h) => h.account_id === acc && h.drawer_id === drw).sort((a, b) => b.id - a.id);
-                const drop = new Set(matches.slice(lim).map((h) => h.id));
-                for (let i = drawerHistory.length - 1; i >= 0; i--) {
-                  if (drop.has(drawerHistory[i].id)) {
-                    usage.rows--; usage.bytes -= drawerHistory[i].bytes;
-                    drawerHistory.splice(i, 1);
-                  }
-                }
-                return { meta: { changes: drop.size } };
-              }
-              if (sql.startsWith('DELETE FROM account_drawer_history WHERE account_id = ? AND drawer_id = ?')) {
-                let changes = 0;
-                for (let i = drawerHistory.length - 1; i >= 0; i--) {
-                  if (drawerHistory[i].account_id === args[0] && drawerHistory[i].drawer_id === args[1]) {
-                    usage.rows--; usage.bytes -= drawerHistory[i].bytes;
-                    drawerHistory.splice(i, 1);
-                    changes++;
-                  }
-                }
-                return { meta: { changes } };
-              }
-              if (sql.startsWith('DELETE FROM account_drawer_history WHERE account_id = ?')) {
-                for (let i = drawerHistory.length - 1; i >= 0; i--) {
-                  if (drawerHistory[i].account_id === args[0]) {
-                    usage.rows--; usage.bytes -= drawerHistory[i].bytes;
-                    drawerHistory.splice(i, 1);
-                  }
-                }
-                return { meta: { changes: 1 } };
-              }
-              if (sql.startsWith('DELETE FROM account_drawers WHERE account_id = ? AND drawer_id = ?')) {
-                const k = `${args[0]}:${args[1]}`;
-                const d = drawers.get(k);
-                if (d) { usage.rows--; usage.bytes -= d.bytes; drawers.delete(k); return { meta: { changes: 1 } }; }
-                return { meta: { changes: 0 } };
-              }
-              if (sql.startsWith('DELETE FROM account_drawers WHERE account_id = ?')) {
-                for (const [k, d] of drawers.entries()) {
-                  if (d.account_id === args[0]) { usage.rows--; usage.bytes -= d.bytes; drawers.delete(k); }
-                }
-                return { meta: { changes: 1 } };
-              }
-              if (sql.startsWith('UPDATE account_drawers SET account_id = ? WHERE account_id = ?')) {
-                const [newId, oldId] = args;
-                for (const [k, d] of [...drawers.entries()]) {
-                  if (d.account_id === oldId) {
-                    drawers.delete(k);
-                    drawers.set(`${newId}:${d.drawer_id}`, { ...d, account_id: newId });
-                  }
-                }
-                return { meta: { changes: 1 } };
-              }
-              if (sql.startsWith('UPDATE account_drawer_history SET account_id = ? WHERE account_id = ?')) {
-                const [newId, oldId] = args;
-                for (const h of drawerHistory) if (h.account_id === oldId) h.account_id = newId;
-                return { meta: { changes: 1 } };
-              }
-              if (sql.startsWith('INSERT INTO account_drawer_history')) {
-                const [account_id, drawer_id, blob, bytes, version, logical_clock, replaced_at, expires_at] = args;
-                drawerHistory.push({ id: nextHistoryId++, account_id, drawer_id, blob: new Uint8Array(blob), bytes, version, logical_clock, replaced_at, expires_at });
-                usage.rows++;
-                usage.bytes += bytes;
-                return { meta: { changes: 1 } };
-              }
-              if (sql.startsWith('INSERT INTO account_drawers')) {
-                const [account_id, drawer_id, blob, bytes, version, logical_clock, updated_at] = args;
-                const k = `${account_id}:${drawer_id}`;
-                const prev = drawers.get(k);
-                if (!prev) { usage.rows++; usage.bytes += bytes; }
-                else { usage.bytes = usage.bytes - prev.bytes + bytes; }
-                drawers.set(k, { account_id, drawer_id, blob: new Uint8Array(blob), bytes, version, logical_clock, updated_at });
-                return { meta: { changes: 1 } };
-              }
-              return { meta: { changes: 0 } };
-            },
-      });
-      return {
-        sql,
-        args: [],
-        bind: (...args) => exec(...args),
-        first: () => exec().first(),
-        run: () => exec().run(),
-        all: () => exec().all(),
-      };
-  };
-  return {
-    rows,
-    daily,
-    accounts,
-    drawers,
-    drawerHistory,
-    acctDaily,
-    failWin,
-    usage,
-    prepare: makePrepared,
-    async batch(stmts) {
-      const snapAccounts = new Map([...accounts.entries()].map(([k, v]) => [k, { ...v }]));
-      const snapDrawers = new Map([...drawers.entries()].map(([k, v]) => [k, { ...v, blob: new Uint8Array(v.blob) }]));
-      const snapHistory = drawerHistory.map((h) => ({ ...h, blob: new Uint8Array(h.blob) }));
-      const snapUsage = { ...usage };
-      const snapNextHist = nextHistoryId;
-      try {
-        const out = [];
-        for (let i = 0; i < stmts.length; i++) {
-          if (opts.failBatchAt !== undefined && i === opts.failBatchAt) {
-            throw new Error('simulated mid-batch D1 failure');
-          }
-          out.push(await stmts[i].run());
-        }
-        return out;
-      } catch (err) {
-        accounts.clear();
-        for (const [k, v] of snapAccounts.entries()) accounts.set(k, v);
-        drawers.clear();
-        for (const [k, v] of snapDrawers.entries()) drawers.set(k, v);
-        drawerHistory.splice(0, drawerHistory.length, ...snapHistory);
-        usage.rows = snapUsage.rows;
-        usage.bytes = snapUsage.bytes;
-        nextHistoryId = snapNextHist;
-        throw err;
-      }
-    },
-  };
+/** Gaveta com uma versão no histórico, gravada direto no banco. */
+function seedDrawer(db, account, drawer) {
+  db.query('INSERT INTO account_drawers (account_id, drawer_id, blob, bytes, version, logical_clock, updated_at) VALUES (?, ?, ?, 80, 1, 1, 100)', account, drawer, new Uint8Array(80).fill(5));
+  db.query('INSERT INTO account_drawer_history (account_id, drawer_id, blob, bytes, version, logical_clock, replaced_at, expires_at) VALUES (?, ?, ?, 80, 1, 1, 99, 9999999999)', account, drawer, new Uint8Array(80).fill(4));
 }
 
 function setup(initialUsage, opts = {}) {
@@ -923,8 +420,7 @@ describe('Zero-knowledge accounts and multi-TV drawers', () => {
     expect((await backup(req('PUT', ACCT_1, { body: JSON.stringify({ recovery_id: REC_1, recovery_token: REC_TOKEN, envelope: envJson }) }), envFail)).status).toBe(200);
 
     // Manually seed an existing drawer + history to simulate atomic failure during rotation
-    dbFail.drawers.set(`${ACCT_1}:${DRAWER_1}`, { account_id: ACCT_1, drawer_id: DRAWER_1, blob: new Uint8Array(80).fill(5), bytes: 80, version: 1, logical_clock: 1, updated_at: 100 });
-    dbFail.drawerHistory.push({ id: 99, account_id: ACCT_1, drawer_id: DRAWER_1, blob: new Uint8Array(80).fill(4), bytes: 80, version: 1, logical_clock: 1, replaced_at: 99, expires_at: 9999999999 });
+    seedDrawer(dbFail, ACCT_1, DRAWER_1);
     const rotFail = await backup(req('POST', `${ACCT_1}/rotate`, {
       token: VALID_TOKEN,
       body: JSON.stringify({ new_id: ACCT_2, new_token: OTHER_TOKEN, envelope: envJson }),
@@ -938,8 +434,7 @@ describe('Zero-knowledge accounts and multi-TV drawers', () => {
 
     // Orphan cleanup deletes drawers & history whose account_id is absent from accounts
     const { env: envClean, db: dbClean } = setup();
-    dbClean.drawers.set(`${ACCT_1}:${DRAWER_1}`, { account_id: ACCT_1, drawer_id: DRAWER_1, blob: new Uint8Array(80).fill(1), bytes: 80, version: 1, logical_clock: 1, updated_at: 100 });
-    dbClean.drawerHistory.push({ id: 1, account_id: ACCT_1, drawer_id: DRAWER_1, blob: new Uint8Array(80).fill(2), bytes: 80, version: 1, logical_clock: 1, replaced_at: 100, expires_at: 9999999999 });
+    seedDrawer(dbClean, ACCT_1, DRAWER_1);
     await cleanupBackup(envClean, 1_780_000_000);
     expect(dbClean.drawers.size).toBe(0);
     expect(dbClean.drawerHistory.length).toBe(0);
@@ -1045,3 +540,107 @@ describe('Zero-knowledge accounts and multi-TV drawers', () => {
   });
 });
 
+describe('Concorrência: a condição vale dentro da própria gravação', () => {
+  const envelope = (mark) => JSON.stringify({ v: 1, wrapped_pw: mark.repeat(80), wrapped_rec: 'r'.repeat(80), index: 'i'.repeat(80) });
+
+  /** Segura as duas requisições até ambas já terem lido, para as gravações disputarem de fato. */
+  function barrier() {
+    let waiting = [];
+    return () =>
+      new Promise((resolve) => {
+        waiting.push(resolve);
+        if (waiting.length === 2) {
+          waiting.forEach((go) => go());
+          waiting = [];
+        }
+      });
+  }
+
+  async function account() {
+    const opts = {};
+    const { env, db } = setup(undefined, opts);
+    const created = await backup(req('PUT', ACCT_1, { body: JSON.stringify({ recovery_id: REC_1, recovery_token: REC_TOKEN, envelope: envelope('a') }) }), env);
+    expect(created.status).toBe(200);
+    const put = (base, size, fill = 1) =>
+      backup(req('PUT', `${ACCT_1}/${DRAWER_1}`, { body: new Uint8Array(size).fill(fill), headers: { 'X-Base-Version': String(base), 'X-Logical-Clock': '5' } }), env);
+    const counters = () => ({
+      account: db.query('SELECT COALESCE(SUM(new_bytes), 0) AS n FROM account_ip_daily')[0].n,
+      global: db.query("SELECT new_bytes AS n FROM backup_ip_daily WHERE ip_hash = '*'")[0].n,
+      usage: db.query('SELECT rows, bytes FROM backup_usage')[0],
+    });
+    return { env, db, opts, put, counters };
+  }
+
+  const statuses = (responses) => responses.map((r) => r.status).sort();
+
+  it('lets exactly one of two PUTs on the same drawer version win, and charges only the winner', async () => {
+    const { db, opts, put, counters } = await account();
+    expect((await put(0, 80)).status).toBe(200);
+    const before = counters();
+    opts.beforeBatch = barrier();
+    const responses = await Promise.all([put(1, 90, 2), put(1, 100, 3)]);
+    expect(statuses(responses)).toEqual([200, 409]);
+    const winner = responses[0].status === 200 ? 90 : 100;
+    const loser = await responses.find((r) => r.status === 409).json();
+    expect(loser).toMatchObject({ error: 'conflict', server_version: 2 });
+
+    const [row] = db.query('SELECT version, bytes FROM account_drawers');
+    expect(row).toEqual({ version: 2, bytes: winner });
+    expect(db.drawerHistory.length).toBe(1);
+    const after = counters();
+    expect(after.account - before.account).toBe(winner - 80);
+    expect(after.global - before.global).toBe(winner - 80);
+    // Uma linha de histórico (a versão 1) e a gaveta maior: nada do lote recusado ficou.
+    expect(after.usage).toEqual({ rows: before.usage.rows + 1, bytes: before.usage.bytes + winner });
+  });
+
+  it('lets exactly one of two PUTs creating the same drawer win', async () => {
+    const { db, opts, put, counters } = await account();
+    const before = counters();
+    opts.beforeBatch = barrier();
+    const responses = await Promise.all([put(0, 90, 2), put(0, 100, 3)]);
+    expect(statuses(responses)).toEqual([200, 409]);
+    const winner = responses[0].status === 200 ? 90 : 100;
+    expect(db.query('SELECT version, bytes FROM account_drawers')).toEqual([{ version: 1, bytes: winner }]);
+    expect(db.drawerHistory.length).toBe(0);
+    expect(counters().account - before.account).toBe(winner);
+    expect(counters().global - before.global).toBe(winner);
+  });
+
+  it('lets exactly one of two index writes on the same account version win', async () => {
+    const { env, db, opts, counters } = await account();
+    const before = counters();
+    const wait = barrier();
+    opts.beforeRun = (sql) => (sql.startsWith('UPDATE accounts SET envelope') ? wait() : undefined);
+    const write = (mark, size) =>
+      backup(req('PUT', ACCT_1, { body: JSON.stringify({ envelope: envelope(mark) + ' '.repeat(size), expected_version: 1 }) }), env);
+    const responses = await Promise.all([write('b', 10), write('c', 20)]);
+    expect(statuses(responses)).toEqual([200, 409]);
+    const winner = responses[0].status === 200 ? 10 : 20;
+    expect(db.query('SELECT version FROM accounts')).toEqual([{ version: 2 }]);
+    expect(counters().global - before.global).toBe(winner);
+  });
+
+  it('lets exactly one of two password changes win, without losing the drawers', async () => {
+    const { env, db, opts, put } = await account();
+    expect((await put(0, 80)).status).toBe(200);
+    opts.beforeBatch = barrier();
+    // As duas pedem o mesmo endereço novo: a perdedora não pode apagar as gavetas que a vencedora levou para lá.
+    const rotate = () =>
+      backup(req('POST', `${ACCT_1}/rotate`, { token: VALID_TOKEN, body: JSON.stringify({ new_id: ACCT_2, new_token: OTHER_TOKEN, envelope: envelope('n') }) }), env);
+    const responses = await Promise.all([rotate(), rotate()]);
+    expect(statuses(responses)).toEqual([200, 409]);
+    expect(db.query('SELECT id, version FROM accounts')).toEqual([{ id: ACCT_2, version: 2 }]);
+    expect(db.query('SELECT account_id FROM account_drawers')).toEqual([{ account_id: ACCT_2 }]);
+  });
+
+  it('refuses a password change built on an older index', async () => {
+    const { env, db } = await account();
+    const rotate = (expected) =>
+      backup(req('POST', `${ACCT_1}/rotate`, { token: VALID_TOKEN, body: JSON.stringify({ new_id: ACCT_2, new_token: OTHER_TOKEN, envelope: envelope('n'), expected_version: expected }) }), env);
+    expect((await backup(req('PUT', ACCT_1, { body: JSON.stringify({ envelope: envelope('b') }) }), env)).status).toBe(200);
+    expect((await rotate(1)).status).toBe(409);
+    expect(db.query('SELECT id FROM accounts')).toEqual([{ id: ACCT_1 }]);
+    expect((await rotate(2)).status).toBe(200);
+  });
+});

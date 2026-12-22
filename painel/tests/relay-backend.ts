@@ -34,9 +34,11 @@ export function makeRelayBackend() {
         new_recovery_id?: string;
         new_recovery_token?: string;
         envelope: string;
+        expected_version?: number;
       };
       const found = [...accounts.values()].find((a) => (a.id === id1 && a.token === tok) || (a.recovery_id === id1 && a.recovery_token === tok));
       if (!found) return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
+      if (body.expected_version && body.expected_version !== found.version) return new Response(JSON.stringify({ error: 'conflict' }), { status: 409 });
       const oldId = found.id;
       accounts.delete(oldId);
       found.id = body.new_id;
