@@ -331,12 +331,8 @@ fn timeout_e_classificado() {
 
 #[test]
 fn conexao_recusada_e_classificada() {
-    // Porta efêmera liberada: ninguém escuta.
-    let port = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap().port()
-    };
-    let url = format!("http://127.0.0.1:{port}/x");
+    // Porta reservada (1): nunca é atribuída como efêmera nem tem serviço escutando.
+    let url = "http://127.0.0.1:1/x".to_string();
     let client = client_for(&[src(SourceKind::M3uUrl, url.clone())]);
     let err = client.get(&url, &RequestOpts::default()).err().unwrap();
     assert!(

@@ -2423,9 +2423,19 @@ fn casco_fino_alimenta_progresso_votos_anonimo_e_home_item() {
     assert_eq!(e.continue_watching(10).unwrap().len(), 1);
     assert_eq!(call(&e, "set_anonymous", r#"[false]"#), "u");
 
-    // Marcar como assistido tira de continuar assistindo
+    // set_recommendation_watched grava só em recommendation_history, sem alterar continuar assistindo (paridade wasm)
     assert_eq!(call(&e, "set_recommendation_watched", &format!(r#"["{vod_id}",true,1004]"#)), "u");
+    assert_eq!(e.continue_watching(10).unwrap().len(), 1);
+    assert!(e.watched_ids(MediaKind::Movie).unwrap().is_empty());
+    assert_eq!(call(&e, "set_recommendation_watched", &format!(r#"["{vod_id}",false,1004]"#)), "u");
+    assert_eq!(e.continue_watching(10).unwrap().len(), 1);
+
+    // "Marcar como visto" do detalhe (Engine::set_watched) continua gravando progresso normalmente
+    e.set_watched(MediaKind::Movie, src_id.clone(), vod_id.clone(), true, Some(1800)).unwrap();
     assert!(e.continue_watching(10).unwrap().is_empty());
+    assert_eq!(e.watched_ids(MediaKind::Movie).unwrap(), vec![vod_id.clone()]);
+    e.set_watched(MediaKind::Movie, src_id.clone(), vod_id.clone(), false, None).unwrap();
+    assert!(e.watched_ids(MediaKind::Movie).unwrap().is_empty());
 
     // Limpar histórico zera progresso do perfil
     assert_eq!(call(&e, "set_progress", &format!(r#"["{vod2_id}",250,1800,1005]"#)), "u");
@@ -2483,6 +2493,39 @@ fn home_candidates_bloqueia_m3u_entre_listas_e_paridade_wasm() {
     assert!(e.series_watch_counts().unwrap().is_empty());
     assert_eq!(call(&e, "set_recommendation_watched", &format!(r#"["{ser_id}",false,1004]"#)), "u");
     assert!(recommends_series());
+
+    // Data da marca "vista" em série usa `now` com `max(now, cleared_at + 1)`
+    assert_eq!(call(&e, "clear_recommendation_history", "[2000]"), "u");
+    assert_eq!(call(&e, "set_recommendation_watched", &format!(r#"["{ser_id}",true,1500]"#)), "u");
+    {
+        let st_check = Store::open(iptv_runtime::Runtime::db_path_in(dir.path())).unwrap();
+        assert_eq!(st_check.recommendation_watched_at(1, &sa, "series", ser_id).unwrap(), Some(2001));
+    }
+    assert_eq!(call(&e, "set_recommendation_watched", &format!(r#"["{ser_id}",true,2500]"#)), "u");
+    {
+        let st_check = Store::open(iptv_runtime::Runtime::db_path_in(dir.path())).unwrap();
+        assert_eq!(st_check.recommendation_watched_at(1, &sa, "series", ser_id).unwrap(), Some(2500));
+    }
+    assert_eq!(call(&e, "set_recommendation_watched", &format!(r#"["{ser_id}",false,2600]"#)), "u");
+    {
+        let st_check = Store::open(iptv_runtime::Runtime::db_path_in(dir.path())).unwrap();
+        assert_eq!(st_check.recommendation_watched_at(1, &sa, "series", ser_id).unwrap(), None);
+    }
+
+    // Filme e episódio em set_recommendation_watched gravam só em recommendation_history (sem progresso)
+    let ep1_id = json(&e, "series_info", &format!(r#"["{ser_id}"]"#))["seasons"][0]["episodes"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "set_recommendation_watched", &format!(r#"["{ep1_id}",true,2600]"#)), "u");
+    assert!(e.watched_ids(MediaKind::Episode).unwrap().is_empty());
+    assert!(e.series_watch_counts().unwrap().is_empty());
+    {
+        let st_check = Store::open(iptv_runtime::Runtime::db_path_in(dir.path())).unwrap();
+        assert_eq!(st_check.recommendation_watched_at(1, &sa, "episode", &ep1_id).unwrap(), Some(2600));
+    }
+    assert_eq!(call(&e, "set_recommendation_watched", &format!(r#"["{ep1_id}",false,2700]"#)), "u");
+    {
+        let st_check = Store::open(iptv_runtime::Runtime::db_path_in(dir.path())).unwrap();
+        assert_eq!(st_check.recommendation_watched_at(1, &sa, "episode", &ep1_id).unwrap(), None);
+    }
 
     // Progresso em item restrito e em aberto; bloqueia "Adultos" na lista A e adiciona lista B com mesmo grupo
     assert_eq!(call(&e, "set_pin", r#"["1234",""]"#), "u");

@@ -287,6 +287,7 @@ impl Store {
         tx.execute("DELETE FROM settings WHERE key = ?1", [Self::profile_pin_key(id)])?;
         tx.execute("DELETE FROM settings WHERE key = ?1", [Self::profile_pin_throttle_key(id)])?;
         tx.execute("DELETE FROM settings WHERE key = ?1", [format!("profile.parent_throttle.{id}")])?;
+        tx.execute("DELETE FROM settings WHERE key = ?1", [Self::recommendation_cleared_at_key(id)])?;
         tx.commit()?;
         Ok(())
     }
@@ -322,6 +323,7 @@ impl Store {
         }
         tx.execute("DELETE FROM settings WHERE key = ?1", [&throttle])?;
         tx.execute("DELETE FROM settings WHERE key = ?1", [format!("profile.parent_throttle.{id}")])?;
+        tx.execute("DELETE FROM settings WHERE key = ?1", [Self::recommendation_cleared_at_key(id)])?;
         tx.commit()?;
         Ok(())
     }
@@ -586,32 +588,89 @@ impl Store {
         Ok(self.conn.query_row("SELECT vote FROM preferences WHERE profile_id = ?1 AND source_id = ?2 AND kind = ?3 AND item_key = ?4", params![profile_id, source_id, cat_kind_str(kind), item_key], |r| r.get(0)).optional()?.unwrap_or(0))
     }
 
+    fn recommendation_cleared_at_key(profile_id: i64) -> String {
+        format!("profile.rec_cleared_at.{profile_id}")
+    }
+
+    pub fn recommendation_cleared_at(&self, profile_id: i64) -> Result<i64> {
+        let val: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                [Self::recommendation_cleared_at_key(profile_id)],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(val.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0))
+    }
+
     pub fn clear_preferences(&mut self, profile_id: i64) -> Result<()> {
+        self.clear_preferences_at(profile_id, now_unix())
+    }
+
+    pub fn clear_preferences_at(&mut self, profile_id: i64, now: i64) -> Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute(
             "DELETE FROM preferences WHERE profile_id = ?1",
             [profile_id],
         )?;
-        tx.execute("DELETE FROM recommendation_watched_series WHERE profile_id = ?1", [profile_id])?;
+        tx.execute("DELETE FROM recommendation_history WHERE profile_id = ?1", [profile_id])?;
+        tx.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![Self::recommendation_cleared_at_key(profile_id), now.to_string()],
+        )?;
         tx.commit()?;
         Ok(())
     }
-    /// Marca uma série para o rankeador sem escrever progresso nos episódios.
-    pub fn set_recommendation_series_watched(&mut self, profile: i64, source: &str, id: &str, watched: bool) -> Result<()> {
+
+    /// Marca ou desmarca um título no histórico de recomendações sem gravar progresso.
+    pub fn set_recommendation_watched(
+        &mut self,
+        profile: i64,
+        source: &str,
+        kind: &str,
+        id: &str,
+        watched: bool,
+        now: i64,
+    ) -> Result<()> {
         if watched {
+            let cleared_at = self.recommendation_cleared_at(profile)?;
+            let at = now.max(cleared_at.saturating_add(1));
             self.conn.execute(
-                "INSERT INTO recommendation_watched_series (profile_id, source_id, item_key, updated_at)
-                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT(profile_id, source_id, item_key)
+                "INSERT INTO recommendation_history (profile_id, source_id, kind, item_key, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(profile_id, source_id, kind, item_key)
                  DO UPDATE SET updated_at = excluded.updated_at",
-                params![profile, source, id, now_unix()],
+                params![profile, source, kind, id, at],
             )?;
+            if kind == "episode" {
+                // Paridade wasm: marcar um episódio tira o seu progresso parcial de "continuar assistindo".
+                self.conn.execute(
+                    "DELETE FROM progress WHERE profile_id = ?1 AND source_id = ?2 AND kind = 'series' AND item_key = ?3",
+                    params![profile, source, id],
+                )?;
+            }
         } else {
             self.conn.execute(
-                "DELETE FROM recommendation_watched_series WHERE profile_id = ?1 AND source_id = ?2 AND item_key = ?3",
-                params![profile, source, id],
+                "DELETE FROM recommendation_history
+                 WHERE profile_id = ?1 AND source_id = ?2 AND kind = ?3 AND item_key = ?4",
+                params![profile, source, kind, id],
             )?;
         }
         Ok(())
+    }
+
+    pub fn recommendation_watched_at(&self, profile: i64, source: &str, kind: &str, id: &str) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT updated_at FROM recommendation_history
+                 WHERE profile_id = ?1 AND source_id = ?2 AND kind = ?3 AND item_key = ?4",
+                params![profile, source, kind, id],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     // --------------------------------------------------------------- progresso
@@ -687,7 +746,7 @@ impl Store {
     pub fn clear_profile_history(&mut self, profile_id: i64, last_key: &str, recent_key: &str) -> Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM progress WHERE profile_id = ?1", [profile_id])?;
-        tx.execute("DELETE FROM recommendation_watched_series WHERE profile_id = ?1", [profile_id])?;
+        tx.execute("DELETE FROM recommendation_history WHERE profile_id = ?1", [profile_id])?;
         tx.execute("DELETE FROM settings WHERE key IN (?1, ?2)", params![last_key, recent_key])?;
         tx.commit()?;
         Ok(())

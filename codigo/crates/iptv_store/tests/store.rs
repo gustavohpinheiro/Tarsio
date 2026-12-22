@@ -1291,3 +1291,31 @@ fn visit_dup_candidates_aborta_cedo_quando_callback_retorna_false() {
     .unwrap();
     assert_eq!(visited, 3);
 }
+
+#[test]
+fn migracao_19_leva_series_marcadas_para_o_historico_de_recomendacoes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v18.db");
+    {
+        let mut c = Connection::open(&path).unwrap();
+        assert_eq!(migrations::migrate_to(&mut c, 18).unwrap(), 18);
+        c.execute(
+            "INSERT INTO recommendation_watched_series (profile_id, source_id, item_key, updated_at) VALUES (?1, 's', 'ser1', 777)",
+            [DEFAULT_PROFILE_ID],
+        )
+        .unwrap();
+    }
+    let mut st = Store::open(&path).unwrap();
+    assert_eq!(st.schema_version().unwrap(), LATEST_VERSION);
+    assert_eq!(st.recommendation_watched_at(DEFAULT_PROFILE_ID, "s", "series", "ser1").unwrap(), Some(777));
+    // Desmarcar remove; filme e episódio usam a mesma tabela.
+    st.set_recommendation_watched(DEFAULT_PROFILE_ID, "s", "vod", "m1", true, 10).unwrap();
+    assert_eq!(st.recommendation_watched_at(DEFAULT_PROFILE_ID, "s", "vod", "m1").unwrap(), Some(10));
+    st.set_recommendation_watched(DEFAULT_PROFILE_ID, "s", "vod", "m1", false, 11).unwrap();
+    assert_eq!(st.recommendation_watched_at(DEFAULT_PROFILE_ID, "s", "vod", "m1").unwrap(), None);
+    // Depois de limpar o histórico, a data nunca fica antes da limpeza.
+    st.clear_preferences_at(DEFAULT_PROFILE_ID, 500).unwrap();
+    assert_eq!(st.recommendation_watched_at(DEFAULT_PROFILE_ID, "s", "series", "ser1").unwrap(), None);
+    st.set_recommendation_watched(DEFAULT_PROFILE_ID, "s", "vod", "m2", true, 100).unwrap();
+    assert_eq!(st.recommendation_watched_at(DEFAULT_PROFILE_ID, "s", "vod", "m2").unwrap(), Some(501));
+}

@@ -258,45 +258,52 @@ object HomePublisher {
         val out = ArrayList<HomeCandidate>(arr.length().coerceAtMost(LIMIT))
         for (i in 0 until arr.length()) {
             if (out.size >= LIMIT) break
-            val o = arr.getJSONObject(i)
-            val kind = MediaKind.valueOf(o.getString("kind"))
-            val sourceId = o.optString("source_id", "")
-            val id = o.optString("id", "")
-            val title = o.optString("title", "")
-            require(sourceId.isNotEmpty() && id.isNotEmpty() && title.isNotEmpty())
-            val subtitle = if (o.isNull("subtitle")) null else o.optString("subtitle").ifEmpty { null }
-            val image = if (o.isNull("image")) null else o.optString("image").ifEmpty { null }
-            val dur = if (o.isNull("duration_secs")) null else o.optLong("duration_secs")
-            val updated = if (o.isNull("updated_at")) null else o.optLong("updated_at")
-            val item = MediaItem(
-                id = id,
-                sourceId = sourceId,
-                kind = kind,
-                title = title,
-                subtitle = subtitle,
-                image = image,
-                number = null,
-                categoryId = null,
-                group = null,
-                tvgId = null,
-                plot = null,
-                year = null,
-                rating = null,
-                durationSecs = dur,
-                catchupDays = 0u,
-                favorite = false,
-                progressSecs = o.optLong("progress_secs", 0L),
-                parentId = null,
-                season = null,
-                episode = null,
-                imdbRating = null,
-                imdbVotes = null,
-                imdbId = null,
-                imdbPending = false,
-            )
-            out.add(HomeCandidate(item, updated))
+            // Um item inválido é pulado sozinho; só um erro na chamada ou no JSON inteiro zera as listas.
+            parseCandidate(arr, i)?.let(out::add)
         }
         return out
+    }
+
+    private fun parseCandidate(arr: JSONArray, index: Int): HomeCandidate? = try {
+        val o = arr.getJSONObject(index)
+        val kind = MediaKind.valueOf(o.getString("kind"))
+        val sourceId = o.optString("source_id", "")
+        val id = o.optString("id", "")
+        val title = o.optString("title", "")
+        require(sourceId.isNotEmpty() && id.isNotEmpty() && title.isNotEmpty())
+        val subtitle = if (o.isNull("subtitle")) null else o.optString("subtitle").ifEmpty { null }
+        val image = if (o.isNull("image")) null else o.optString("image").ifEmpty { null }
+        val dur = if (o.isNull("duration_secs")) null else o.optLong("duration_secs")
+        val updated = if (o.isNull("updated_at")) null else o.optLong("updated_at")
+        val item = MediaItem(
+            id = id,
+            sourceId = sourceId,
+            kind = kind,
+            title = title,
+            subtitle = subtitle,
+            image = image,
+            number = null,
+            categoryId = null,
+            group = null,
+            tvgId = null,
+            plot = null,
+            year = null,
+            rating = null,
+            durationSecs = dur,
+            catchupDays = 0u,
+            favorite = false,
+            progressSecs = o.optLong("progress_secs", 0L),
+            parentId = null,
+            season = null,
+            episode = null,
+            imdbRating = null,
+            imdbVotes = null,
+            imdbId = null,
+            imdbPending = false,
+        )
+        HomeCandidate(item, updated)
+    } catch (_: Exception) {
+        null
     }
 
     private fun millis(seconds: Long): Int = (seconds.coerceAtLeast(0).coerceAtMost(Int.MAX_VALUE.toLong() / 1000) * 1000).toInt()

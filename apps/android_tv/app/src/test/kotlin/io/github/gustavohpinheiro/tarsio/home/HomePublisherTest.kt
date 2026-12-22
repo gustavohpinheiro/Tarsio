@@ -282,6 +282,36 @@ class HomePublisherTest {
     }
 
     @Test
+    fun `candidato malformado e pulado sozinho e os demais continuam publicados`() {
+        fun good(id: String, updated: Long?) = JSONObject().apply {
+            put("kind", "MOVIE"); put("source_id", "s1"); put("id", id); put("title", "Filme $id")
+            put("progress_secs", 30); put("updated_at", updated ?: JSONObject.NULL)
+        }
+        val bad = listOf(
+            JSONObject(), // vazio
+            JSONObject().put("kind", "NAO_EXISTE").put("source_id", "s1").put("id", "x").put("title", "T"),
+            JSONObject().put("kind", "MOVIE").put("source_id", "").put("id", "x").put("title", "T"),
+        )
+        val cw = JSONArray().apply { put(good("m1", 1_700_000_000L)); bad.forEach(::put); put("texto solto"); put(good("m2", 1_700_000_100L)) }
+        val recs = JSONArray().apply { bad.forEach(::put); put(good("r1", null)) }
+        state.homeCandidatesReply = { "s" + JSONObject().put("continue", cw).put("recommendations", recs).toString() }
+
+        HomePublisher.refresh(context, explicit = true)
+
+        val titles = provider.rows.filter { it.table == "watch_next" }
+            .map { it.values.getAsString(TvContract.WatchNextPrograms.COLUMN_TITLE) }.toSet()
+        assertEquals(setOf("Filme m1", "Filme m2"), titles)
+        assertEquals(1, provider.rows.count { it.table == "preview" })
+        assertTrue(HomePublisher.resolveOutcome(Uri.parse("tarsio://home/MOVIE/s1/m2?mode=play")) is HomeResolveResult.Found)
+
+        // JSON inteiro sem a lista exigida continua falhando fechado
+        state.homeCandidatesReply = { "s{\"continue\":[]}" }
+        HomePublisher.refresh(context, explicit = true)
+        assertEquals(0, provider.rows.count { it.table == "watch_next" })
+        assertEquals(0, provider.rows.count { it.table == "preview" })
+    }
+
+    @Test
     fun `link pendente sobrevive ao PIN do mesmo perfil e some ao cancelar ou trocar`() {
         val pending = PendingHomeLink()
         val uri = "tarsio://home/MOVIE/s1/m1"

@@ -482,6 +482,22 @@ CREATE TABLE recordings (
 CREATE INDEX idx_recordings_profile ON recordings (profile_id, started_at DESC, created_at DESC);
 ";
 
+/// Migração 19: histórico de recomendações por perfil (série, filme e episódio sem gravar progresso);
+/// absorve `recommendation_watched_series`.
+const V19_HISTORICO_RECOMENDACOES: &str = "
+CREATE TABLE recommendation_history (
+    profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    source_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('vod', 'series', 'episode')),
+    item_key TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (profile_id, source_id, kind, item_key)
+) WITHOUT ROWID;
+INSERT OR IGNORE INTO recommendation_history (profile_id, source_id, kind, item_key, updated_at)
+SELECT profile_id, source_id, 'series', item_key, updated_at FROM recommendation_watched_series;
+DROP TABLE recommendation_watched_series;
+";
+
 /// Lista ordenada de migrações; a versão do esquema é o tamanho do prefixo aplicado.
 pub const MIGRATIONS: &[&str] = &[
     V1_CATALOGO,
@@ -502,6 +518,7 @@ pub const MIGRATIONS: &[&str] = &[
     V16_WEB_DUPS_NOTAS,
     V17_SERIES_ASSISTIDAS,
     V18_GRAVACOES,
+    V19_HISTORICO_RECOMENDACOES,
 ];
 
 /// Passos em Rust que rodam logo depois do SQL da migração de mesmo índice, na mesma transação.
@@ -520,6 +537,7 @@ const HOOKS: &[Option<Hook>] = &[
     None,
     None,
     Some(crate::taste::backfill),
+    None,
     None,
     None,
     None,

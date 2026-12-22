@@ -1749,21 +1749,25 @@ impl Engine {
                 }
                 let id = arg_str(a, 0);
                 let on = arg_bool(a, 1);
+                let raw_now = arg_f64(a, 2);
+                let now = if raw_now.is_finite() { raw_now as i64 } else { 0 };
                 let Some(m) = self.web_lookup(&id).filter(|m| self.web_item_visible(m)) else {
                     return Ok(undef());
+                };
+                let rec_kind = match m.kind {
+                    MediaKind::Movie => "vod",
+                    MediaKind::Series => "series",
+                    MediaKind::Episode => "episode",
+                    MediaKind::Live => return Ok(undef()),
                 };
                 let _guard = self.rt.profile_guard();
                 if !self.rt.access_ticket_valid(ticket) || self.anonymous() {
                     return Ok(undef());
                 }
-                if m.kind == MediaKind::Series {
-                    let pid = self.profile_id();
-                    self.rt.write(|st| st.set_recommendation_series_watched(pid, &m.source_id, &m.id, on))
-                        .map_err(|e| e.to_string())?;
-                } else {
-                    self.set_watched(m.kind, m.source_id, m.id, on, m.duration_secs)
-                        .map_err(|e| e.to_string())?;
-                }
+                let pid = self.profile_id();
+                self.rt
+                    .write(|st| st.set_recommendation_watched(pid, &m.source_id, rec_kind, &m.id, on, now))
+                    .map_err(|e| e.to_string())?;
                 undef()
             }
             "clear_history" => {
@@ -1805,7 +1809,14 @@ impl Engine {
             }
             "clear_recommendation_history" => {
                 if self.rt.pending_profile_id().is_none() && !self.anonymous() {
-                    self.clear_preferences().map_err(|e| e.to_string())?;
+                    let raw_now = arg_f64(a, 0);
+                    let pid = self.profile_id();
+                    if raw_now.is_finite() && raw_now > 0.0 {
+                        let now = raw_now as i64;
+                        self.rt.write(|st| st.clear_preferences_at(pid, now)).map_err(|e| e.to_string())?;
+                    } else {
+                        self.clear_preferences().map_err(|e| e.to_string())?;
+                    }
                 }
                 undef()
             }

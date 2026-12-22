@@ -222,10 +222,13 @@ impl Store {
 
     fn recommendation_series_progress(&self, profile: i64, key: &Key) -> Result<(f64, i64)> {
         let (total, completed, partial, at): (i64, i64, f64, i64) = self.conn.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN p.duration_secs > 0 AND p.position_secs * 100 >= p.duration_secs * 95 THEN 1 ELSE 0 END), 0),
-              COALESCE(SUM(CASE WHEN p.duration_secs > 0 AND p.position_secs * 100 < p.duration_secs * 95 THEN MAX(0.0, 1.0 * p.position_secs / p.duration_secs) ELSE 0 END), 0),
-              COALESCE(MAX(p.updated_at), 0)
-             FROM episodes e LEFT JOIN progress p ON p.profile_id = ?1 AND p.source_id = e.source_id AND p.kind = 'series' AND p.item_key = e.id
+            "SELECT COUNT(*),
+              COALESCE(SUM(CASE WHEN rh.updated_at IS NOT NULL OR (p.duration_secs > 0 AND p.position_secs * 100 >= p.duration_secs * 95) THEN 1 ELSE 0 END), 0),
+              COALESCE(SUM(CASE WHEN rh.updated_at IS NULL AND p.duration_secs > 0 AND p.position_secs * 100 < p.duration_secs * 95 THEN MAX(0.0, 1.0 * p.position_secs / p.duration_secs) ELSE 0 END), 0),
+              COALESCE(MAX(MAX(COALESCE(p.updated_at, 0), COALESCE(rh.updated_at, 0))), 0)
+             FROM episodes e
+             LEFT JOIN progress p ON p.profile_id = ?1 AND p.source_id = e.source_id AND p.kind = 'series' AND p.item_key = e.id
+             LEFT JOIN recommendation_history rh ON rh.profile_id = ?1 AND rh.source_id = e.source_id AND rh.kind = 'episode' AND rh.item_key = e.id
              WHERE e.source_id = ?2 AND e.series_id = ?3 AND e.generation = (SELECT generation FROM sources WHERE id = ?2)",
             params![profile, key.source, key.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
@@ -334,22 +337,24 @@ impl Store {
     fn recommendation_signal_rows(&self, profile: i64) -> Result<Vec<SignalRow>> {
         let mut raw = self.conn.prepare(
             "SELECT k.source_id, k.kind, k.item_key,
-                    CASE WHEN ws.updated_at IS NOT NULL THEN 1 ELSE p.position_secs END,
-                    CASE WHEN ws.updated_at IS NOT NULL THEN 1 ELSE p.duration_secs END,
-                    COALESCE(ws.updated_at, p.updated_at),
+                    CASE WHEN rh.updated_at IS NOT NULL THEN 1 ELSE p.position_secs END,
+                    CASE WHEN rh.updated_at IS NOT NULL THEN 1 ELSE p.duration_secs END,
+                    COALESCE(rh.updated_at, p.updated_at),
                     f.added_at, pr.vote, pr.updated_at, ep.series_id
              FROM (SELECT source_id, kind, item_key FROM progress WHERE profile_id = ?1 AND kind IN ('vod','series')
                    UNION SELECT source_id, kind, item_key FROM favorites WHERE profile_id = ?1 AND kind IN ('vod','series')
                    UNION SELECT source_id, kind, item_key FROM preferences WHERE profile_id = ?1 AND kind IN ('vod','series')
-                   UNION SELECT source_id, 'series', item_key FROM recommendation_watched_series WHERE profile_id = ?1) k
-             LEFT JOIN progress p ON p.profile_id = ?1 AND p.source_id = k.source_id AND p.kind = k.kind AND p.item_key = k.item_key
-             LEFT JOIN recommendation_watched_series ws ON k.kind = 'series' AND ws.profile_id = ?1
-                  AND ws.source_id = k.source_id AND ws.item_key = k.item_key
+                   UNION SELECT source_id, kind, item_key FROM recommendation_history WHERE profile_id = ?1) k
+             LEFT JOIN progress p ON p.profile_id = ?1 AND p.source_id = k.source_id
+                  AND p.kind = (CASE WHEN k.kind = 'episode' THEN 'series' ELSE k.kind END) AND p.item_key = k.item_key
+             LEFT JOIN recommendation_history rh ON rh.profile_id = ?1 AND rh.source_id = k.source_id
+                  AND rh.kind = k.kind AND rh.item_key = k.item_key
              LEFT JOIN favorites f ON f.profile_id = ?1 AND f.source_id = k.source_id AND f.kind = k.kind AND f.item_key = k.item_key
              LEFT JOIN preferences pr ON pr.profile_id = ?1 AND pr.source_id = k.source_id AND pr.kind = k.kind AND pr.item_key = k.item_key
-             LEFT JOIN episodes ep ON k.kind = 'series' AND ws.updated_at IS NULL AND ep.source_id = k.source_id AND ep.id = k.item_key
+             LEFT JOIN episodes ep ON (k.kind = 'episode' OR (k.kind = 'series' AND rh.updated_at IS NULL
                   AND NOT EXISTS (SELECT 1 FROM series sr WHERE sr.source_id = k.source_id AND sr.id = k.item_key
-                                  AND sr.generation = (SELECT generation FROM sources WHERE id = k.source_id))
+                                  AND sr.generation = (SELECT generation FROM sources WHERE id = k.source_id))))
+                  AND ep.source_id = k.source_id AND ep.id = k.item_key
                   AND ep.generation = (SELECT generation FROM sources WHERE id = k.source_id)",
         )?;
         let rows = raw.query_map([profile], |r| {
@@ -412,14 +417,21 @@ impl Store {
                  FROM progress p
                  JOIN sources s ON s.id = p.source_id
                  JOIN episodes e ON e.source_id = p.source_id AND e.generation = s.generation AND e.id = p.item_key
-                 WHERE p.profile_id = ?1 AND p.kind = 'series')
+                 WHERE p.profile_id = ?1 AND p.kind = 'series'
+                 UNION
+                 SELECT DISTINCT e.source_id AS source_id, e.series_id AS series_id
+                 FROM recommendation_history rh
+                 JOIN sources s ON s.id = rh.source_id
+                 JOIN episodes e ON e.source_id = rh.source_id AND e.generation = s.generation AND e.id = rh.item_key
+                 WHERE rh.profile_id = ?1 AND rh.kind = 'episode')
              SELECT e.source_id, e.series_id, COUNT(*),
-                    COALESCE(SUM(CASE WHEN p.duration_secs > 0 AND p.position_secs * 100 >= p.duration_secs * 95 THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN p.duration_secs > 0 AND p.position_secs * 100 < p.duration_secs * 95 THEN MAX(0.0, 1.0 * p.position_secs / p.duration_secs) ELSE 0 END), 0)
+                    COALESCE(SUM(CASE WHEN rh.updated_at IS NOT NULL OR (p.duration_secs > 0 AND p.position_secs * 100 >= p.duration_secs * 95) THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN rh.updated_at IS NULL AND p.duration_secs > 0 AND p.position_secs * 100 < p.duration_secs * 95 THEN MAX(0.0, 1.0 * p.position_secs / p.duration_secs) ELSE 0 END), 0)
              FROM watched w
              JOIN sources s ON s.id = w.source_id
              JOIN episodes e ON e.source_id = w.source_id AND e.series_id = w.series_id AND e.generation = s.generation
              LEFT JOIN progress p ON p.profile_id = ?1 AND p.source_id = e.source_id AND p.kind = 'series' AND p.item_key = e.id
+             LEFT JOIN recommendation_history rh ON rh.profile_id = ?1 AND rh.source_id = e.source_id AND rh.kind = 'episode' AND rh.item_key = e.id
              GROUP BY e.source_id, e.series_id",
         )?;
         let rows = st.query_map([profile], |r| {
@@ -516,6 +528,9 @@ impl Store {
                 continue;
             }
             let SignalRow { source, kind, id, .. } = &row;
+            if kind == "episode" && row.series_of.is_none() {
+                continue;
+            }
             let episode = row.series_of.is_some();
             let (key, item) = if kind == "vod" {
                 let key = Key {
