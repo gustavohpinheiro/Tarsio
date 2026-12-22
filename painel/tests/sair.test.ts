@@ -5,7 +5,7 @@
 
 import { createRequire } from 'node:module';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createAccountFromPanel, type WasmCore } from '../src/api';
+import { createAccountFromPanel, signInPanel, type WasmCore } from '../src/api';
 import { setLang, t } from '../src/i18n';
 import { followSignOut, render, restoreRemembered, setWasmForTest, state } from '../src/main';
 import { rememberSession, setRememberStoreForTest, type RememberRecord } from '../src/remember';
@@ -87,6 +87,19 @@ describe('Sair', () => {
     for (const fn of form.listeners.submit) (fn as (e: unknown) => void)({ preventDefault() {} });
     await vi.waitFor(() => expect(state.banner?.text).toBe(t('account.pw_changed')), { timeout: 20000 });
     expect(ctx.record()).toBeUndefined();
+  });
+
+  it('says the password changed, and what is left, when the record cannot be erased', async () => {
+    const ctx = await signedIn();
+    setRememberStoreForTest({ ...ctx.store, clear: () => Promise.reject(new Error('quota')) });
+    state.page = 'account';
+    state.form = { 'acc.pw': 'montanha vento livro rio', 'acc.pw2': 'montanha vento livro rio' };
+    await render();
+    const form = ctx.root.findAll((e) => e.tagName === 'FORM')[0];
+    for (const fn of form.listeners.submit) (fn as (e: unknown) => void)({ preventDefault() {} });
+    await vi.waitFor(() => expect(state.banner?.text).toBe(t('account.pw_changed_forget_failed')), { timeout: 20000 });
+    expect(state.form).toEqual({});
+    await expect(signInPanel(new Engine(), RELAY, 'ana', 'montanha vento livro rio')).resolves.toMatchObject({ username: 'ana' });
   });
 
   it('erases it when the account is deleted', async () => {

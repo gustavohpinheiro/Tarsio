@@ -196,6 +196,7 @@ export const TEXTS: Record<string, [string, string, string]> = {
   'account.new_pw': ['Nova senha', 'New password', 'Nueva contraseña'],
   'account.change_pw_btn': ['Trocar senha', 'Change password', 'Cambiar contraseña'],
   'account.pw_changed': ['Senha trocada. Nas TVs, entre de novo com a nova senha.', 'Password changed. Sign in again on your TVs with the new one.', 'Contraseña cambiada. Vuelve a entrar en tus TVs con la nueva.'],
+  'account.pw_changed_forget_failed': ['A senha foi trocada. Falta apagar a sessão guardada neste navegador, que não pôde ser removida: ela já não abre a conta, mas apague os dados deste site nas configurações do navegador. Nas TVs, entre de novo com a nova senha.', 'The password was changed. The session saved in this browser could not be removed: it no longer opens the account, but clear this site\'s data in the browser settings. Sign in again on your TVs with the new password.', 'La contraseña se cambió. La sesión guardada en este navegador no se pudo borrar: ya no abre la cuenta, pero borra los datos de este sitio en los ajustes del navegador. Vuelve a entrar en tus TVs con la nueva contraseña.'],
   'account.rotate': ['Código de recuperação', 'Recovery code', 'Código de recuperación'],
   'account.rotate_hint': ['Gere um novo código se perdeu o atual. O antigo deixa de valer.', 'Generate a new code if you lost the current one. The old one stops working.', 'Genera uno nuevo si perdiste el actual. El antiguo deja de valer.'],
   'account.rotate_btn': ['Gerar novo código', 'Generate new code', 'Generar código nuevo'],

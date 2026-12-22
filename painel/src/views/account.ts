@@ -45,9 +45,12 @@ export function accountView(wasm: WasmCore, session: PanelSession): HTMLElement 
     void run(t('common.saving'), async () => {
       await changePanelPassword(wasm, session, value);
       announceSignOut(); // as outras abas estavam com a senha antiga
-      await forgetSession();
+      // A senha já mudou: o formulário é limpo mesmo que o registro local não possa ser apagado.
       delete state.form['acc.pw'];
       delete state.form['acc.pw2'];
+      await forgetSession().catch(() => {
+        throw new Error('account.pw_changed_forget_failed');
+      });
       return t('account.pw_changed');
     });
   });
