@@ -3024,7 +3024,7 @@ fn marcar_serie_ou_episodio_como_visto_esconde_episodios_em_todas_as_versoes() {
     let page = json(&e, "items_page", r#"["series","",0,10]"#);
     let series = page["items"][0]["id"].as_str().unwrap().to_string();
     let versions = json(&e, "versions", &format!(r#"["{series}"]"#));
-    let mut first_episode = |source: &str| {
+    let first_episode = |source: &str| {
         let sid = versions.as_array().unwrap().iter().find(|v| v["source"] == source).unwrap()["id"].as_str().unwrap().to_string();
         json(&e, "series_info", &format!(r#"["{sid}"]"#))["seasons"][0]["episodes"][0]["id"].as_str().unwrap().to_string()
     };

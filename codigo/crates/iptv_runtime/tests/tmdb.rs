@@ -435,8 +435,10 @@ fn atualizacao_diaria_recupera_nota_para_id_antes_sem_nota() {
     let fake = serve(false);
     let dir = tempfile::tempdir().unwrap();
     let rt = open(dir.path(), &fake);
+    // data atual: a limpeza diária dos 180 dias, em segundo plano, não pode levar o registro
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
     rt.write(|st| {
-        st.tmdb_save(&[iptv_ratings::TmdbRecord { k: "m".into(), key: "o espelho|0".into(), tmdb_id: 4, imdb_id: "tt5035240".into(), ph: 0, at: 1, by: 2 }]).unwrap();
+        st.tmdb_save(&[iptv_ratings::TmdbRecord { k: "m".into(), key: "o espelho|0".into(), tmdb_id: 4, imdb_id: "tt5035240".into(), ph: 0, at: now, by: 2 }]).unwrap();
         st.tmdb_apply(&[], 1).unwrap();
     });
     assert!(rating_of(&rt, "O Espelho").is_none());
