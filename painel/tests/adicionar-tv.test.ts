@@ -46,9 +46,19 @@ describe('Adicionar TV pelo painel', () => {
       );
     }
     const tv = makeWasm();
+    // A TV está em inglês (aplicou antes um conteúdo nesse idioma).
+    const english = wasm.account_seal_drawer(
+      session.dekB64,
+      device.id,
+      JSON.stringify({ v: 1, device_id: device.id, device_name: 'Sala', logical_clock: 1, updated_at: 1, config: { version: 1, sources: [], preferences: { ui_language: 'en' } }, profiles: [] })
+    );
+    tv.account_tv_apply_drawer(session.dekB64, device.id, english, '');
     const blob = Buffer.from(saved.bytes).toString('base64');
     const applied = JSON.parse(tv.account_tv_apply_drawer(session.dekB64, device.id, blob, ''));
-    expect(applied.effects.length).toBeGreaterThan(0);
+    const settings = applied.effects.find((e: { type: string }) => e.type === 'persist_settings').settings;
+    const before = JSON.parse(tv.account_tv_apply_drawer(session.dekB64, device.id, english, '')).effects;
+    expect(settings.language).toBe(before.find((e: { type: string }) => e.type === 'persist_settings').settings.language);
+    expect(applied.effects.some((e: { type: string }) => e.type === 'persist_sources')).toBe(true);
   });
 
   it('reloads the index when a TV joins after sign in', async () => {

@@ -561,6 +561,22 @@ export async function saveDrawerPayload(
   return updated;
 }
 
+/**
+ * Conteúdo inicial de um aparelho em que nenhuma TV gravou ainda. O idioma fica vazio de propósito: sem ele a TV
+ * aplicaria o padrão (português) por cima do idioma que a pessoa escolheu nela.
+ */
+export function emptyDrawer(deviceId: string, deviceName: string, now: number): DrawerPayload {
+  return {
+    v: 1,
+    device_id: deviceId,
+    device_name: deviceName,
+    logical_clock: 1,
+    updated_at: now,
+    config: { version: 1, sources: [], preferences: { ui_language: '' } },
+    profiles: [],
+  };
+}
+
 export async function transferBetweenTvs(
   wasm: WasmCore,
   session: PanelSession,
@@ -575,15 +591,7 @@ export async function transferBetweenTvs(
   const src = session.drawers[sourceId]?.payload;
   if (!src) throw new Error('tv.create_drawer_first');
   const dev = session.index.devices.find((d) => d.id === targetId);
-  const tgt: DrawerPayload = session.drawers[targetId]?.payload || {
-    v: 1,
-    device_id: targetId,
-    device_name: dev?.name || targetId,
-    logical_clock: 1,
-    updated_at: Math.floor(Date.now() / 1000),
-    config: { version: 1, sources: [], preferences: {} },
-    profiles: [],
-  };
+  const tgt = session.drawers[targetId]?.payload || emptyDrawer(targetId, dev?.name || targetId, Math.floor(Date.now() / 1000));
   const now = Math.floor(Date.now() / 1000);
   const merged = JSON.parse(
     wasm.account_transfer_drawer(JSON.stringify(tgt), JSON.stringify(src), JSON.stringify(scope), now)
@@ -601,15 +609,7 @@ export async function broadcastSourceToTvs(
   let count = 0;
   for (const id of targetIds) {
     const dev = session.index.devices.find((d) => d.id === id);
-    const tgt: DrawerPayload = session.drawers[id]?.payload || {
-      v: 1,
-      device_id: id,
-      device_name: dev?.name || id,
-      logical_clock: 1,
-      updated_at: now,
-      config: { version: 1, sources: [], preferences: {} },
-      profiles: [],
-    };
+    const tgt = session.drawers[id]?.payload || emptyDrawer(id, dev?.name || id, now);
     const next = JSON.parse(
       wasm.account_send_source_to_drawer(JSON.stringify(tgt), JSON.stringify(source), now)
     ) as DrawerPayload;

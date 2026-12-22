@@ -5,6 +5,7 @@
 
 import {
   broadcastSourceToTvs,
+  emptyDrawer,
   saveDrawerPayload,
   transferBetweenTvs,
   type AccountDevice,
@@ -22,15 +23,7 @@ import { mascotUrl, noTv, pageHead, selectedTv, tvPicker } from './common';
 function draftFor(session: PanelSession, dev: AccountDevice): DrawerPayload {
   const current = session.drawers[dev.id]?.payload;
   if (current) return JSON.parse(JSON.stringify(current)) as DrawerPayload;
-  return {
-    v: 1,
-    device_id: dev.id,
-    device_name: dev.name,
-    logical_clock: 1,
-    updated_at: Math.floor(Date.now() / 1000),
-    config: { version: 1, sources: [], preferences: {} },
-    profiles: [],
-  };
+  return emptyDrawer(dev.id, dev.name, Math.floor(Date.now() / 1000));
 }
 
 const randomId = (prefix: string): string => prefix + Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(36).padStart(2, '0')).join('').slice(0, 10);
