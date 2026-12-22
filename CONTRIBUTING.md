@@ -1,9 +1,7 @@
 # Contributing to Tarsio
 
-Thanks for your interest! Tarsio is a free, open-source IPTV player developed as a non-commercial project under
-`GPL-3.0-or-later` (the GPL permits any use; optional IMDb datasets and TMDb API services have their own limits).
-Bug reports, small fixes,
-translations, tests and new features are all welcome. If you are not sure where to start, look for issues labeled
+Thanks for your interest! Tarsio is a free, open-source IPTV player licensed under `GPL-3.0-or-later`.
+Bug reports, small fixes, translations, tests and new features are all welcome. If you are not sure where to start, look for issues labeled
 `good first issue` or the roadmap in the [README](README.md#roadmap-and-good-first-issues). For anything big,
 please open an issue first so we can agree on the approach.
 

@@ -4,10 +4,9 @@
 
 **Reproductor IPTV libre, de código abierto y local-first para Samsung TV (Tizen), Android TV, teléfonos y tabletas.**
 
-[![Licencia: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3--0--or--later-blue.svg)](LICENSE)
+[![Licencia: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 ![Núcleo](https://img.shields.io/badge/core-Rust-orange.svg)
 ![Plataformas](https://img.shields.io/badge/platforms-Tizen%20%7C%20Android%20TV%20%7C%20Android-lightgrey.svg)
-![Proyecto](https://img.shields.io/badge/proyecto-no%20comercial%20(GPL%20permite%20cualquier%20uso)-green.svg)
 
 Tarsio reproduce las listas M3U / Xtream y guías XMLTV **que ya tienes**. Por defecto todo permanece en tu dispositivo, rápido incluso en televisores antiguos de 1 GB, compartiendo la lógica en un único núcleo Rust (WebAssembly en web/Tizen/panel y UniFFI en Android).
 
@@ -54,4 +53,4 @@ Consulta [README](README.md) y [`CONTRIBUTING.md`](CONTRIBUTING.md) para configu
 
 ## Licencia y aviso legal {#aviso-legal}
 
-Copyright (C) 2026 gustavohpinheiro — software libre bajo [GNU General Public License v3.0 or later](LICENSE), con permiso adicional según la sección 7 de la GPLv3 en [`LICENSE-EXCEPTION`](LICENSE-EXCEPTION) para enlazar con Google Play Services / Google Cast SDK en la variante Android `gms` (válido solo para el código del proyecto). Tarsio es un proyecto no comercial, pero la licencia GPL permite cualquier uso (incluido el comercial); los datos de IMDb (uso personal y no comercial) y los términos de la API de TMDb tienen sus propios límites. Tarsio no provee, aloja, vende, indexa ni recomienda contenido, no tiene relación con proveedores, no elude DRM y no ofrece garantía (GPL-3.0-or-later, secciones 15 y 16); utilízalo únicamente con fuentes a las que tengas derecho. La grabación opcional está desactivada por defecto y es bajo tu propia cuenta y riesgo, pudiendo estar prohibida por ley o por los términos del proveedor. Samsung, Tizen, Android, Android TV, Google Cast/Chromecast, TMDB e IMDb son marcas de sus titulares, sin respaldo.
+Copyright (C) 2026 gustavohpinheiro — software libre bajo [GNU General Public License v3.0 or later](LICENSE), con permiso adicional según la sección 7 de la GPLv3 en [`LICENSE-EXCEPTION`](LICENSE-EXCEPTION) para enlazar con Google Play Services / Google Cast SDK en la variante Android `gms` (válido solo para el código del proyecto). Los datos de IMDb y la API de TMDb son servicios de terceros, con sus propios términos. Tarsio no provee, aloja, vende, indexa ni recomienda contenido, no tiene relación con proveedores, no elude DRM y no ofrece garantía (GPL-3.0-or-later, secciones 15 y 16); utilízalo únicamente con fuentes a las que tengas derecho. La grabación opcional está desactivada por defecto y es bajo tu propia cuenta y riesgo, pudiendo estar prohibida por ley o por los términos del proveedor. Samsung, Tizen, Android, Android TV, Google Cast/Chromecast, TMDB e IMDb son marcas de sus titulares, sin respaldo.

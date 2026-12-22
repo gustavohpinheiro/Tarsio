@@ -7,10 +7,9 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 ![Core](https://img.shields.io/badge/core-Rust-orange.svg)
 ![Platforms](https://img.shields.io/badge/platforms-Tizen%20%7C%20Android%20TV%20%7C%20Android-lightgrey.svg)
-![Project](https://img.shields.io/badge/project-non--commercial%20(GPL%20allows%20any%20use)-green.svg)
 
 Tarsio plays the M3U / Xtream playlists and XMLTV guides **you already have**. It keeps everything on your device
-(no account, no cloud catalog), stays fast on large lists (hundreds of thousands of entries) and on old TVs, and puts
+(no account required, no cloud catalog), stays fast on large lists (hundreds of thousands of entries) and on old TVs, and puts
 all the business logic in one Rust core shared by every platform.
 
 > **Disclaimer — Neutral Player:**
@@ -205,8 +204,7 @@ Copyright (C) 2026 gustavohpinheiro.
 Tarsio is free software, licensed under the [GNU General Public License v3.0 or later](LICENSE)
 (`GPL-3.0-or-later`), with an additional permission under GPLv3 section 7 in [`LICENSE-EXCEPTION`](LICENSE-EXCEPTION)
 for linking with Google Play Services / Google Cast SDK in the `gms` Android flavor (applying only to the project's
-own code). While Tarsio is a non-commercial project, the GPL license permits any use (including commercial use);
-note that the optional IMDb datasets and TMDb API terms impose their own separate limits.
+own code).
 
 ## Disclaimer
 
@@ -216,8 +214,8 @@ Tarsio is only a media player. It does not provide, host, sell, index or recomme
 
 - This product uses the TMDB API but is not endorsed or certified by TMDB. Movie and series metadata and images
   shown when you enable the TMDb option are provided by [TMDB](https://www.themoviedb.org/) and subject to TMDb terms.
-- Ratings come from the [IMDb non-commercial datasets](https://data.imdb.com/non-commercial-datasets/), used
-  here for personal, non-commercial purposes in line with the IMDb terms. Information courtesy of IMDb
+- Ratings come from the [IMDb non-commercial datasets](https://data.imdb.com/non-commercial-datasets/),
+  which IMDb licenses separately for personal, non-commercial use. Information courtesy of IMDb
   (<https://www.imdb.com>). Used with permission. The datasets are downloaded by each user and are never
   redistributed by this project.
 - Demo playlist: open movies by the [Blender Foundation](https://www.blender.org/about/projects/) (CC BY) and
