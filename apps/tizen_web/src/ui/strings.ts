@@ -426,6 +426,7 @@ const S: Record<string, Row> = {
   'first.type_step1': ['Tenha à mão a lista M3U ou os dados Xtream do seu provedor.', "Have your provider's M3U playlist or Xtream details at hand.", 'Ten a mano la lista M3U o los datos Xtream de tu proveedor.'],
   'first.type_step2': ['Digite o endereço ou o servidor, o usuário e a senha.', 'Type the address, or the server, username and password.', 'Escribe la dirección, o el servidor, el usuario y la contraseña.'],
   'first.waiting': ['Aguardando a lista do celular…', 'Waiting for the playlist from your phone…', 'Esperando la lista del móvil…'],
+  'first.close_qr': ['Fechar o QR code', 'Close the QR code', 'Cerrar el código QR'],
   'first.received': ['Lista recebida do celular.', 'Playlist received from your phone.', 'Lista recibida del móvil.'],
   'first.added': ['Lista cadastrada.', 'Playlist added.', 'Lista añadida.'],
   'first.loading': ['Carregando o conteúdo…', 'Loading the content…', 'Cargando el contenido…'],

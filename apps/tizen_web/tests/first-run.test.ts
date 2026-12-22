@@ -21,11 +21,13 @@ class Node_ {
 }
 
 function setup(over: { relay?: boolean; child?: boolean; fail?: boolean; sources?: number } = {}) {
-  const state = { step: 'welcome', sources: Array.from({ length: over.sources ?? 0 }) };
+  const state = { step: 'welcome', sources: Array.from({ length: over.sources ?? 0 }, () => ({ id: 's1' })) as { id: string }[] };
   const create = vi.fn(async () => { if (over.fail) throw new Error('rede'); return 'https://relay.example/#room'; });
   const dispatch = vi.fn(); const toast = vi.fn(); const type = vi.fn();
+  const revoke = vi.fn(); const closeAll = vi.fn();
   const ctx = {
-    relay: over.relay === false ? undefined : { enabled: true, create, revoke: vi.fn() },
+    relay: over.relay === false ? undefined : { enabled: true, create, revoke },
+    modal: { closeAll },
     core: { raw: { t: (k: string) => k, profiles: () => JSON.stringify({ active: 'p', profiles: [{ id: 'p', child: !!over.child }] }) } },
     snap: () => ({ onboarding: { step: state.step, title: 'Bem-vindo', body: '', last: false }, sources: state.sources }),
     dispatch, toast, savePrefs: vi.fn(),
@@ -34,7 +36,7 @@ function setup(over: { relay?: boolean; child?: boolean; fail?: boolean; sources
   const root = screen.el as unknown as Node_;
   const buttons = () => root.all().filter(n => n.className.split(' ').includes('btn'));
   const focused = () => buttons().find(n => n.className.split(' ').includes('focus'))!.textContent;
-  return { screen, root, state, create, dispatch, toast, type, buttons, focused };
+  return { screen, root, state, create, revoke, closeAll, dispatch, toast, type, buttons, focused };
 }
 
 const flush = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
@@ -82,7 +84,7 @@ describe('primeira abertura', () => {
     vi.useFakeTimers();
     try {
       const t = setup();
-      t.state.sources = [{}];
+      t.state.sources = [{ id: 's1' }];
       t.screen.refresh();
       t.screen.refresh();
       expect(t.root.all().some(n => n.textContent === 'Lista cadastrada.')).toBe(true);
@@ -90,6 +92,46 @@ describe('primeira abertura', () => {
       vi.advanceTimersByTime(2500);
       expect(t.dispatch).toHaveBeenCalledTimes(1);
       expect(t.dispatch).toHaveBeenCalledWith({ type: 'onboarding_skip' });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('com o QR aberto o foco fica em fechá-lo, e quem desiste não deixa a sala aberta', async () => {
+    const t = setup();
+    t.screen.onKey('ok');
+    await flush();
+    expect(t.focused()).toBe('Fechar o QR code');
+    // digitou na TV (ou pulou): a tela sai sem lista do celular
+    t.state.sources = [{ id: 's1' }];
+    t.screen.onHide();
+    expect(t.revoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('descarta a sala que ficar pronta depois da saída', async () => {
+    const t = setup();
+    t.screen.onKey('ok');
+    t.screen.onHide();
+    expect(t.revoke).not.toHaveBeenCalled();
+    await flush();
+    expect(t.revoke).toHaveBeenCalledTimes(1);
+    expect(t.root.all().some(n => n.className === 'first-qr')).toBe(false);
+  });
+
+  it('lista do celular com o formulário aberto: fecha o formulário e mantém o par', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = setup();
+      t.screen.onKey('ok');
+      await flush();
+      t.screen.onKey('down');
+      t.screen.onKey('ok');
+      expect(t.type).toHaveBeenCalled();
+      t.state.sources = [{ id: 'rAbc' }];
+      t.screen.refresh();
+      expect(t.closeAll).toHaveBeenCalled();
+      expect(t.root.all().some(n => n.textContent === 'Lista recebida do celular.')).toBe(true);
+      vi.runAllTimers();
+      t.screen.onHide();
+      expect(t.revoke).not.toHaveBeenCalled();
     } finally { vi.useRealTimers(); }
   });
 
