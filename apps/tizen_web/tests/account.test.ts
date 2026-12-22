@@ -460,4 +460,41 @@ describe('TV preparada pelo painel', () => {
     store.save('secrets', secrets);
     expect((await syncTvAccountNow(tv, store, RELAY, '{}', '')).kind).toBe('pushed');
   });
+
+  it('ajustes não enviados viram conflito com confirmação quando o painel grava por cima, nunca erro nem sobrescrita', async () => {
+    const t = await prepare();
+    const { tv, store } = await join(t.deviceId);
+    const first = await syncTvAccountNow(tv, store, RELAY, '{}', '');
+    if (first.kind !== 'confirm_apply') throw new Error(first.kind);
+    applyConfirmedDrawer(tv, store, first.blobB64, first.remoteVersion, first.remoteClock, '');
+    // contador local bem à frente do relógio que o painel vai gravar
+    for (let i = 0; i < 5; i++) markAccountDirty(tv, store);
+    t.publish(2, t.now + 1);
+    const outcome = await syncTvAccountNow(tv, store, RELAY, '{}', '');
+    if (outcome.kind !== 'confirm_apply') throw new Error(outcome.kind);
+    expect(outcome.discardedLocal).toBe(true);
+    expect(t.srv.drawers.get(`${t.created.account_id}:${t.deviceId}`)!.version).toBe(2);
+    applyConfirmedDrawer(tv, store, outcome.blobB64, outcome.remoteVersion, outcome.remoteClock, '');
+    expect((await syncTvAccountNow(tv, store, RELAY, '{}', '')).kind).toBe('in_sync');
+  });
+
+  it('não apaga favoritos quando o perfil preparado não traz informação', async () => {
+    const t = await prepare();
+    const { tv, store, unlocked } = await join(t.deviceId);
+    const name = (JSON.parse(tv.profiles()) as { profiles: { name: string }[] }).profiles[0].name;
+    let version = 1;
+    const favoritesAfter = async (extra: Record<string, unknown>) => {
+      t.publish(++version, t.now + version, [{ id: 'x', name, child: false, ...extra }]);
+      const outcome = await syncTvAccountNow(tv, store, RELAY, '{}', '');
+      if (outcome.kind !== 'confirm_apply') throw new Error(outcome.kind);
+      applyConfirmedDrawer(tv, store, outcome.blobB64, outcome.remoteVersion, outcome.remoteClock, '');
+      const sealed = JSON.parse(tv.account_tv_seal_drawer(unlocked.dek_b64, t.deviceId, 'Quarto', 1, 1, '{}', '{}', ''));
+      const mine = JSON.parse(tv.account_open_drawer(unlocked.dek_b64, t.deviceId, sealed.blob_b64));
+      return (mine.profiles.find((p: { name: string }) => p.name === name).favorites ?? []).length;
+    };
+    expect(await favoritesAfter({ favorites: [{ source_id: 'p1', kind: 'live', id: 'c1' }] })).toBe(1);
+    expect(await favoritesAfter({})).toBe(1);
+    expect(await favoritesAfter({ favorites: [] })).toBe(1);
+    expect(await favoritesAfter({ favorites_cleared: true })).toBe(0);
+  });
 });

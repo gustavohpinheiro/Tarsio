@@ -3992,6 +3992,7 @@ impl Engine {
                     avatar: p.avatar,
                     audio: audio_map.get(&p.name).copied(),
                     favorites,
+                    favorites_cleared: false,
                 });
             }
             Ok(out)
@@ -4027,6 +4028,10 @@ impl Engine {
                     Ok(()) | Err(FfiError::WrongPin) | Err(FfiError::Locked) => {}
                     Err(e) => return Err(e),
                 }
+            }
+            // vazio sem a marca é "sem informação": os favoritos do aparelho ficam
+            if dp.favorites.is_empty() && !dp.favorites_cleared {
+                continue;
             }
             let items: Vec<(String, CategoryKind, String)> = dp
                 .favorites
@@ -4605,5 +4610,49 @@ mod account_vault_tests {
         assert_eq!(clean.max_seen_clock, 7);
         let kept = AccountSessionVault::from_json_str(r#"{"logical_clock":9,"max_seen_clock":7,"dirty":true}"#).unwrap();
         assert_eq!(kept.max_seen_clock, 7);
+    }
+
+    #[derive(Default)]
+    struct Secrets(std::sync::Mutex<std::collections::HashMap<String, String>>);
+
+    impl super::SecretStore for Secrets {
+        fn set(&self, key: String, secret: String) -> bool {
+            self.0.lock().unwrap().insert(key, secret);
+            true
+        }
+        fn get(&self, key: String) -> Option<String> {
+            self.0.lock().unwrap().get(&key).cloned()
+        }
+        fn delete(&self, key: String) -> bool {
+            self.0.lock().unwrap().remove(&key);
+            true
+        }
+    }
+
+    #[test]
+    fn gaveta_sem_informacao_nao_apaga_favoritos() {
+        use iptv_core::account;
+        let dir = tempfile::tempdir().unwrap();
+        let eng = super::Engine::new(dir.path().to_string_lossy().into_owned(), std::sync::Arc::new(Secrets::default()), "Teste".into()).unwrap();
+        let dek = [7u8; 32];
+        let vault = serde_json::json!({"account_id": "a", "write_token": "t", "device_id": "D", "dek_b64": account::encode_dek_b64(&dek)});
+        eng.save_account_vault(&AccountSessionVault::from_json_str(&vault.to_string()).unwrap()).unwrap();
+        let name = eng.export_ffi_drawer_profiles().unwrap()[0].name.clone();
+        let apply = |extra: serde_json::Value| {
+            let mut profile = serde_json::json!({"id": "x", "name": name});
+            profile.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let payload: account::DrawerPayload = serde_json::from_value(serde_json::json!({
+                "v": 1, "device_id": "D", "device_name": "Sala", "logical_clock": 2, "updated_at": 1,
+                "config": {"version": 1, "sources": [], "preferences": {}}, "profiles": [profile],
+            }))
+            .unwrap();
+            let blob = account::seal_drawer_base64(&dek, "D", &payload).unwrap();
+            eng.account_tv_apply_drawer_json("D", &blob, "").unwrap();
+            eng.export_ffi_drawer_profiles().unwrap()[0].favorites.len()
+        };
+        assert_eq!(apply(serde_json::json!({"favorites": [{"source_id": "p1", "kind": "live", "id": "c1"}]})), 1);
+        assert_eq!(apply(serde_json::json!({})), 1);
+        assert_eq!(apply(serde_json::json!({"favorites": []})), 1);
+        assert_eq!(apply(serde_json::json!({"favorites_cleared": true})), 0);
     }
 }

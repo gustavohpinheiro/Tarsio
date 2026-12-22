@@ -57,6 +57,8 @@ export interface DrawerProfile {
   avatar?: { gallery: number; tmdb_path?: string | null } | null;
   audio?: unknown;
   favorites: DrawerFavorite[];
+  /** Os favoritos foram tirados de propósito; sem a marca, lista vazia não apaga os da TV. */
+  favorites_cleared?: boolean;
 }
 
 export interface DrawerPayload {

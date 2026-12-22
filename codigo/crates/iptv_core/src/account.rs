@@ -616,6 +616,10 @@ pub struct DrawerProfile {
     pub audio: Option<AudioPrefs>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub favorites: Vec<DrawerProfileFavorite>,
+    /// Lista vazia de propósito (os favoritos foram tirados). Sem a marca, `favorites` vazio é "sem informação",
+    /// como nas gavetas já gravadas e nos perfis só preparados, e a TV mantém os seus.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub favorites_cleared: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -832,7 +836,7 @@ pub fn transfer_drawer(
                 .iter()
                 .map(|p| {
                     let mut cloned = p.clone();
-                    if cloned.favorites.is_empty() {
+                    if cloned.favorites.is_empty() && !cloned.favorites_cleared {
                         if let Some(prev) = existing_favs.get(&p.name.trim().to_lowercase()) {
                             cloned.favorites = prev.clone();
                         }
@@ -855,6 +859,7 @@ pub fn transfer_drawer(
                     .find(|p| p.name.trim().to_lowercase() == key)
                 {
                     dst_prof.favorites = src_prof.favorites.clone();
+                    dst_prof.favorites_cleared = src_prof.favorites_cleared;
                 } else {
                     next.profiles.push(src_prof.clone());
                 }
@@ -892,15 +897,15 @@ pub enum ConflictResolution {
     PushLocal,
     RemoteChangedNeedsConfirmation,
     RemoteWinsLocalDiscarded,
-    LocalWinsPush,
 }
 
-/// Regra de resolução de conflito de gaveta por versão e relógio lógico.
+/// Regra de resolução de conflito de gaveta pela versão. Se o servidor mudou, nada é gravado por cima sem a pessoa
+/// confirmar, mesmo que o contador local (que só conta ajustes não enviados) seja maior que o relógio remoto.
 pub fn resolve_drawer_conflict(
-    local_clock: u64,
+    _local_clock: u64,
     local_dirty: bool,
     remote_version: u64,
-    remote_clock: u64,
+    _remote_clock: u64,
     last_synced_version: u64,
 ) -> ConflictResolution {
     if remote_version == last_synced_version {
@@ -913,11 +918,7 @@ pub fn resolve_drawer_conflict(
     if !local_dirty {
         return ConflictResolution::RemoteChangedNeedsConfirmation;
     }
-    if remote_clock >= local_clock {
-        ConflictResolution::RemoteWinsLocalDiscarded
-    } else {
-        ConflictResolution::LocalWinsPush
-    }
+    ConflictResolution::RemoteWinsLocalDiscarded
 }
 
 pub fn decode_dek_b64(dek_b64: &str) -> Result<Zeroizing<[u8; 32]>, AccountError> {
@@ -1096,6 +1097,15 @@ mod tests {
     }
 
     #[test]
+    fn favoritos_vazios_sem_marca_sao_sem_informacao() {
+        let old: DrawerProfile = serde_json::from_str(r#"{"id":"1","name":"Ana","favorites":[]}"#).unwrap();
+        assert!(!old.favorites_cleared);
+        assert!(!serde_json::to_string(&old).unwrap().contains("favorites"));
+        let cleared: DrawerProfile = serde_json::from_str(r#"{"id":"1","name":"Ana","favorites_cleared":true}"#).unwrap();
+        assert!(serde_json::to_string(&cleared).unwrap().contains("\"favorites_cleared\":true"));
+    }
+
+    #[test]
     fn conflito_e_transferencia_entre_tvs() {
         assert_eq!(resolve_drawer_conflict(10, false, 1, 10, 1), ConflictResolution::InSync);
         assert_eq!(resolve_drawer_conflict(11, true, 1, 10, 1), ConflictResolution::PushLocal);
@@ -1109,7 +1119,7 @@ mod tests {
         );
         assert_eq!(
             resolve_drawer_conflict(20, true, 2, 15, 1),
-            ConflictResolution::LocalWinsPush
+            ConflictResolution::RemoteWinsLocalDiscarded
         );
 
         let src = DrawerPayload {
@@ -1126,6 +1136,7 @@ mod tests {
                 ask_pin_on_open: false,
                 avatar: None,
                 audio: None,
+                favorites_cleared: false,
                 favorites: vec![DrawerProfileFavorite {
                     source_id: "s1".into(),
                     kind: "live".into(),

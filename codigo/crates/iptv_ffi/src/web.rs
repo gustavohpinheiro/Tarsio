@@ -1519,7 +1519,6 @@ impl Engine {
                     iptv_core::account::ConflictResolution::PushLocal => "push_local",
                     iptv_core::account::ConflictResolution::RemoteChangedNeedsConfirmation => "remote_changed_needs_confirmation",
                     iptv_core::account::ConflictResolution::RemoteWinsLocalDiscarded => "remote_wins_local_discarded",
-                    iptv_core::account::ConflictResolution::LocalWinsPush => "local_wins_push",
                 };
                 s(label)
             }

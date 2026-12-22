@@ -7546,6 +7546,7 @@ impl Engine {
                 avatar: p.avatar.clone(),
                 audio: p.audio,
                 favorites,
+                favorites_cleared: false,
             });
         }
         out
@@ -7633,6 +7634,10 @@ impl Engine {
                 new_id
             };
 
+            // vazio sem a marca é "sem informação": os favoritos do aparelho ficam
+            if dp.favorites.is_empty() && !dp.favorites_cleared {
+                continue;
+            }
             let next_favs: Vec<String> = dp
                 .favorites
                 .iter()
@@ -7865,7 +7870,6 @@ impl Engine {
             account::ConflictResolution::PushLocal => "push_local",
             account::ConflictResolution::RemoteChangedNeedsConfirmation => "remote_changed_needs_confirmation",
             account::ConflictResolution::RemoteWinsLocalDiscarded => "remote_wins_local_discarded",
-            account::ConflictResolution::LocalWinsPush => "local_wins_push",
         }
         .to_string()
     }

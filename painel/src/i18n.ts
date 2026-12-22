@@ -153,7 +153,7 @@ export const TEXTS: Record<string, [string, string, string]> = {
   'profile.favorites_one': ['1 favorito', '1 favourite', '1 favorito'],
   'profile.favorites': ['{0} favoritos', '{0} favourites', '{0} favoritos'],
   'profile.no_favorites': ['Favoritos são marcados na TV. Para levá-los a outra TV, use Transferir.', 'Favourites are picked on the TV. To copy them to another TV, use Transfer.', 'Los favoritos se marcan en la TV. Para copiarlos a otra, usa Transferir.'],
-  'profile.favorites_warn': ['Se a TV já tiver um perfil com o mesmo nome, os favoritos dele serão substituídos pelos guardados aqui (nenhum, se o perfil for novo).', 'If the TV already has a profile with the same name, its favourites are replaced by the ones saved here (none, for a new profile).', 'Si la TV ya tiene un perfil con el mismo nombre, sus favoritos se sustituyen por los guardados aquí (ninguno si el perfil es nuevo).'],
+  'profile.favorites_warn': ['Se a TV já tiver um perfil com o mesmo nome e este for novo, os favoritos dela são mantidos.', 'If the TV already has a profile with the same name and this one is new, the TV keeps its favourites.', 'Si la TV ya tiene un perfil con el mismo nombre y este es nuevo, la TV conserva sus favoritos.'],
   'profile.fav_remove': ['Remover dos favoritos: {0}', 'Remove from favourites: {0}', 'Quitar de favoritos: {0}'],
   'profile.fav_live': ['Canal', 'Channel', 'Canal'],
   'profile.fav_movie': ['Filme', 'Movie', 'Película'],

@@ -260,7 +260,10 @@ function profileCard(wasm: WasmCore, session: PanelSession, dev: AccountDevice, 
               h('span', { class: 'ell', text: fav.name || fav.id }),
               h('span', { class: 'muted small', text: favoriteKind(fav.kind) }),
               button('×', () => {
-                change((p) => (p.favorites = p.favorites.filter((f) => !(f.id === fav.id && f.source_id === fav.source_id && f.kind === fav.kind))), t('profile.saved'));
+                change((p) => {
+                  p.favorites = p.favorites.filter((f) => !(f.id === fav.id && f.source_id === fav.source_id && f.kind === fav.kind));
+                  p.favorites_cleared = !p.favorites.length;
+                }, t('profile.saved'));
               }, { kind: 'ghost', ariaLabel: t('profile.fav_remove', fav.name || fav.id) })
             )
           )
