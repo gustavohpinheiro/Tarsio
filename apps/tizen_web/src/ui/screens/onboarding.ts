@@ -213,13 +213,13 @@ export class OnboardingScreen implements Screen {
       : null;
     return h('div', { class: 'first-run' },
       h('div', { class: 'first-main' },
-        h('div', { class: 'first-logo', html: LOGO_SVG }),
-        h('h1', { text: snap.onboarding.title }),
+        h('div', { class: 'first-head' }, panel ? h('div', { class: 'first-logo', html: LOGO_SVG }) : null, h('h1', { text: snap.onboarding.title })),
         h('ol', { class: 'onboarding-steps' }, ...steps.map((key, i) => h('li', { text: `${i + 1}. ${tr(key)}` }))),
         h('div', { class: 'first-actions' }, ...btns.filter((_, i) => !acts[i].small)),
         h('div', { class: 'first-more' }, ...btns.filter((_, i) => acts[i].small)),
         h('div', { class: 'disclaimer', text: tr('onb.disclaimer') })),
-      panel);
+      // sem o QR, o mascote ocupa o lado direito
+      panel ?? h('div', { class: 'first-mascot', html: LOGO_SVG }));
   }
 
   onKey(k: LogicalKey): boolean {
