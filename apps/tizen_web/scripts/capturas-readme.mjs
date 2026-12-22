@@ -7,10 +7,11 @@
 // protocol, no extra dependency; Node 22+ for the global WebSocket):
 //
 //   npm run wasm
-//   VITE_DEMO_PLAYLIST_URL=http://127.0.0.1:8765/lista-demo.m3u npm run build
+//   VITE_RELAY_URL=https://relay.example VITE_DEMO_PLAYLIST_URL=http://127.0.0.1:8765/lista-demo.m3u npm run build
 //   node scripts/package-tizen.mjs
 //   node scripts/capturas-readme.mjs            (CHROME_BIN overrides the Chrome path)
 //
+// The relay address is a reserved name that never resolves: it only makes the account section visible.
 // TMDb stays off (no key), so no third-party cover art is ever fetched; posters come from demo/covers.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -46,7 +47,7 @@ const chrome = spawn(process.env.CHROME_BIN || 'C:/Program Files/Google/Chrome/A
 let ws;
 try {
   let port;
-  for (let i = 0; i < 100 && !port; i++) { try { port = Number(readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]); } catch { await delay(200); } }
+  for (let i = 0; i < 600 && !port; i++) { try { port = Number(readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]); } catch { await delay(200); } }
   if (!port) throw Error('Chrome unavailable');
   const tab = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === 'page');
   ws = new WebSocket(tab.webSocketDebuggerUrl);
@@ -115,23 +116,56 @@ try {
   await load();
   await shot('home');
 
-  await keys('left,down*2,ok', 2500);
+  // Pages open from the menu by name, so a new menu entry does not break this script.
+  const open = async (label) => { await click(label, `[...document.querySelectorAll('.screen .menu')].pop()`); await delay(1700); };
+  await open('Movies');
   await shot('movies');
   await keys('right,ok', 3000);
   await shot('movie-detail');
 
   await load();
-  await keys('left,down*3,ok', 2500);
+  await open('Series');
   await keys('right,right,ok', 3000);
   await shot('series-detail');
 
   await load();
-  await keys('left,down*6,ok', 4000);
+  await open('Guide');
+  await delay(1500);
   await shot('guide');
 
   await load();
-  await keys('left,down*9,ok', 2500);
+  await open('Settings');
   await shot('profiles');
+  await click('Tarsio Account', `document.querySelector('.screen')`);
+  await run(`(() => { ${FIND} find('Tarsio Account').scrollIntoView({ block: 'center' }); })()`);
+  await shot('account');
+
+  // Recordings: invented entries of the fictional demo channels (no file behind them). The desktop browser has
+  // no recording storage, so the space summary is filled in as a TV with a USB drive would show it.
+  await load();
+  await run(`(() => {
+    const raw = __tarsio.core.raw;
+    const pid = JSON.parse(raw.profiles()).active;
+    raw.accept_recording_notice(pid);
+    raw.set_recording_prefs(pid, JSON.stringify({ ...JSON.parse(raw.recording_prefs(pid)), enabled: true }));
+    const live = JSON.parse(raw.items_page('live', '', 0, 20)).items;
+    const day = new Date(); day.setHours(21, 0, 0, 0);
+    const at = Math.floor(day.getTime() / 1000);
+    const mk = (n, title, start, dur, mb, status) => {
+      const c = live.find((x) => x.name.startsWith(n));
+      raw.recording_create(JSON.stringify({ id: 'demo-' + title, source_id: c.id.split(':')[0], channel_id: c.id, channel_name: c.name, program_title: title,
+        started_at: start, scheduled_end_at: status === 'scheduled' ? start + dur : undefined, duration_secs: status === 'scheduled' ? 0 : dur,
+        file_path: status === 'scheduled' ? '' : 'demo/' + title + '.ts', size_bytes: mb * 1048576, status, format: 'ts', created_at: start, updated_at: start }));
+    };
+    mk('Nature', 'Ocean Currents', at + 86400 + 5400, 5400, 0, 'scheduled');
+    mk('Open Cinema', 'Silent Classics', at - 86400 + 3600, 7200, 3480, 'completed');
+    mk('Tarsio Music', 'Acoustic Afternoon', at - 2 * 86400, 5400, 2210, 'completed');
+    mk('Tech Today', 'Rust in Practice', at - 3 * 86400 + 3600, 2520, 1090, 'stopped');
+    const total = (3480 + 2210 + 1090) * 1048576;
+    __tarsio.recorder.storageSummary = async () => ({ used_bytes: total, limit_mb: 20480, free_bytes: 48 * 1073741824 });
+  })()`);
+  await open('Recordings');
+  await shot('recordings');
 
   // 4. Anonymous mode (lilac theme).
   await load();

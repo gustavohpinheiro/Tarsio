@@ -20,6 +20,22 @@ O Tarsio reproduz as listas M3U / Xtream e os guias XMLTV **que você já possui
 > - Fornecido **SEM GARANTIA**, nos termos das seções 15 e 16 da [GNU GPL v3.0 ou posterior](LICENSE).
 > - Todas as marcas citadas (Samsung, Tizen, Android, Android TV, Google Cast/Chromecast, TMDB, IMDb) pertencem aos respectivos titulares, sem endosso nem afiliação.
 
+<p align="center">
+  <img src="docs/images/home.webp" alt="Tela inicial com continuar assistindo e recomendações" width="860">
+</p>
+
+| Filmes | Detalhes do filme |
+| --- | --- |
+| ![Filmes](docs/images/movies.webp) | ![Detalhes do filme](docs/images/movie-detail.webp) |
+| **Guia de TV ao vivo** | **Perfis** |
+| ![Guia de TV ao vivo](docs/images/guide.webp) | ![Perfis](docs/images/profiles.webp) |
+| **Séries** | **Modo anônimo** |
+| ![Séries](docs/images/series-detail.webp) | ![Modo anônimo](docs/images/anonymous.webp) |
+| **Gravações** | **Conta Tarsio (várias TVs)** |
+| ![Gravações](docs/images/recordings.webp) | ![Conta Tarsio (várias TVs)](docs/images/account.webp) |
+
+As capturas estão em inglês e usam a [lista de demonstração livre](apps/tizen_web/demo/CREDITS.md); todos os pôsteres e logos são arte original do projeto. O app também está disponível em português e espanhol.
+
 ## Recursos principais
 
 - **TV ao vivo, filmes e séries** em M3U e Xtream, com categorias, busca, favoritos, continuar assistindo e próximo episódio.

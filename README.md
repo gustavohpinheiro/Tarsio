@@ -28,11 +28,13 @@ all the business logic in one Rust core shared by every platform.
 
 | Movies | Movie details |
 | --- | --- |
-| ![Movies grid](docs/images/movies.webp) | ![Movie detail](docs/images/movie-detail.webp) |
+| ![Movies](docs/images/movies.webp) | ![Movie details](docs/images/movie-detail.webp) |
 | **Live TV guide** | **Profiles** |
-| ![Live TV with EPG](docs/images/guide.webp) | ![Profiles with avatars](docs/images/profiles.webp) |
+| ![Live TV guide](docs/images/guide.webp) | ![Profiles](docs/images/profiles.webp) |
 | **Series** | **Anonymous mode** |
-| ![Series detail](docs/images/series-detail.webp) | ![Anonymous mode](docs/images/anonymous.webp) |
+| ![Series](docs/images/series-detail.webp) | ![Anonymous mode](docs/images/anonymous.webp) |
+| **Recordings** | **Tarsio Account (multi-TV)** |
+| ![Recordings](docs/images/recordings.webp) | ![Tarsio Account (multi-TV)](docs/images/account.webp) |
 
 All screenshots use the [free demo playlist](#demo-playlist); every poster and logo is original artwork.
 

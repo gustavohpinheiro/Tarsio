@@ -20,6 +20,22 @@ Tarsio reproduce las listas M3U / Xtream y guías XMLTV **que ya tienes**. Por d
 > - Se distribuye **SIN GARANTÍA**, según las secciones 15 y 16 de la [GNU GPL v3.0 o posterior](LICENSE).
 > - Todas las marcas citadas (Samsung, Tizen, Android, Android TV, Google Cast/Chromecast, TMDB, IMDb) pertenecen a sus respectivos titulares, sin respaldo ni afiliación.
 
+<p align="center">
+  <img src="docs/images/home.webp" alt="Pantalla de inicio con seguir viendo y recomendaciones" width="860">
+</p>
+
+| Películas | Detalles de la película |
+| --- | --- |
+| ![Películas](docs/images/movies.webp) | ![Detalles de la película](docs/images/movie-detail.webp) |
+| **Guía de TV en directo** | **Perfiles** |
+| ![Guía de TV en directo](docs/images/guide.webp) | ![Perfiles](docs/images/profiles.webp) |
+| **Series** | **Modo anónimo** |
+| ![Series](docs/images/series-detail.webp) | ![Modo anónimo](docs/images/anonymous.webp) |
+| **Grabaciones** | **Cuenta Tarsio (varias TV)** |
+| ![Grabaciones](docs/images/recordings.webp) | ![Cuenta Tarsio (varias TV)](docs/images/account.webp) |
+
+Las capturas están en inglés y usan la [lista de demostración libre](apps/tizen_web/demo/CREDITS.md); todos los pósteres y logos son arte original del proyecto. La aplicación también está disponible en español y portugués.
+
 ## Por qué el servidor no guarda contraseñas ni datos legibles
 
 La sincronización opcional entre varias TVs (`Ajustes -> Cuenta Tarsio`) y el panel estático (`painel/`) cifran todo en el propio dispositivo:
