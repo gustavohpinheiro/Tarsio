@@ -2423,12 +2423,27 @@ fn casco_fino_alimenta_progresso_votos_anonimo_e_home_item() {
     assert_eq!(e.continue_watching(10).unwrap().len(), 1);
     assert_eq!(call(&e, "set_anonymous", r#"[false]"#), "u");
 
-    // set_recommendation_watched grava só em recommendation_history, sem alterar continuar assistindo (paridade wasm)
-    assert_eq!(call(&e, "set_recommendation_watched", &format!(r#"["{vod_id}",true,1004]"#)), "u");
+    // set_recommendation_watched grava só em recommendation_history (sem progresso), mas a marca
+    // igual ou mais nova que o progresso tira o item de "continuar assistindo" (inclusive no casco nativo)
+    let now_secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    assert_eq!(call(&e, "set_recommendation_watched", &format!(r#"["{vod_id}",true,{now_secs}]"#)), "u");
+    assert_eq!(e.continue_watching(10).unwrap().len(), 0, "o filme marcado sai de continuar assistindo");
+    assert_eq!(json(&e, "continue_watching", "[10]").as_array().unwrap().len(), 0);
+    let hc = json(&e, "home_candidates", &format!("[{now_secs},10]"));
+    assert!(hc["continue"].as_array().unwrap().is_empty(), "o filme marcado não vai ao Watch Next: {hc}");
+    assert!(e.watched_ids(MediaKind::Movie).unwrap().is_empty(), "nenhum progresso foi gravado");
+    // Desmarcar traz de volta o progresso parcial
+    assert_eq!(call(&e, "set_recommendation_watched", &format!(r#"["{vod_id}",false,{now_secs}]"#)), "u");
     assert_eq!(e.continue_watching(10).unwrap().len(), 1);
-    assert!(e.watched_ids(MediaKind::Movie).unwrap().is_empty());
-    assert_eq!(call(&e, "set_recommendation_watched", &format!(r#"["{vod_id}",false,1004]"#)), "u");
+    assert_eq!(json(&e, "home_candidates", &format!("[{now_secs},10]"))["continue"].as_array().unwrap().len(), 1);
+    // Marcar e depois voltar a assistir (progresso mais novo que a marca) faz o item reaparecer
+    assert_eq!(call(&e, "set_recommendation_watched", &format!(r#"["{vod_id}",true,{now_secs}]"#)), "u");
+    assert_eq!(e.continue_watching(10).unwrap().len(), 0);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert_eq!(call(&e, "set_progress", &format!(r#"["{vod_id}",300,1800,{}]"#, now_secs + 2)), "u");
     assert_eq!(e.continue_watching(10).unwrap().len(), 1);
+    assert_eq!(json(&e, "home_candidates", &format!("[{now_secs},10]"))["continue"].as_array().unwrap().len(), 1);
+    assert_eq!(call(&e, "set_recommendation_watched", &format!(r#"["{vod_id}",false,{now_secs}]"#)), "u");
 
     // "Marcar como visto" do detalhe (Engine::set_watched) continua gravando progresso normalmente
     e.set_watched(MediaKind::Movie, src_id.clone(), vod_id.clone(), true, Some(1800)).unwrap();
@@ -2498,17 +2513,17 @@ fn home_candidates_bloqueia_m3u_entre_listas_e_paridade_wasm() {
     assert_eq!(call(&e, "clear_recommendation_history", "[2000]"), "u");
     assert_eq!(call(&e, "set_recommendation_watched", &format!(r#"["{ser_id}",true,1500]"#)), "u");
     {
-        let st_check = Store::open(iptv_runtime::Runtime::db_path_in(dir.path())).unwrap();
+        let st_check = iptv_store::Store::open(iptv_runtime::Runtime::db_path_in(dir.path())).unwrap();
         assert_eq!(st_check.recommendation_watched_at(1, &sa, "series", ser_id).unwrap(), Some(2001));
     }
     assert_eq!(call(&e, "set_recommendation_watched", &format!(r#"["{ser_id}",true,2500]"#)), "u");
     {
-        let st_check = Store::open(iptv_runtime::Runtime::db_path_in(dir.path())).unwrap();
+        let st_check = iptv_store::Store::open(iptv_runtime::Runtime::db_path_in(dir.path())).unwrap();
         assert_eq!(st_check.recommendation_watched_at(1, &sa, "series", ser_id).unwrap(), Some(2500));
     }
     assert_eq!(call(&e, "set_recommendation_watched", &format!(r#"["{ser_id}",false,2600]"#)), "u");
     {
-        let st_check = Store::open(iptv_runtime::Runtime::db_path_in(dir.path())).unwrap();
+        let st_check = iptv_store::Store::open(iptv_runtime::Runtime::db_path_in(dir.path())).unwrap();
         assert_eq!(st_check.recommendation_watched_at(1, &sa, "series", ser_id).unwrap(), None);
     }
 
@@ -2518,12 +2533,12 @@ fn home_candidates_bloqueia_m3u_entre_listas_e_paridade_wasm() {
     assert!(e.watched_ids(MediaKind::Episode).unwrap().is_empty());
     assert!(e.series_watch_counts().unwrap().is_empty());
     {
-        let st_check = Store::open(iptv_runtime::Runtime::db_path_in(dir.path())).unwrap();
+        let st_check = iptv_store::Store::open(iptv_runtime::Runtime::db_path_in(dir.path())).unwrap();
         assert_eq!(st_check.recommendation_watched_at(1, &sa, "episode", &ep1_id).unwrap(), Some(2600));
     }
     assert_eq!(call(&e, "set_recommendation_watched", &format!(r#"["{ep1_id}",false,2700]"#)), "u");
     {
-        let st_check = Store::open(iptv_runtime::Runtime::db_path_in(dir.path())).unwrap();
+        let st_check = iptv_store::Store::open(iptv_runtime::Runtime::db_path_in(dir.path())).unwrap();
         assert_eq!(st_check.recommendation_watched_at(1, &sa, "episode", &ep1_id).unwrap(), None);
     }
 

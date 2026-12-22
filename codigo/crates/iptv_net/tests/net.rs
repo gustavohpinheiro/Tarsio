@@ -331,7 +331,8 @@ fn timeout_e_classificado() {
 
 #[test]
 fn conexao_recusada_e_classificada() {
-    // Porta reservada (1): nunca é atribuída como efêmera nem tem serviço escutando.
+    // Porta reservada (1, tcpmux): nunca é atribuída como porta efêmera e na prática não há serviço escutando
+    // nela (a asserção só vale se a conexão for recusada).
     let url = "http://127.0.0.1:1/x".to_string();
     let client = client_for(&[src(SourceKind::M3uUrl, url.clone())]);
     let err = client.get(&url, &RequestOpts::default()).err().unwrap();
