@@ -16,7 +16,7 @@ import { t } from '../i18n';
 import { forgetSession, rememberSession } from '../remember';
 import { go, rerender, run, setBanner, state, type AuthTab } from '../state';
 import { button, field, h, icon, segmented } from '../ui';
-import { banner, brand, languagePicker, mascotUrl } from './common';
+import { announcements, banner, brand, languagePicker, mascotUrl } from './common';
 
 export function strengthMeter(wasm: WasmCore, pwInput: HTMLInputElement, userInput: HTMLInputElement | null): HTMLElement {
   const fill = h('div', { class: 'meter-fill' });
@@ -193,7 +193,7 @@ export function authView(wasm: WasmCore, relayUrl: string): HTMLElement {
           ...[1, 2, 3].map((n) => h('li', null, icon('check'), h('span', { text: t(`hero.point${n}`) })))
         )
       ),
-      h('div', { class: 'auth-column' }, banner(), authForm(wasm, relayUrl))
+      h('div', { class: 'auth-column' }, announcements(), banner(), authForm(wasm, relayUrl))
     ),
     h('footer', { class: 'welcome-foot' }, button(t('nav.privacy'), () => go('privacy'), { kind: 'ghost', id: 'go-privacy' }))
   );

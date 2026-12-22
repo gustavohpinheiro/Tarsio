@@ -4,6 +4,7 @@
 /** Estado do painel, mensagens e o ciclo comum das ações (ocupado, erro, sucesso). */
 
 import { refreshPanelSession, type DrawerHistoryEntry, type PanelSession, type WasmCore } from './api';
+import type { Announcement } from './announcements';
 import { hasText, t } from './i18n';
 
 export type AuthTab = 'signin' | 'create' | 'recover';
@@ -28,6 +29,7 @@ export const state: {
   form: Record<string, string>;
   remember: boolean;
   rememberSupported: boolean;
+  announcements: Announcement[];
 } = {
   authTab: 'signin',
   page: 'tvs',
@@ -41,6 +43,7 @@ export const state: {
   form: {},
   remember: false,
   rememberSupported: false,
+  announcements: [],
 };
 
 let renderer: () => void = () => undefined;

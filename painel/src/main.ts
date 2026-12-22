@@ -2,6 +2,8 @@
 // Copyright (C) 2026 gustavohpinheiro
 
 import './styles.css';
+import pkg from '../package.json';
+import { activeAnnouncements } from './announcements';
 import { configuredRelayUrl, restorePanelSession, type WasmCore } from './api';
 import { detectLang, setLang, t } from './i18n';
 import { forgetSession, loadRememberedSession, rememberSupported } from './remember';
@@ -9,7 +11,7 @@ import { errorText, go, rerender, resetSession, setBanner, setRefreshWasm, setRe
 import { button, h, icon, type IconName } from './ui';
 import { accountView, privacyContent, publicPrivacyView } from './views/account';
 import { authView, recoveryView } from './views/auth';
-import { banner, brand, languagePicker, mascotUrl, pageHead } from './views/common';
+import { announcements, banner, brand, languagePicker, mascotUrl, pageHead } from './views/common';
 import { listsView, profilesView, transferView } from './views/content';
 import { historyView, tvsView } from './views/tvs';
 
@@ -101,6 +103,7 @@ function appView(wasm: WasmCore): HTMLElement {
     h(
       'main',
       { class: 'content', 'aria-busy': state.busy ? 'true' : 'false' },
+      announcements(),
       banner(),
       // `disabled` no conjunto trava todos os controles enquanto uma ação está em andamento.
       h('fieldset', { class: 'plain', disabled: Boolean(state.busy) }, views[state.page]())
@@ -153,6 +156,17 @@ export async function render(): Promise<void> {
   }
 }
 
+async function loadAnnouncements(): Promise<void> {
+  try {
+    const res = await fetch('./announcements.json', { cache: 'no-cache' });
+    if (!res.ok) return;
+    state.announcements = activeAnnouncements(await res.json(), Date.now(), pkg.version);
+    if (state.announcements.length && wasmReady) rerender();
+  } catch {
+    /* sem avisos: o painel funciona igual */
+  }
+}
+
 /** Reabre a sessão guardada por "Continuar conectado", se houver. */
 export async function restoreRemembered(): Promise<void> {
   const relayUrl = configuredRelayUrl();
@@ -184,6 +198,7 @@ async function boot(): Promise<void> {
   const live = h('div', { id: 'live', class: 'sr-only', 'aria-live': 'polite', role: 'status' });
   document.body.appendChild(live);
   await render();
+  void loadAnnouncements();
   await restoreRemembered();
   await render();
 }

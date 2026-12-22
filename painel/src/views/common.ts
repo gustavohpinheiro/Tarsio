@@ -2,6 +2,7 @@
 // Copyright (C) 2026 gustavohpinheiro
 
 import mascotUrl from '../../../apps/tizen_web/src/assets/brand/mascot.png';
+import { announcementText } from '../announcements';
 import type { AccountDevice } from '../api';
 import { chooseLang, getLang, t, type Lang } from '../i18n';
 import { rerender, state } from '../state';
@@ -36,6 +37,23 @@ export function languagePicker(): HTMLElement {
     rerender();
   });
   return select;
+}
+
+export function announcements(): HTMLElement | null {
+  if (state.announcements.length === 0) return null;
+  return h(
+    'section',
+    { class: 'notices', 'aria-label': t('app.notices') },
+    ...state.announcements.map((a) => {
+      const text = announcementText(a, getLang());
+      return h(
+        'article',
+        { class: `notice ${a.level}` },
+        icon(a.level === 'important' ? 'alert' : 'info'),
+        h('div', null, h('strong', { text: text.title }), h('p', { text: text.body }))
+      );
+    })
+  );
 }
 
 export function banner(): HTMLElement | null {
