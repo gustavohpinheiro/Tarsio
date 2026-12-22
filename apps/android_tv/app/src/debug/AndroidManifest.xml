@@ -2,7 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
 
-        <!-- PROTÓTIPO: a mesma interface web do app Samsung dentro de um WebView (veja referência interna_prototipo_webview.md). -->
+        <!-- PROTÓTIPO: a mesma interface web do app Samsung dentro de um WebView. -->
         <activity
             android:name=".webshell.WebShellActivity"
             android:label="Tarsio Web (gordo)"
