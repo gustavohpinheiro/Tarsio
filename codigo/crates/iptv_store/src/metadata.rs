@@ -172,6 +172,8 @@ impl Store {
             }
         }
         tx.execute("DELETE FROM tmdb_matches WHERE at > 0 AND at <= ?1", params![cutoff])?;
+        // Elenco, direção e gêneros do gosto vêm do TMDb: o mesmo prazo de 180 dias vale para eles.
+        tx.execute("DELETE FROM item_taste WHERE seen_at > 0 AND seen_at <= ?1", params![cutoff])?;
         Ok(removed)
     }
 

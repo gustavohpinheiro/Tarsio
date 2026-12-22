@@ -2688,7 +2688,7 @@ impl Engine {
             }
         }
         if let Ok(mut meta) = parse_xtream_series_info(info_json, self.metadata_last_now) {
-            if let Some(tid) = self.ratings.tmdb_id_for(Kind::Series, &self.store, pos) {
+            if let Some(tid) = self.ratings.tmdb_id_for_at(Kind::Series, &self.store, pos, self.metadata_last_now) {
                 if meta.tmdb_id.is_none() {
                     meta.tmdb_id = Some(tid);
                 }
@@ -2739,7 +2739,7 @@ impl Engine {
                 v.cover = meta.poster.clone();
             }
         }
-        if let Some(tid) = self.ratings.tmdb_id_for(Kind::Vod, &self.store, pos) {
+        if let Some(tid) = self.ratings.tmdb_id_for_at(Kind::Vod, &self.store, pos, self.metadata_last_now) {
             if meta.tmdb_id.is_none() {
                 meta.tmdb_id = Some(tid);
             }
@@ -3974,7 +3974,7 @@ impl Engine {
                     Kind::Live => unreachable!(),
                 };
                 let meta = self.metadata_cache.peek(id, None);
-                let tmdb = meta.and_then(|m| m.tmdb_id).or_else(|| self.ratings.tmdb_id_for(kind, &self.store, pos));
+                let tmdb = meta.and_then(|m| m.tmdb_id).or_else(|| self.ratings.tmdb_id_for_at(kind, &self.store, pos, self.metadata_last_now));
                 let imdb = meta.and_then(|m| m.imdb_id.clone()).or_else(|| self.ratings.lookup(kind, &self.store, pos).map(|r| r.id));
                 let clean = iptv_ratings::clean_title(title);
                 let year = clean.year.or(year).or_else(|| meta.and_then(|m| m.year));
@@ -4047,7 +4047,7 @@ impl Engine {
                 Kind::Live => unreachable!(),
             };
             let meta = self.metadata_cache.peek(id, Some(now));
-            let tmdb = meta.and_then(|m| m.tmdb_id).or_else(|| self.ratings.tmdb_id_for(kind, &self.store, pos));
+            let tmdb = meta.and_then(|m| m.tmdb_id).or_else(|| self.ratings.tmdb_id_for_at(kind, &self.store, pos, now));
             let imdb = meta.and_then(|m| m.imdb_id.clone()).or_else(|| self.ratings.lookup(kind, &self.store, pos).map(|r| r.id));
             let clean = iptv_ratings::clean_title(title);
             let year = clean.year.or(year).or_else(|| meta.and_then(|m| m.year));

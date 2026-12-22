@@ -516,7 +516,7 @@ describe('conveniências com relógio e player falsos', () => {
 });
 
 
-describe('auditoria das conveniências', () => {
+describe('revisão das conveniências', () => {
   it('mantém oferta manual ao acabar com reprodução automática desligada', () => {
     const t = setup(); t.prefs.autoNextEpisode = false; t.playback.currentId = 'ep:series:1'; t.setNext(true);
     t.playback.state = 'ended'; t.screen.refresh(); vi.advanceTimersByTime(11000);

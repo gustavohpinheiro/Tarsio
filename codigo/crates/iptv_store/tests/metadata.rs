@@ -96,3 +96,28 @@ fn salva_le_expira_em_30_dias_e_limpa_cache() {
         .unwrap()
         .is_none());
 }
+
+#[test]
+fn abertura_do_banco_descarta_dados_do_tmdb_com_mais_de_180_dias() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("meta.sqlite");
+    {
+        let mut st = Store::open(&path).unwrap();
+        // gravados em 1970: bem mais velhos que 180 dias na abertura seguinte
+        let mut tmdb = MediaMetadata::empty(MetadataKind::Vod, 1_000);
+        tmdb.origin = MetadataOrigin::Merged;
+        tmdb.tmdb_fetched_at = 1_000;
+        tmdb.tmdb_id = Some(7);
+        tmdb.genre_ids = vec![28];
+        tmdb.directors = vec!["Direção".into()];
+        st.save_media_metadata(MetadataKind::Vod, "src", "velho", &tmdb, Some(1_000)).unwrap();
+        // só do provedor: não é dado do TMDb, permanece
+        let provider = MediaMetadata::empty(MetadataKind::Vod, 1_000);
+        st.save_media_metadata(MetadataKind::Vod, "src", "provedor", &provider, Some(1_000)).unwrap();
+        assert!(st.item_taste(MetadataKind::Vod, "src", "velho").unwrap().is_some());
+    }
+    let st = Store::open(&path).unwrap();
+    assert!(st.get_media_metadata(MetadataKind::Vod, "src", "velho", None).unwrap().is_none());
+    assert!(st.item_taste(MetadataKind::Vod, "src", "velho").unwrap().is_none());
+    assert!(st.get_media_metadata(MetadataKind::Vod, "src", "provedor", None).unwrap().is_some());
+}

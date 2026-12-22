@@ -354,6 +354,8 @@ impl Store {
     /// fontes M3U antigas, preenche o índice de busca e compacta o arquivo. Idempotente; pode
     /// demorar (dezenas de segundos numa lista de 300 mil itens).
     pub fn run_pending_upgrades(&mut self) -> Result<()> {
+        // Prazo máximo de 180 dias dos dados do TMDb também na abertura do banco.
+        self.purge_expired_tmdb_metadata(crate::now_unix())?;
         for id in self.pending_reclass_sources()? {
             self.reclassify_m3u(&id)?;
         }
