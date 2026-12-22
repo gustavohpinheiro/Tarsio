@@ -264,6 +264,58 @@ it('tells the person when the TV does not answer', async () => {
   await open(ctx);
   ctx.element('m3u').value = 'https://tv.invalid/a.m3u';
   ctx.element('sendM3u').onclick();
-  vi.advanceTimersByTime(15000);
+  await vi.waitFor(() => expect(ctx.sockets[0].sent.length).toBe(1));
+  await vi.advanceTimersByTimeAsync(14000);
+  expect(ctx.element('help').textContent).toContain('Waiting for the TV');
+  await vi.advanceTimersByTimeAsync(1000);
   expect(ctx.element('help').textContent).toContain('has not answered');
+});
+
+it('counts the answer deadline from the last frame, not from the tap', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  const ctx = await load();
+  await open(ctx);
+  const origEncrypt = webcrypto.subtle.encrypt.bind(webcrypto.subtle);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  vi.spyOn(webcrypto.subtle, 'encrypt').mockImplementation(async (...args) => { await gate; return origEncrypt(...args); });
+  ctx.element('m3u').value = 'https://tv.invalid/a.m3u';
+  ctx.element('sendM3u').onclick();
+  await vi.advanceTimersByTimeAsync(25000);
+  expect(ctx.element('help').textContent).toContain('Waiting for the TV');
+  release();
+  await vi.waitFor(() => expect(ctx.sockets[0].sent.filter(frame => typeof frame !== 'string').length).toBe(1));
+  await vi.advanceTimersByTimeAsync(15000);
+  expect(ctx.element('help').textContent).toContain('has not answered');
+});
+
+it('says it does not know whether the TV got it when the connection drops before the answer', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  const ctx = await load();
+  await open(ctx);
+  ctx.element('m3u').value = 'https://tv.invalid/a.m3u';
+  ctx.element('sendM3u').onclick();
+  await vi.waitFor(() => expect(ctx.sockets[0].sent.length).toBe(1));
+  ctx.sockets[0].readyState = 3;
+  ctx.sockets[0].onclose({ code: 1006, reason: '' });
+  expect(ctx.element('help').textContent).toContain('check on the TV');
+  await vi.advanceTimersByTimeAsync(1000);
+  await vi.waitFor(() => expect(ctx.sockets.length).toBe(2));
+  ctx.sockets[1].readyState = 1;
+  ctx.sockets[1].onopen();
+  expect(ctx.element('status').textContent).toBe('Connected');
+  expect(ctx.element('help').textContent).toContain('check on the TV');
+});
+
+it('clears the account password once the TV got it', async () => {
+  const ctx = await load();
+  await open(ctx);
+  ctx.element('accUser').value = 'maria';
+  ctx.element('accPass').value = 'sol chuva ponte rio';
+  ctx.element('accOp').value = 'login';
+  ctx.element('sendAccount').onclick();
+  await vi.waitFor(() => expect(ctx.sockets[0].sent.length).toBe(1));
+  const tv = await ctx.tv();
+  for (const frame of await tv.encrypt({ type: 'ack', of: 'account', ok: true })) ctx.sockets[0].onmessage({ data: frame });
+  await vi.waitFor(() => expect(ctx.element('accPass').value).toBe(''));
 });

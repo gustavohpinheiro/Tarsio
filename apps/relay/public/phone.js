@@ -9,7 +9,7 @@ const words = {
     needFile: 'Escolha um arquivo .m3u', badFile: 'Este arquivo não é uma lista M3U.', bigFile: 'Arquivo grande demais (máximo 3 MB).',
     needXtream: 'Informe endereço, usuário e senha.',
     expired: 'Este pareamento venceu ou foi encerrado.', expiredHelp: 'Na TV, abra o QR de novo e leia com a câmera.',
-    lostHelp: 'Confira a internet do celular e se a TV está ligada.', waiting: 'Enviado. Aguardando a TV confirmar…',
+    lostHelp: 'Confira a internet do celular e se a TV está ligada.', unknown: 'Não sei se a TV recebeu; confira na TV.', waiting: 'Enviado. Aguardando a TV confirmar…',
     noAnswer: 'A TV ainda não respondeu. Confira se ela está ligada, com o Tarsio aberto.',
     scanHelp: 'O pareamento começa pelo QR que a TV mostra.',
     nopairTitle: 'Como parear', nopair1: 'Na TV, abra Configurações e escolha parear com o celular.', nopair2: 'Aponte a câmera deste celular para o QR.', nopair3: 'Abra o link que aparecer. Pronto.',
@@ -38,7 +38,7 @@ const words = {
     needFile: 'Choose an .m3u file', badFile: 'This file is not an M3U playlist.', bigFile: 'File too large (3 MB maximum).',
     needXtream: 'Enter address, username and password.',
     expired: 'This pairing expired or was ended.', expiredHelp: 'On the TV, open the QR again and scan it with the camera.',
-    lostHelp: 'Check the phone\'s internet and that the TV is on.', waiting: 'Sent. Waiting for the TV to confirm…',
+    lostHelp: 'Check the phone\'s internet and that the TV is on.', unknown: 'I don\'t know whether the TV got it; check on the TV.', waiting: 'Sent. Waiting for the TV to confirm…',
     noAnswer: 'The TV has not answered yet. Check that it is on, with Tarsio open.',
     scanHelp: 'Pairing starts with the QR shown by the TV.',
     nopairTitle: 'How to pair', nopair1: 'On the TV, open Settings and choose to pair with a phone.', nopair2: 'Point this phone\'s camera at the QR.', nopair3: 'Open the link that appears. Done.',
@@ -67,7 +67,7 @@ const words = {
     needFile: 'Elige un archivo .m3u', badFile: 'Este archivo no es una lista M3U.', bigFile: 'Archivo demasiado grande (máximo 3 MB).',
     needXtream: 'Introduce dirección, usuario y contraseña.',
     expired: 'Esta vinculación venció o se cerró.', expiredHelp: 'En la TV, abre el QR otra vez y escanéalo con la cámara.',
-    lostHelp: 'Revisa la conexión del móvil y que la TV esté encendida.', waiting: 'Enviado. Esperando que la TV confirme…',
+    lostHelp: 'Revisa la conexión del móvil y que la TV esté encendida.', unknown: 'No sé si la TV lo recibió; compruébalo en la TV.', waiting: 'Enviado. Esperando que la TV confirme…',
     noAnswer: 'La TV aún no respondió. Revisa que esté encendida, con Tarsio abierto.',
     scanHelp: 'La vinculación empieza con el QR que muestra la TV.',
     nopairTitle: 'Cómo vincular', nopair1: 'En la TV, abre Ajustes y elige vincular con el móvil.', nopair2: 'Apunta la cámara de este móvil al QR.', nopair3: 'Abre el enlace que aparezca. Listo.',
@@ -144,6 +144,9 @@ function decorate() {
 const STORE = 'tarsio.relay.pair.v1', TTL = 90 * 86400000, LIMIT = 100, STALE_KEY_MS = 3000;
 let pair, channel, token, ws, timer, retry, delay = 1000, sendQueue = Promise.resolve(), receiveQueue = Promise.resolve(), stopped = false;
 let connectedAt = 0, keySeq = 0, pendingText = null, awaiting;
+// True from the moment a message that the TV acknowledges is sent until the answer arrives.
+let unanswered = false;
+function settle() { clearTimeout(awaiting); unanswered = false; }
 const sent = [];
 let queued = 0;
 function save() { localStorage.setItem(STORE, JSON.stringify(pair)); }
@@ -192,7 +195,7 @@ function connect() {
     if (ws !== socket) return;
     delay = 1000; connectedAt = performance.now(); keySeq = 0;
     activeChannel = channel = makeChannel();
-    status('connected', 'on'); link(true);
+    status('connected', 'on', unanswered ? 'unknown' : ''); link(true);
     timer = setInterval(() => { if (socket.readyState === WebSocket.OPEN) { if (Date.now() - lastPong > 70000) socket.close(); else socket.send('ping'); } }, 30000);
   };
   socket.onmessage = event => {
@@ -205,18 +208,19 @@ function connect() {
     if (ws !== socket) return;
     clearInterval(timer); clearTimeout(awaiting); link(false); pendingText = null;
     if (e.code === 1008 && (e.reason === 'Revoked' || e.reason === 'Expired')) { stopped = true; pair = null; localStorage.removeItem(STORE); unpaired('expired', 'expiredHelp'); return; }
-    if (!stopped && !document.hidden) { status('disconnected', 'err', 'lostHelp'); retry = setTimeout(connect, delay); delay = Math.min(delay * 2, 30000); }
+    if (!stopped && !document.hidden) { status('disconnected', 'err', unanswered ? 'unknown' : 'lostHelp'); retry = setTimeout(connect, delay); delay = Math.min(delay * 2, 30000); }
   };
 }
 // The TV answers text and source messages with { type: 'ack', of, ok, reason? }; anything else is ignored.
 function acknowledged(message) {
   if (!message || message.type !== 'ack' || (message.of !== 'text' && message.of !== 'source' && message.of !== 'account')) return;
-  clearTimeout(awaiting);
+  settle();
   const key = message.of + '.' + (message.ok === true ? 'ok' : String(message.reason || ''));
   status(t[key] ? key : message.of + '.invalid', message.ok === true ? 'ok' : 'err');
   // The TV has the list: do not keep provider credentials on the screen.
   if (message.ok === true && message.of === 'source') for (const id of ['m3u', 'url', 'username', 'password']) $(id).value = '';
   if (message.ok === true && message.of === 'text') $('text').value = '';
+  if (message.ok === true && message.of === 'account') $('accPass').value = '';
 }
 // Keys are dropped (not queued) when the per-minute budget is spent or they waited too long: a stale
 // "up" arriving seconds later would move the TV focus unexpectedly. Pending text uses latest-wins.
@@ -236,9 +240,8 @@ function send(message, key = false) {
   const payload = key ? { ...message, seq: ++keySeq, at: Math.max(0, at - connectedAt) } : message;
   if (!key) {
     // Every non-key message is acknowledged by the TV; say what is going on until it is.
-    clearTimeout(awaiting);
+    settle();
     help('waiting');
-    awaiting = setTimeout(() => help('noAnswer'), 15000);
   }
   queued++;
   sendQueue = sendQueue.then(async () => {
@@ -259,8 +262,11 @@ function send(message, key = false) {
       if (key && performance.now() - at > STALE_KEY_MS) return;
       if (ws !== activeWs || channel !== activeChannel || ws.readyState !== WebSocket.OPEN || !pair) throw Error('closed');
       activeWs.send(frame); sent.push(Date.now());
+      if (!key) unanswered = true;
     }
-  }).catch(() => { if (!stopped && ws === activeWs) status('disconnected', 'err', 'lostHelp'); }).then(() => { queued--; });
+    // The answer is only due once the last frame left; a big playlist may take longer than the deadline to send.
+    if (!key && unanswered) { clearTimeout(awaiting); awaiting = setTimeout(() => help('noAnswer'), 15000); }
+  }).catch(() => { if (!stopped && ws === activeWs) status('disconnected', 'err', unanswered ? 'unknown' : 'lostHelp'); }).then(() => { queued--; });
 }
 document.querySelectorAll('[data-key]').forEach(el => el.addEventListener('click', () => send({ type: 'key', key: el.dataset.key }, true)));
 const sendText = () => send({ type: 'text', text: $('text').value });
@@ -293,7 +299,7 @@ if ($('sendAccount')) $('sendAccount').onclick = () => {
   if (!username || !password || (op === 'create' && !deviceName)) { status('needAccountFields', 'err'); return; }
   send({ type: 'account', op, username, password, ...(deviceName ? { deviceName } : {}) });
 };
-$('forget').onclick = () => { stopped = true; clearTimeout(retry); clearInterval(timer); pendingText = null; channel = null; localStorage.removeItem(STORE); pair = null; link(false); clearTimeout(awaiting); if (ws) ws.close(); unpaired('scan', 'scanHelp'); };
+$('forget').onclick = () => { stopped = true; clearTimeout(retry); clearInterval(timer); pendingText = null; channel = null; localStorage.removeItem(STORE); pair = null; link(false); settle(); if (ws) ws.close(); unpaired('scan', 'scanHelp'); };
 document.addEventListener('visibilitychange', () => { if (document.hidden) { if (ws) ws.close(); } else if (pair && !stopped && (!ws || ws.readyState > 1)) connect(); });
 $('lang').onchange = () => {
   if (!words[$('lang').value]) return;
