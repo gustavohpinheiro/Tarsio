@@ -15,7 +15,8 @@ import type { Item, SourceInfo } from '../../types';
 import { cardOfContinue, cardOfItem, fillCard, resolveContinueItem, type CardData } from '../cards';
 import type { Ctx } from '../ctx';
 import { clear, h, ICONS } from '../dom';
-import { lazyImg, releaseImages } from '../img';
+import { appendCover } from '../cover';
+import { releaseImages } from '../img';
 import { loadingIndicator } from '../loading';
 import { HRail } from '../rail';
 import { profile } from '../perfstate';
@@ -508,7 +509,7 @@ export class HomeScreen extends MainScreen {
       this.heroMeta.appendChild(h('span', { class: 'hero-rating' }, h('b', { class: 'imdb-star', text: '★' }), ` ${it.rating}`));
     }
     this.heroPlot.textContent = it.plot;
-    if (it.art && !this.ctx.isLight()) this.heroBg.appendChild(lazyImg(it.art, 360, 300, 'hero-photo'));
+    appendCover(this.heroBg, this.ctx.isLight() ? '' : it.art, 360, 300, 'hero-photo', it.kind === 'live' ? 'live' : it.kind === 'series' ? 'series' : 'vod');
   }
 
   private activate(): void {

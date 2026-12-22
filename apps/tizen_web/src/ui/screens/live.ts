@@ -16,7 +16,7 @@ import type { Ctx } from '../ctx';
 import { clear, h } from '../dom';
 import type { ModalBase } from '../modal';
 import { displayCategoryNames } from '../catnames';
-import { lazyImg } from '../img';
+import { appendCover } from '../cover';
 import { baseRectOf } from '../layout';
 import { MainScreen } from '../shell';
 import { SearchField } from '../searchfield';
@@ -99,7 +99,9 @@ export class LiveScreen extends MainScreen {
         if (!it) return;
         el.appendChild(h('span', { class: 'num', text: it.n ? String(it.n) : '' }));
         const showLogo = this.ctx.snap().settings.logos;
-        el.appendChild(lazyImg(showLogo ? it.logo : null, 56, 56, 'logo'));
+        const logoBox = h('div', { class: 'logo-box' });
+        appendCover(logoBox, showLogo ? it.logo : null, 56, 56, 'logo', 'live');
+        el.appendChild(logoBox);
         const nn = this.nowNextOf(it);
         el.appendChild(
           h(

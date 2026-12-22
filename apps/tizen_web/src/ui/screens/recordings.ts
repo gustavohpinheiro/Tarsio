@@ -6,6 +6,8 @@
  * permitindo assistir localmente, parar gravação ativa, cancelar agendamento e apagar arquivos.
  */
 
+import { appendCover } from '../cover';
+import { releaseImages } from '../img';
 import { fmtBytes, fmtRecDuration } from '../../core/recorder';
 import type { LogicalKey } from '../../input/keys';
 import type { RecordingEntry } from '../../types';
@@ -165,8 +167,13 @@ export class RecordingsScreen extends MainScreen {
 
   private renderRow(el: HTMLElement, r: RecordingEntry | undefined): void {
     el.className = 'vcell row rec-row focusable';
+    releaseImages(el);
     el.textContent = '';
     if (!r) return;
+    const thumb = h('div', { class: 'rec-thumb' });
+    const logo = this.ctx.snap().settings.logos ? this.ctx.core.item(r.channel_id)?.logo : null;
+    appendCover(thumb, logo, 96, 64, 'rec-logo', 'recording');
+    el.appendChild(thumb);
     const title = r.program_title?.trim() || tr('rec.manual_label');
     const subParts = [fmtDate(r.started_at)];
     if (r.duration_secs > 0) subParts.push(fmtRecDuration(r.duration_secs));

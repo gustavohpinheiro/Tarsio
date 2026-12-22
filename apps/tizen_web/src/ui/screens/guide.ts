@@ -9,7 +9,7 @@ import type { LogicalKey } from '../../input/keys';
 import type { EpgTopicId, Item, ProgramInfo, TopicProgrammeItem } from '../../types';
 import type { Ctx } from '../ctx';
 import { clear, h } from '../dom';
-import { lazyImg } from '../img';
+import { appendCover } from '../cover';
 import { MainScreen } from '../shell';
 import { fmtClock, tr } from '../strings';
 import { PageCache, VirtualView } from '../virtual';
@@ -374,7 +374,9 @@ export class GuideScreen extends MainScreen {
     if (!it) return;
     el.appendChild(h('span', { class: 'num', text: it.channel_number ? String(it.channel_number) : '' }));
     if (!this.ctx.isLight()) {
-      el.appendChild(lazyImg(it.channel_logo ?? null, 56, 56, 'logo'));
+      const logoBox = h('div', { class: 'logo-box' });
+      appendCover(logoBox, it.channel_logo, 56, 56, 'logo', 'live');
+      el.appendChild(logoBox);
     }
     const badge = it.sport_modality ? tr('guide.mod_' + it.sport_modality) : (it.category ?? '');
     const pct = Math.max(0, Math.min(100, Math.round((it.progress ?? 0) * 100)));

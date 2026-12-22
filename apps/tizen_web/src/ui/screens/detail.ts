@@ -12,6 +12,7 @@ import { castButtonMode } from '../../core/cast';
 import { sourceIdOfItem } from '../../core/altserver';
 import type { Ctx, Screen } from '../ctx';
 import { clear, h, ICONS } from '../dom';
+import { appendCover } from '../cover';
 import { lazyImg, releaseImages } from '../img';
 import { loadingIndicator } from '../loading';
 import { MIN_RESUME_SEC } from '../../core/resume';
@@ -686,11 +687,8 @@ export class DetailScreen implements Screen {
     this.renderBackdrop(it);
 
     const cover = h('div', { class: 'cover' });
-    if (posterUrl && this.ctx.snap().settings.logos) {
-      const img = poster || lazyImg(posterUrl, 300, 450, 'detail-cover-img');
-      img.dataset.posterUrl = posterUrl;
-      cover.appendChild(img);
-    }
+    const art = appendCover(cover, this.ctx.snap().settings.logos ? posterUrl : '', 300, 450, 'detail-cover-img', it.kind === 'live' ? 'live' : it.kind === 'vod' ? 'vod' : 'series', it.name, poster);
+    if (art) art.dataset.posterUrl = posterUrl;
 
     const metaText = formatDetailMeta(it, this.meta);
     const btns = this.buttons();
@@ -830,8 +828,10 @@ export class DetailScreen implements Screen {
         if (!e) return;
         const epMeta = this.episodeMetaOf(e, seasonMeta);
         const still = showThumbs ? tmdbImgUrl(epMeta?.still || e.cover, 'w300') : '';
-        if (still) {
-          el.appendChild(lazyImg(still, 160, 90, 'detail-ep-thumb'));
+        if (showThumbs) {
+          const box = h('div', { class: 'detail-ep-thumbbox' });
+          appendCover(box, still, 160, 90, 'detail-ep-thumb', 'series');
+          el.appendChild(box);
         }
         const epTitle = epMeta?.name && !e.name.includes(epMeta.name)
           ? `${e.number ? e.number + '. ' : ''}${epMeta.name}`
