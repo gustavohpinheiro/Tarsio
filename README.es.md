@@ -34,7 +34,7 @@ La sincronización opcional entre varias TVs (`Ajustes -> Cuenta Tarsio`) y el p
 
 ## Cómo empezar y contribuir
 
-Consulta [`README.en.md`](README.md) y [`CONTRIBUTING.md`](CONTRIBUTING.md) para configurar el entorno (Rust, Node 20+, JDK 17 / Android SDK) y ejecutar las comprobaciones.
+Consulta [README](README.md) y [`CONTRIBUTING.md`](CONTRIBUTING.md) para configurar el entorno (Rust, Node 20+, JDK 17 / Android SDK) y ejecutar las comprobaciones.
 
 ## Licencia y aviso legal {#aviso-legal}
 

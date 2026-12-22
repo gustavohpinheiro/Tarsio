@@ -40,7 +40,7 @@ A sincronização opcional entre várias TVs (`Ajustes -> Conta Tarsio`) e o pai
 
 ## Como começar e contribuir
 
-Consulte [`README.en.md`](README.md) e [`CONTRIBUTING.md`](CONTRIBUTING.md) para preparação do ambiente (Rust, Node 20+, JDK 17 / Android SDK) e verificações obrigatórias.
+Consulte [README](README.md) e [`CONTRIBUTING.md`](CONTRIBUTING.md) para preparação do ambiente (Rust, Node 20+, JDK 17 / Android SDK) e verificações obrigatórias.
 
 ## Licença e isenção {#isenção}
 
