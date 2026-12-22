@@ -15,7 +15,7 @@ const KIND_ICON: Record<CoverKind, string> = { live: 'live', vod: 'movies', seri
 /** `title` vazio: versão compacta (ícones de lista, miniaturas), só mascote e ícone. */
 export function coverPlaceholder(kind: CoverKind, title = ''): HTMLElement {
   return h('div', { class: 'cover-ph' + (title ? '' : ' compact'), attrs: { 'aria-hidden': 'true' } },
-    h('span', { class: 'cover-ph-mascot', html: LOGO_SVG }),
+    h('span', { class: 'cover-ph-mascot', html: LOGO_SVG.replace('brand-mascot', 'cover-ph-img') }),
     h('span', { class: 'cover-ph-icon', html: ICONS[KIND_ICON[kind]] }),
     title ? h('span', { class: 'cover-ph-title', text: title }) : null);
 }

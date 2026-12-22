@@ -425,6 +425,7 @@ const S: Record<string, Row> = {
   'first.waiting': ['Aguardando a lista do celular…', 'Waiting for the playlist from your phone…', 'Esperando la lista del móvil…'],
   'first.received': ['Lista recebida do celular.', 'Playlist received from your phone.', 'Lista recibida del móvil.'],
   'first.added': ['Lista cadastrada.', 'Playlist added.', 'Lista añadida.'],
+  'first.loading': ['Carregando o conteúdo…', 'Loading the content…', 'Cargando el contenido…'],
   'first.failed': ['Não foi possível gerar o código.', "The code couldn't be created.", 'No se pudo generar el código.'],
   'first.failed_hint': ['Confira a internet da TV e tente de novo, ou digite na TV.', "Check the TV's internet connection and try again, or type it on the TV.", 'Revisa la conexión de la TV e inténtalo de nuevo, o escríbelo en la TV.'],
   'onb.instructions': ['1. Peça ao seu provedor uma lista M3U (endereço ou arquivo) ou dados Xtream. 2. Em Fontes, informe a lista ou endereço, usuário e senha. 3. Atualize a fonte e escolha o que assistir.', '1. Ask your provider for an M3U playlist (URL or file) or Xtream details. 2. In Sources, enter the playlist or server, username and password. 3. Refresh the source and choose what to watch.', '1. Pide a tu proveedor una lista M3U (URL o archivo) o datos Xtream. 2. En Fuentes, introduce la lista o servidor, usuario y contraseña. 3. Actualiza la fuente y elige qué ver.'],

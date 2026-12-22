@@ -85,8 +85,10 @@ describe('primeira abertura', () => {
       t.state.sources = [{}];
       t.screen.refresh();
       t.screen.refresh();
-      vi.runAllTimers();
-      expect(t.toast).toHaveBeenCalledTimes(1);
+      expect(t.root.all().some(n => n.textContent === 'Lista cadastrada.')).toBe(true);
+      expect(t.dispatch).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(2500);
+      expect(t.dispatch).toHaveBeenCalledTimes(1);
       expect(t.dispatch).toHaveBeenCalledWith({ type: 'onboarding_skip' });
     } finally { vi.useRealTimers(); }
   });

@@ -2814,7 +2814,7 @@ body.theme-light .rec-row.focus {
   opacity: 0.14;
   line-height: 0;
 }
-.cover-ph-mascot .brand-mascot { display: block; width: 100%; height: auto; }
+.cover-ph-img { display: block; width: 100%; height: auto; }
 .cover-ph-icon { position: relative; font-size: 52px; line-height: 0; color: var(--accent); }
 .cover-ph-title {
   position: relative;
@@ -2830,6 +2830,7 @@ body.theme-light .rec-row.focus {
   word-wrap: break-word;
 }
 .cover-ph.compact .cover-ph-icon { font-size: 30px; }
+.hero-bg .cover-ph-mascot { right: 4%; width: 190px; }
 .logo-box { flex: none; width: 56px; height: 56px; overflow: hidden; border-radius: 8px; }
 .logo-box > img { display: block; }
 .logo-box > .logo { margin: 0; }

@@ -18,6 +18,8 @@ export function onboardingSteps(text: string): string[] {
 }
 
 type PhonePhase = 'idle' | 'creating' | 'waiting' | 'failed';
+/** Tempo da confirmação na tela antes de seguir para o carregamento. */
+const CONFIRM_MS = 2500;
 interface Action { label: string; run: () => void; primary?: boolean; small?: boolean }
 
 export class OnboardingScreen implements Screen {
@@ -43,9 +45,8 @@ export class OnboardingScreen implements Screen {
     const snap = this.ctx.snap();
     if (this.empty && !this.finished && snap.sources?.length && snap.onboarding.step !== 'language') {
       this.finished = true;
-      this.ctx.toast(tr(this.phone === 'idle' ? 'first.added' : 'first.received'), 6000);
-      // fora do redesenho em andamento: concluir leva à Início, que mostra o carregamento
-      setTimeout(() => this.ctx.dispatch({ type: 'onboarding_skip' }), 0);
+      // confirma na própria tela; concluir leva à Início, que mostra o carregamento
+      setTimeout(() => this.ctx.dispatch({ type: 'onboarding_skip' }), CONFIRM_MS);
     }
     this.draw();
   }
@@ -76,6 +77,7 @@ export class OnboardingScreen implements Screen {
   }
 
   private firstRun(): boolean {
+    if (this.finished) return true;
     const step = this.ctx.snap().onboarding.step;
     return this.empty && (step === 'welcome' || step === 'addsource');
   }
@@ -140,6 +142,13 @@ export class OnboardingScreen implements Screen {
       });
       b.addEventListener('click', () => acts[i].run());
     });
+    if (this.finished) {
+      this.el.appendChild(h('div', { class: 'center-box first-done' },
+        h('div', { html: LOGO_SVG, style: { fontSize: '110px' } }),
+        h('h1', { text: tr(this.phone === 'idle' ? 'first.added' : 'first.received') }),
+        loadingIndicator(tr('first.loading'))));
+      return;
+    }
     if (this.firstRun()) {
       this.el.appendChild(this.firstRunView(acts, btns));
       return;
@@ -179,6 +188,7 @@ export class OnboardingScreen implements Screen {
   }
 
   onKey(k: LogicalKey): boolean {
+    if (this.finished) return true;
     const acts = this.actions();
     const vertical = this.firstRun();
     if (k === 'left' || (vertical && k === 'up')) this.idx = Math.max(0, this.idx - 1);
