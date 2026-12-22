@@ -230,6 +230,7 @@ export class AndroidPlayerAdapter implements PlayerAdapter {
           bufferMs: o.bufferMs,
           startMs: o.startMs ?? 0,
           ...filter,
+          ...(o.startPaused ? { startPaused: true } : {}),
           userAgent: o.headers?.['User-Agent'] ?? '',
           ...(o.audioPassthrough !== undefined ? { passthrough: o.audioPassthrough } : {}),
           ...(o.swAudioDecoder !== undefined ? { swAudioDecoder: o.swAudioDecoder } : {}),

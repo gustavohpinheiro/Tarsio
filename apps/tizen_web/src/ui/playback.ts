@@ -119,6 +119,8 @@ export class PlaybackController implements PlayerPort {
   private finishedListeners: ((e: ResumeEntry) => void)[] = [];
   aspect: AspectMode = 'auto';
   private readonly dropGuard = new DropGuard();
+  /** O aparelho não deu conta: sem filtro até o app fechar ou a pessoa escolher de novo; a escolha do perfil fica. */
+  private filterSuppressed = false;
   /** URL de catch-up a usar no próximo `play` (substitui a URL ao vivo). */
   overrideNext: string | null = null;
   /** Escolha prévia do usuário para o próximo item VOD (botão "Continuar"/"Do início"). */
@@ -392,9 +394,9 @@ export class PlaybackController implements PlayerPort {
   private onTime(posMs: number, durMs: number) {
     this.lastPosMs = posMs;
     if (durMs > 0) this.lastDurMs = durMs;
-    if (this.d.adapter.name === 'android' && this.videoFilter !== 'normal') {
+    if (this.d.adapter.name === 'android') {
       const dropped = this.d.adapter.videoQuality?.()?.droppedFrames;
-      if (typeof dropped === 'number' && this.dropGuard.check(dropped, this.nowMs())) this.disableVideoFilter();
+      if (typeof dropped === 'number' && this.dropGuard.check(dropped, this.nowMs(), this.videoFilter !== 'normal')) this.disableVideoFilter();
     }
     if (this.suspended?.reopenReady && !this.suspended.frameReady) {
       this.suspended.frameReady = true;
@@ -539,6 +541,7 @@ export class PlaybackController implements PlayerPort {
     const url = this.d.net.playbackUrl(altUrlForItem(formatted ?? a.req.url, a.id, this.d.altServers()), ua);
     this.openStarted = this.nowMs();
     this.lastOpen = { ...a, startPaused: false };
+    if (a.id !== this.currentId) this.dropGuard.forget();
     this.currentId = a.id;
     this.currentUrl = a.req.url;
     this.live = a.live;
@@ -952,7 +955,7 @@ export class PlaybackController implements PlayerPort {
   videoFilters(): VideoFilter[] { return this.d.adapter.videoFilters?.() ?? ['normal']; }
 
   get videoFilter(): VideoFilter {
-    const saved = this.d.videoFilter?.() ?? 'normal';
+    const saved = this.filterSuppressed ? 'normal' : this.d.videoFilter?.() ?? 'normal';
     return this.videoFilters().indexOf(saved) >= 0 ? saved : 'normal';
   }
 
@@ -964,12 +967,15 @@ export class PlaybackController implements PlayerPort {
   /** `false` = não dá para trocar agora (ligar o filtro reabriria o fluxo e pararia a gravação). */
   setVideoFilter(filter: VideoFilter): boolean {
     const previous = this.videoFilter;
+    const suppressed = this.filterSuppressed;
     const recording = !!this.currentId && !!this.d.isRecording?.(this.currentId);
     const reopen = this.d.adapter.setVideoFilter?.(filter, recording) ?? false;
     if (reopen && recording) {
       this.d.adapter.setVideoFilter?.(previous, true);
+      this.filterSuppressed = suppressed;
       return false;
     }
+    this.filterSuppressed = false;
     this.d.onVideoFilterChanged?.(filter);
     this.dropGuard.reset();
     if (reopen) this.reopenAtPosition();
@@ -977,10 +983,10 @@ export class PlaybackController implements PlayerPort {
     return true;
   }
 
-  /** O aparelho não dá conta (efeito não suportado ou quadros perdidos): desliga, grava a escolha e avisa. */
+  /** O aparelho não dá conta (efeito não suportado ou quadros perdidos): desliga nesta sessão e avisa. */
   private disableVideoFilter(broken = false): void {
     const recording = !!this.currentId && !!this.d.isRecording?.(this.currentId);
-    this.d.onVideoFilterChanged?.('normal');
+    this.filterSuppressed = true;
     this.dropGuard.reset();
     const reopen = this.d.adapter.setVideoFilter?.('normal', recording) ?? false;
     this.d.onVideoFilterFailed?.();
@@ -990,12 +996,17 @@ export class PlaybackController implements PlayerPort {
 
   private reopenAtPosition(): void {
     const position = this.live ? 0 : this.d.adapter.position() || this.lastPosMs;
+    // trocar o filtro com o vídeo pausado mantém a pausa
+    const paused = this.state === 'paused';
     if (this.localTitle) {
-      void this.playLocalFile(this.localTitle, this.currentUrl ?? '').then(() => this.d.adapter.seekTo(position));
+      void this.playLocalFile(this.localTitle, this.currentUrl ?? '').then(() => {
+        this.d.adapter.seekTo(position);
+        if (paused) this.d.adapter.pause();
+      });
     } else if (this.lastOpen) {
       if (this.retryTimer) clearTimeout(this.retryTimer);
       this.retryTimer = undefined; this.clearOfflineWait();
-      void this.open({ ...this.lastOpen, startMs: position });
+      void this.open({ ...this.lastOpen, startMs: position, startPaused: paused });
     }
   }
 
