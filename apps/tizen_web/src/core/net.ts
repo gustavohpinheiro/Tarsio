@@ -3,7 +3,7 @@
 
 /** Rede: `fetch` com tempo-limite, progresso e (somente em DEV no navegador) proxy anti-CORS. */
 
-export type FetchLike = (input: string, init?: { signal?: AbortSignal; headers?: Record<string, string>; redirect?: 'error' }) => Promise<ResponseLike>;
+export type FetchLike = (input: string, init?: { signal?: AbortSignal; headers?: Record<string, string>; redirect?: 'error'; cache?: 'no-cache' }) => Promise<ResponseLike>;
 export const MAX_DECODED_XMLTV = 1024 * 1024 * 1024;
 export const MAX_DECODED_M3U = 512 * 1024 * 1024;
 export const MAX_DECODED_JSON = 384 * 1024 * 1024;
@@ -51,6 +51,8 @@ export interface FetchOpts {
   signal?: AbortSignal;
   userAgent?: string;
   headers?: Record<string, string>;
+  /** `no-cache`: o navegador revalida o cache HTTP (ETag) sem pedido de permissão CORS. */
+  cache?: 'no-cache';
   onResponse?: (response: ResponseLike) => void;
   skipBody?: (response: ResponseLike) => boolean;
   allowNotModified?: boolean;
@@ -175,7 +177,7 @@ export class Net {
     const wait = <T>(work: () => Promise<T>): Promise<T> => withTimeout(
       abortable(transport(work, o.signal), o.signal), timeoutMs, () => { timedOut = true; ctl?.abort(); });
     try {
-      const res = await wait(() => this.fetchImpl(this.resolve(url, o.userAgent), { signal: ctl?.signal, headers: o.headers }));
+      const res = await wait(() => this.fetchImpl(this.resolve(url, o.userAgent), { signal: ctl?.signal, headers: o.headers, cache: o.cache }));
       o.onResponse?.(res);
       if (res.status === 304 && o.allowNotModified) return new Uint8Array();
       if (!res.ok) throw new NetError(`HTTP ${res.status}`, 'http', res.status);

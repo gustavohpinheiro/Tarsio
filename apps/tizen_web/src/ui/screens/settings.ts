@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 gustavohpinheiro
 
+import { announcementText } from '../../core/announcements';
+import { showAnnouncement } from '../announcement-modal';
 import { clampPercent } from '../../core/progress';
 import { detectKeyProfile, defaultBindings, keyName, isBackCode, remapKey } from '../../input/keys';
 /** Configurações: fontes, EPG, player, controle parental, idioma/aparência, backup e sobre. */
@@ -60,7 +62,7 @@ import { loadingIndicator, withLoading } from '../loading';
 import { MainScreen } from '../shell';
 import { estimateMb, type ImdbState } from '../../core/imdb';
 import { TMDB_SITE } from '../../core/tmdb';
-import { epgErrorText, setLang, sourceErrorText, tr, browserDeviceLang, mapLocaleToLang, readTizenLocale, type Lang } from '../strings';
+import { epgErrorText, getLang, setLang, sourceErrorText, tr, browserDeviceLang, mapLocaleToLang, readTizenLocale, type Lang } from '../strings';
 import { applyTheme, THEME_PREFS, type ThemePref } from '../theme';
 import { VirtualView } from '../virtual';
 import QRCode from 'qrcode';
@@ -89,7 +91,7 @@ interface Row {
   disabled?: boolean;
 }
 
-type SectionId = 'profiles' | 'sources' | 'relay' | 'epg' | 'imdb' | 'tmdb' | 'player' | 'recording' | 'network' | 'parental' | 'look' | 'account' | 'backup' | 'about';
+type SectionId = 'profiles' | 'sources' | 'relay' | 'epg' | 'imdb' | 'tmdb' | 'player' | 'recording' | 'network' | 'parental' | 'look' | 'account' | 'backup' | 'news' | 'about';
 
 const SECTIONS: { id: SectionId; key: string }[] = [
   { id: 'profiles', key: 'profile.title' },
@@ -105,6 +107,7 @@ const SECTIONS: { id: SectionId; key: string }[] = [
   { id: 'look', key: 'set.appearance' },
   { id: 'account', key: 'account.title' },
   { id: 'backup', key: 'set.backup' },
+  { id: 'news', key: 'news.title' },
   { id: 'about', key: 'set.about' },
 ];
 
@@ -1166,6 +1169,22 @@ export class SettingsScreen extends MainScreen {
         rows.push({ label: tr('set.backup_note') });
         break;
       }
+      case 'news': {
+        const on = this.ctx.prefs().announcements !== false;
+        rows.push({ label: tr('news.fetch'), value: on ? tr('common.on') : tr('common.off'), run: () => { this.ctx.savePrefs({ announcements: !on }); this.refresh(); } });
+        const news = this.ctx.announcements;
+        const items = news?.current() ?? [];
+        const fresh = news?.unseen('info').map(a => a.id) ?? [];
+        for (const item of items) rows.push({
+          label: announcementText(item.title, getLang()),
+          run: () => showAnnouncement(this.ctx.modal, item, () => { news?.markSeen([item.id]); this.refresh(); }),
+        });
+        if (!items.length) rows.push({ label: tr('news.none'), note: true });
+        rows.push({ label: tr('news.privacy'), note: true });
+        // a lista está na tela: os informativos contam como vistos e o ponto do menu some
+        if (fresh.length) news?.markSeen(fresh);
+        break;
+      }
       case 'about': {
         rows.push(...aboutRows(snap.counts, () => this.clearCache()));
         break;
@@ -1202,6 +1221,9 @@ export class SettingsScreen extends MainScreen {
       el.classList.toggle('focus', this.zone === 'content' && this.area === 'sections' && i === this.secIdx);
       el.style.color = i === this.secIdx ? 'var(--accent)' : '';
     });
+    const newsAt = SECTIONS.findIndex(s => s.id === 'news');
+    const dot = this.ctx.announcements?.unseen('info').length ? ' •' : '';
+    if (this.secEls[newsAt]) this.secEls[newsAt].textContent = tr('news.title') + dot;
     const previousScroll = this.panel.scrollTop;
     clear(this.panel);
     const box = h('div');

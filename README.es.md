@@ -47,6 +47,10 @@ La sincronización opcional entre varias TVs (`Ajustes -> Cuenta Tarsio`) y el p
 - **Claves y almacenamiento local:** perder la contraseña y también el código de recuperación de 128 bits supone perder los datos para siempre. En Android los secretos van al Keystore del sistema; en Tizen (sin almacén hardware) las sesiones recordadas quedan en `localStorage`, con opción de mantener la sesión solo en RAM.
 - **Base legal y contacto del responsable:** prestación del servicio solicitado por el usuario e interés legítimo contra abusos. Puedes contactar mediante **GitHub Issues** o **Security Advisory privado** en el repositorio del proyecto.
 
+## Avisos del proyecto
+
+La app lee un archivo estático, [`announcements.json`](https://gustavohpinheiro.github.io/Tarsio/announcements.json) (se puede definir otra dirección al compilar con `VITE_ANNOUNCEMENTS_URL`), como máximo una vez al día y nunca durante la reproducción. No se envía ningún dato tuyo: solo se hace el acceso normal a esa dirección, como a cualquier archivo de la web. La consulta se puede desactivar en Ajustes > Avisos.
+
 ## Cómo empezar y contribuir
 
 Consulta [README](README.md) y [`CONTRIBUTING.md`](CONTRIBUTING.md) para configurar el entorno (Rust, Node 20+, JDK 17 / Android SDK) y ejecutar las comprobaciones.

@@ -174,6 +174,10 @@ Optional multi-TV sync (`Settings -> Tarsio Account`) and the static GitHub Page
 - **Keys & local TV storage:** losing both your password and your 128-bit recovery code is permanent. On Android, session secrets stay in Android Keystore; on Tizen (which lacks a hardware keystore), remembered sessions are stored in app `localStorage`, with an option to keep the session in RAM only.
 - **Legal basis & controller contact (LGPD/GDPR).** Processing rests on performing a user-requested sync service and legitimate interest in preventing abuse. For privacy questions or security reports, open an issue in **GitHub Issues** or a private **GitHub Security Advisory** on this repository.
 
+## Project notices
+
+The app reads a static file, [`announcements.json`](https://gustavohpinheiro.github.io/Tarsio/announcements.json) (another address can be set at build time with `VITE_ANNOUNCEMENTS_URL`), at most once a day and never during playback. Nothing about you is sent: there is only the ordinary request for that address, as with any file on the web. The check can be turned off in Settings > News.
+
 ## Roadmap and good first issues
 
 The project is young and there is plenty to do. Ideas that are self-contained and friendly to newcomers:

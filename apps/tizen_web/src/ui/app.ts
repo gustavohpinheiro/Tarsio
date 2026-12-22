@@ -13,7 +13,7 @@ import { autoRefreshDelay, nextMaintenanceCheck } from '../core/boot-delay';
 import { bootMeasure, bootStart, bootTime, setBootStage, subscribeBootStages } from '../core/boot-metrics';
 import { BootStageWatchdog } from '../core/boot-watchdog';
 import { EffectExecutor } from '../core/effects';
-import { Net } from '../core/net';
+import { isAndroidShell, Net } from '../core/net';
 import { dnsParam } from '../core/dns';
 import { lightModeAfterMigration } from '../core/perf';
 import { isDevBrowser, isTizen } from '../core/platform';
@@ -62,7 +62,7 @@ import { LiveScreen } from './screens/live';
 import { OnboardingScreen } from './screens/onboarding';
 import { PlayerScreen } from './screens/player';
 import { SearchScreen } from './screens/search';
-import { SettingsScreen } from './screens/settings';
+import { APP_VERSION, SettingsScreen } from './screens/settings';
 import { WatchedScreen } from './screens/watched';
 import { RecordingsScreen } from './screens/recordings';
 import { RecordingController } from '../core/recorder';
@@ -71,6 +71,8 @@ import { browserDeviceLang, getLang, mapLocaleToLang, readTizenLocale, resolveIn
 import { setLight } from './perfstate';
 import { applyTheme, watchSystemTheme } from './theme';
 import { MonotonicPercent } from '../core/progress';
+import { Announcements, ANNOUNCEMENTS_TIMEOUT_MS, DEFAULT_ANNOUNCEMENTS_URL, MAX_ANNOUNCEMENTS_BYTES } from '../core/announcements';
+import { showAnnouncement } from './announcement-modal';
 import { TvRelay, allowRelayMessage, relayAccount, relayKey, relayText } from '../core/relay';
 import { markAccountDirty } from '../core/account';
 import { base64url, randomBytes } from '../../../relay/public/protocol.js';
@@ -147,6 +149,9 @@ export class App implements Ctx {
     if (this.statusProgress) this.statusProgress.style.width = stage?.percent === undefined ? '100%' : Math.max(0, Math.min(100, stage.percent)) + '%';
   });
   private stagePercent = new MonotonicPercent();
+  announcements!: Announcements;
+  /** Próxima conferência dos avisos; o atraso inicial deixa a abertura terminar. */
+  private newsAt = Date.now() + 15_000;
   private t0 = Date.now();
   /** Instante da "abertura" para a atualização "ao abrir"; renovado quando o app residente volta depois de oculto. */
   private openedAt = Date.now();
@@ -332,6 +337,20 @@ export class App implements Ctx {
       epoch: () => this.siblingEpoch,
     });
     this.net = new Net({ dev, dns: () => this.dnsParamNow() });
+    const newsUrl = ((import.meta.env.VITE_ANNOUNCEMENTS_URL as string | undefined) || '').trim() || DEFAULT_ANNOUNCEMENTS_URL;
+    this.announcements = new Announcements({
+      store: this.store,
+      platform: isTizen() ? 'tizen' : isAndroidShell() ? 'android' : 'web',
+      appVersion: APP_VERSION,
+      nowSec: () => this.nowSec(),
+      enabled: () => this.prefs().announcements !== false,
+      fetch: async signal => {
+        let etag = '';
+        const bytes = await this.net.fetchBytes(newsUrl, { signal, cache: 'no-cache', timeoutMs: ANNOUNCEMENTS_TIMEOUT_MS, maxBytes: MAX_ANNOUNCEMENTS_BYTES,
+          onResponse: response => { etag = response.headers.get('etag') ?? ''; } });
+        return { bytes, etag };
+      },
+    });
     this.modal = new ModalHost(this.stage);
     this.imdb = new ImdbManager({
       core,
@@ -977,6 +996,8 @@ export class App implements Ctx {
       this.imdb.interrupt();
       this.tmdb.interrupt();
     }
+    if (playing) this.announcements?.abort();
+    else this.pollAnnouncements(snap);
     if (!playing && this.wasWatching) this.autoRefresh(this.store.load<SourceRecord[]>('sources', []));
     this.wasWatching = playing;
     if (playerOpen) {
@@ -994,6 +1015,17 @@ export class App implements Ctx {
     }
   }
   private lastEntry = false;
+
+  /** Fora da reprodução: busca os avisos (uma vez por dia) e mostra o importante ainda não visto. */
+  private pollAnnouncements(snap: Snapshot): void {
+    if (!this.announcements || !this.bootCatalogReady || Date.now() < this.newsAt) return;
+    this.newsAt = Date.now() + 5000;
+    void this.announcements.check().then(changed => { if (changed && this.screen instanceof SettingsScreen) this.screen.refresh(); });
+    if (this.modal.open || snap.screen === 'onboarding') return;
+    const profiles = JSON.parse(this.core.raw.profiles()) as { auth_pending?: boolean };
+    const next = profiles.auth_pending ? undefined : this.announcements.unseen('important')[0];
+    if (next) showAnnouncement(this.modal, next, () => this.announcements.markSeen([next.id]));
+  }
   private altOffers = new AltOfferGate();
   sourceRemoved(id: string): void { this.altOffers.forget(id); }
 

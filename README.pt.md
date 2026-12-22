@@ -53,6 +53,10 @@ A sincronização opcional entre várias TVs (`Ajustes -> Conta Tarsio`) e o pai
 - **Chave e armazenamento local:** perder a senha e também o código de recuperação de 128 bits significa perder os dados para sempre. No Android, os segredos da sessão ficam no Keystore do sistema; no Tizen não há cofre de hardware, portanto sessões lembradas ficam no armazenamento local do app (`localStorage`), havendo a opção de manter a sessão apenas na RAM.
 - **Base legal e contato do controlador:** execução de serviço solicitado pelo titular e legítimo interesse contra abusos. Dúvidas, solicitações de titular ou relatos de segurança podem ser enviados via **Issues** ou **Security Advisory privado** no repositório GitHub do projeto.
 
+## Avisos do projeto
+
+O app lê um arquivo estático, [`announcements.json`](https://gustavohpinheiro.github.io/Tarsio/announcements.json) (outro endereço pode ser definido no build com `VITE_ANNOUNCEMENTS_URL`), no máximo uma vez por dia e nunca durante a reprodução. Nenhum dado seu é enviado: há apenas o acesso normal a esse endereço, como a qualquer arquivo da web. A busca pode ser desligada em Ajustes > Avisos.
+
 ## Como começar e contribuir
 
 Consulte [README](README.md) e [`CONTRIBUTING.md`](CONTRIBUTING.md) para preparação do ambiente (Rust, Node 20+, JDK 17 / Android SDK) e verificações obrigatórias.

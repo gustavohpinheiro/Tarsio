@@ -153,6 +153,8 @@ export interface Prefs {
   seekStepSeconds?: number;
   manualSkipSeconds?: number;
   playerClock?: PlayerClockMode;
+  /** Buscar os avisos do projeto (padrão: sim). */
+  announcements?: boolean;
   subtitleStyle?: import('./subtitles').SubtitleStyle;
   subtitleDelayMs?: number;
   subtitleDelayByTitle?: Record<string, number>;
