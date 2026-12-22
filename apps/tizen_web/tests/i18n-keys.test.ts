@@ -64,6 +64,14 @@ describe('textos das telas', () => {
     expect(missing).toEqual([]);
   });
 
+  it('a regra de casamento do guia tem texto para todas as variantes e um genérico para as desconhecidas', () => {
+    const rules = [...variants('epg.rs', 'MatchKind'), ...variants('epg.rs', 'MatchRule')];
+    expect(rules).toEqual(expect.arrayContaining(['tvg_id', 'tvg_id_exact', 'tvg_id_normalized', 'xtream_stream_id', 'name_exact', 'name_stripped']));
+    expect(hasKey('epg.rule_other')).toBe(true);
+    const live = files.find(f => f.file.endsWith('screens/live.ts'))!.text;
+    expect(live).toContain("'epg.rule_other'");
+  });
+
   it('toda família montada em tempo de execução está declarada e completa', () => {
     const used = new Set(files.flatMap(({ text }) => Array.from(text.matchAll(/\btr\('([\w.]*[._])'\s*\+/g), m => m[1])));
     expect([...used].filter(prefix => !families[prefix])).toEqual([]);

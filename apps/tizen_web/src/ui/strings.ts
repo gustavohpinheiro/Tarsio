@@ -743,6 +743,7 @@ const S: Record<string, Row> = {
   'epg.bind_search': ['Filtrar canal no XMLTV…', 'Filter XMLTV channel…', 'Filtrar canal en XMLTV…'],
   'epg.bind_reset': ['Voltar para automático', 'Reset to automatic', 'Volver a automático'],
   'epg.bind_empty': ['Nenhum candidato encontrado nas fontes carregadas.', 'No candidates found in loaded sources.', 'No se encontraron candidatos en las fuentes cargadas.'],
+  'epg.rule_other': ['automaticamente', 'automatically', 'automáticamente'],
   'epg.rule_manual': ['escolhida por você', 'chosen by you', 'elegida por ti'],
   'epg.rule_tvg_id': ['pelo identificador do canal', 'by the channel ID', 'por el identificador del canal'],
   'epg.rule_tvg_id_exact': ['pelo identificador do canal', 'by the channel ID', 'por el identificador del canal'],
