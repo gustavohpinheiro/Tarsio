@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 export interface SpatialRect { left: number; right: number; top: number; }
 
 /** Próxima linha na direção pedida, escolhendo o centro horizontal mais próximo. */

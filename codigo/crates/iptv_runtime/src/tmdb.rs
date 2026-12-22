@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Confirmação pela capa (TMDb) no aparelho: depois de uma passagem do IMDb, os itens com capa do
 //! TMDb cujo casamento por título é incerto (sem nota, `dica`, `popular`; com "verificar todos",
 //! todos) são conferidos pela capa. O TMDb só resolve a identidade (`imdb_id`); a nota continua

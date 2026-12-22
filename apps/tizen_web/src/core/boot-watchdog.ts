@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Limite para etapas assíncronas de inicialização que não podem deixar a UI parada. */
 export const BOOT_STAGE_TIMEOUT_MS = 30_000;
 

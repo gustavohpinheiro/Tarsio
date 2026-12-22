@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Divide o array JSON preservando strings, escapes e objetos aninhados. */
 import { tick } from './blobs';
 

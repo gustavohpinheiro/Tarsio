@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Compactação reversível das páginas do cache, antes do gzip de armazenamento.
 use std::collections::HashMap;
 use serde_json::{json, Value};

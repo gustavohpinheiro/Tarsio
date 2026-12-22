@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 // Mede memória e latência do núcleo wasm (alvo Node) com uma playlist local: `npm run wasm:node` antes.
 // uso: node devtools/measure-memory.cjs tests/wasm-node <lista.m3u> [plain|stream|packed]
 //   plain  = load_m3u com a lista inteira (copia tudo para a memória do wasm)

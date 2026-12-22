@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Testes nativos do `iptv_wasm::engine::Engine` para a v2 de EPG robusto.
 
 use iptv_core::epg::epg_err;

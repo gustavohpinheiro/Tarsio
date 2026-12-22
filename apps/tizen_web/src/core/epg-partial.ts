@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Parcial do download do guia, guardado em disco para a retomada por `Range`/`If-Range`.
  *

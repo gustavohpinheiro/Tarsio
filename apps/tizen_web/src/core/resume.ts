@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Retomada e "Continuar assistindo". Gravação SÍNCRONA em `localStorage` (via `Store`): se a TV
  * travar ou for desligada da tomada, perde-se no máximo o intervalo de gravação (5 s).

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 gustavohpinheiro
 """Servidor de teste LOCAL para medir memória. Nada aqui toca um provedor real.
 
   python servidor_teste.py gerar  <pasta> [--canais 24000 --filmes 186000 --series 15833]

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! EPG: canais XMLTV e programação (instantes Unix em UTC).
 
 use iptv_core::epg::EpgChannel;

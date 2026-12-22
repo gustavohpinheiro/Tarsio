@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Séries em M3U, colisão de numeração e busca (defeitos 1-3 do teste manual com playlist real).
 
 use iptv_wasm::engine::Engine;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Cifra e compressão no aparelho para backup das configurações na nuvem.
 //!
 //! Código aleatório de 24 caracteres (`XXXX-XXXX-XXXX-XXXX-XXXX-XXXX`) em alfabeto sem

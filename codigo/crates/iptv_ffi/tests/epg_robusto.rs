@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Testes da exposição UniFFI da v2 de EPG robusto (`iptv_ffi::Engine`).
 
 use std::collections::HashMap;

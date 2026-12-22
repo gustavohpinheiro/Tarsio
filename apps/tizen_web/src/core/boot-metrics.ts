@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Medições do arranque visíveis no console e, em desenvolvimento, na ferramenta de inspeção. */
 const start = performance.now();
 const entries: { stage: string; ms: number }[] = [];

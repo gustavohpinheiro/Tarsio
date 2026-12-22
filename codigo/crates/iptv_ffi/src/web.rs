@@ -1,4 +1,7 @@
-//! Fachada JSON do "WebView fino" (medição, ).
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
+//! Fachada JSON do "WebView fino".
 //!
 //! A interface web do app Samsung conversa com o núcleo pela superfície de strings/JSON do
 //! `EngineApi` (wasm). No casco Android fino ela não carrega o wasm nem o catálogo: cada chamada

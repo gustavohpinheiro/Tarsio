@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Prefixos de URL compartilhados. Quase todas as URLs de uma fonte começam igual
 //! (`http://host/live/usuario/senha/`) e as capas/logos dividem poucas pastas de imagens; guardar
 //! o prefixo uma só vez (tabela `url_prefixes`) e só o sufixo em cada linha corta dezenas de MB

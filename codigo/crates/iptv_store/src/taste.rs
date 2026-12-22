@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Resumo compacto do gosto por título: gêneros, elenco e direção que o TMDb (ou o provedor) já
 //! entregou nos detalhes. É gravado junto com os metadados, sem nenhuma consulta extra, e dura
 //! mais que o cache de metadados (que é pequeno); as recomendações leem só esta tabela.

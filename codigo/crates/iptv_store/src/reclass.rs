@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Reclassificação, no próprio banco, das fontes M3U importadas só como canais (versões
 //! anteriores do app): filmes vão para `vod`, episódios para `episodes` (agrupados em `series`),
 //! usando a mesma classificação do importador (`iptv_core::episode`). Sem rede e sem carregar o

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   audioPlan, audioPlanJson, COMPRESSORS, DEFAULT_AUDIO, EQ_BANDS, EQ_GAINS, EQ_PRESETS, GAIN_STEPS, isNeutralAudio,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 // Compara um protótipo que restaura o cache dentro de um Worker com wasm legado.
 const base = process.argv[2] || 'http://127.0.0.1:5178/';
 if (!['127.0.0.1', 'localhost'].includes(new URL(base).hostname)) throw Error('Use origem local');

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 // Exercita a tela real de detalhes em Chromium, sem TV ou dependências adicionais.
 import { createServer } from 'vite';
 import { spawn } from 'node:child_process';

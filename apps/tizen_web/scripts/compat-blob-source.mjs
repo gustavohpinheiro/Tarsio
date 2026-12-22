@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 // O JS minificado não preserva o tipo do receptor: confira também o tipo no TypeScript.
 import ts from 'typescript';
 import path from 'node:path';

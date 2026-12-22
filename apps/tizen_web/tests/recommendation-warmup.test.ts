@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Pré-aquecimento das recomendações: a sequência de chamadas, a tolerância a falhas e a medição da
  * primeira chamada de `recommendations_begin` em catálogo grande (processos separados, cada um com o

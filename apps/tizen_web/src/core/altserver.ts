@@ -1,6 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * "Servidor alternativo" por fonte: troca esquema+host+porta das URLs de playlist/stream da fonte
- * (útil quando o indisponívelo, mas um espelho/IP do mesmo provedor funciona).
+ * (útil quando o provedor disponibiliza um espelho ou endereço alternativo para confiabilidade).
  */
 
 /** Normaliza a entrada do usuário: `host`, `host:porta` ou URL base completa. `null` se vazio/inválido. */

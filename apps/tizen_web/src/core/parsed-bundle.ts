@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Agrupa páginas compactadas pelo núcleo em um blob, sem perder limites de fatia. */
 import parsedReadWorkerUrl from './parsed-read-worker.ts?worker&url';
 import { concatAsync, isPackedBlob, packBytes, tick, type BlobCodec } from './blobs';

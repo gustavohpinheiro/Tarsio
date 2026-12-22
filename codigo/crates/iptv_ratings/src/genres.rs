@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Dicas de gênero extraídas do nome da categoria da playlist (dirigidas por tabela).
 
 use crate::text::normalize;

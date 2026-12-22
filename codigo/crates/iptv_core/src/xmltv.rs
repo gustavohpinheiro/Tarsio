@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! A3 — Parser XMLTV em fluxo (eventos do `quick-xml`), com suporte a gzip.
 //!
 //! O documento nunca é carregado inteiro: [`XmltvReader`] é um iterador que emite

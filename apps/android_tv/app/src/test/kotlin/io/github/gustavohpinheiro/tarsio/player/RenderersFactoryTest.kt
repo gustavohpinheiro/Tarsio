@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 package io.github.gustavohpinheiro.tarsio.player
 
 import android.app.Application
@@ -46,7 +49,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 
 /**
- * a fábrica de renderizadores liga as extensões (FFmpeg) respeitando `sw_audio_decoder`
+ * A fábrica de renderizadores liga as extensões (FFmpeg) respeitando `sw_audio_decoder`
  * (`EXTENSION_RENDERER_MODE_ON` vs `PREFER`), entrega o mesmo `AudioSink` ao `FfmpegAudioRenderer` e
  * fixa PCM quando `passthrough = false` mesmo com HDMI anunciando AC-3/E-AC-3/DTS.
  */

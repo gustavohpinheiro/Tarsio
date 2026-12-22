@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 // Resume as pilhas amostradas pelo CDP durante cada tarefa longa do benchmark.
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

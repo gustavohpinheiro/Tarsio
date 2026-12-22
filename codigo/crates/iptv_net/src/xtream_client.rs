@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Cliente da API `player_api.php` (Xtream Codes) sobre [`HttpClient`].
 
 use std::io::{BufReader, Read};

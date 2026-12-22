@@ -1795,7 +1795,7 @@ impl Engine {
                 }
                 for (src, id) in candidates {
                     if seen.contains(&(category_kind, src.clone(), id.clone())) { continue; }
-                    let meta = st.get_media_metadata(kind, &src, &id, None)?;
+                    let meta = st.get_media_metadata(kind, &src, &id, Some(unix_now()))?;
                     let item = match kind {
                         iptv_core::metadata::MetadataKind::Vod => st.vod(&src, &id)?.map(|v| { let ok = Self::category_allowed(st, pid, &src, category_kind, v.category_id.as_deref()); (ok, with_imdb(st, MediaItem::from_vod(v, false, 0))) }),
                         iptv_core::metadata::MetadataKind::Series => st.series(&src, &id)?.map(|v| { let ok = Self::category_allowed(st, pid, &src, category_kind, v.category_id.as_deref()); (ok, with_imdb(st, MediaItem::from_series(v, false))) }),

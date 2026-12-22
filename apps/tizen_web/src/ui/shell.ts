@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Base das telas principais: menu lateral + área de conteúdo, alternando o foco entre os dois. */
 
 import type { LogicalKey } from '../input/keys';

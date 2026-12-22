@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Regressões das recomendações: assistidos e 👎 além do limite de sinais, séries por episódios,
 //! anonimato e reaproveitamento do contexto.
 use std::collections::HashSet;

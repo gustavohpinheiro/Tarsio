@@ -1,10 +1,13 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { Core } from './engine';
 import { isAndroidShell } from './net';
 import type { EngineApi } from '../types';
 import { parseDeviceClass, type DeviceClass } from './perf';
 
 /**
- * "WebView fino" (medição, ): no casco Android o núcleo roda nativo (Rust + SQLite) e a página
+ * "WebView fino": no casco Android o núcleo roda nativo (Rust + SQLite) e a página
  * não carrega o wasm, os Workers nem o catálogo. `window.TarsioCore.call(método, argsJson)` é uma ponte
  * síncrona (`@JavascriptInterface`) que implementa a superfície string/JSON do `EngineApi`.
  *

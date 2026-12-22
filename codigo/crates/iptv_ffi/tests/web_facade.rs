@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Fachada JSON do casco web fino (`Engine::web_call`): formatos que a interface web espera.
 
 use std::collections::HashMap;

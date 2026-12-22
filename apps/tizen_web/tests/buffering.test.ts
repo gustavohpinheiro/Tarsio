@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AvPlayAdapter, type AvPlayApi } from '../src/player/avplay';
 import { bufferPlan, modelFirstFrameSec, VOD_START_MAX_SEC } from '../src/player/buffering';

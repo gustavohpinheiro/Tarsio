@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Parte do TMDb de `iptv imdb-ratings`: confirma pela capa os casamentos incertos, mostra a
 //! cobertura antes/depois por confiança, as requisições feitas e exemplos de notas trocadas.
 //! A chave vem de uma variável de ambiente (`--tmdb-key-env`) ou de `.tarsio-local/teste.env`

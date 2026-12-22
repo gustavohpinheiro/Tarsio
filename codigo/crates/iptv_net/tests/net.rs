@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Testes da camada de rede contra um servidor local `tiny_http` (127.0.0.1, porta efêmera).
 //! Nenhum teste acessa a internet.
 

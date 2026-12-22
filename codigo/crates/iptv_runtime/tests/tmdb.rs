@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Confirmação pela capa de ponta a ponta: TMDb falso (busca, detalhes, 401, 429), bases do IMDb
 //! falsas só com `title.ratings`, catálogo no SQLite e a troca da nota errada pela certa.
 

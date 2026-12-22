@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! `Effect`: pedidos de I/O descritos como dados; um executor da plataforma os realiza e
 //! devolve o resultado como `Action`.
 

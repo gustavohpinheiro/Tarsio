@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Regras puras para conveniências de reprodução.
 
 /// Momento em que deve aparecer a oferta de próximo episódio.

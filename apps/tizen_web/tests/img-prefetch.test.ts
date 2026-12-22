@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ImageScheduler, type ImgLike } from '../src/ui/img';
 

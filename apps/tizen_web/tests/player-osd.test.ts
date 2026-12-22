@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { describe, it, expect } from 'vitest';
 import { createRequire } from 'node:module';
 import { videoLayout, pixelAspect, parsePixelAspect, type Rect, type AspectMode } from '../src/player/adapter';

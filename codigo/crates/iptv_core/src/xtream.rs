@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! A2 — Modelo Xtream (API JSON de painel) com desserialização tolerante e construção de URLs.
 //!
 //! Painéis diferentes enviam números como texto, textos vazios no lugar de `null`,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Testes nativos da lógica da ponte (o mesmo código roda em wasm32).
 
 use iptv_wasm::engine::Engine;

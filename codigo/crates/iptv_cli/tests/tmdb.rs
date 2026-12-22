@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! `iptv imdb-ratings` com a confirmação pela capa (TMDb falso, bases sintéticas, sem rede real).
 
 use std::io::Write;

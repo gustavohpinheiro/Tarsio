@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Assistidos: filmes concluídos e séries com episódios vistos, do mais recente ao mais antigo. */
 
 import { parseQuality } from '../../core/quality';

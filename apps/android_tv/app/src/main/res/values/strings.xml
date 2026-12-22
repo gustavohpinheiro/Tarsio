@@ -173,7 +173,7 @@
     <string name="dns_cloudflare">Cloudflare (DoH)</string>
     <string name="dns_custom">Personalizado</string>
     <string name="dns_custom_label">IPv4 do resolvedor (ex.: 8.8.8.8) ou URL DoH (https://…)</string>
-    <string name="dns_hint">Se o seu indisponível da fonte, escolha Google ou Cloudflare (DNS sobre HTTPS). Vale para listas, guia e vídeo.</string>
+    <string name="dns_hint">Escolha Google ou Cloudflare (DNS sobre HTTPS) para privacidade e confiabilidade na resolução de nomes. Vale para listas, guia e vídeo.</string>
     <string name="dns_saved">DNS salvo.</string>
     <string name="dns_label">Resolvedor</string>
     <string name="field_alt_server">Servidor alternativo (host[:porta] ou URL base) — opcional</string>
@@ -464,6 +464,6 @@
     <string name="field_refresh_hours">Atualizar (1 = ao abrir, 6/12/24/48 h, 0 = manual)</string>
     <string name="common_ok">OK</string>
     <string name="alt_offer_later">Agora não</string>
-    <string name="alt_offer_none">Não foi possível atualizar a lista (%1$s). Se o endereço do indisponível, cadastre um servidor alternativo.</string>
+    <string name="alt_offer_none">Não foi possível atualizar a lista (%1$s). Se o seu provedor informou um servidor alternativo, cadastre-o.</string>
     <string name="alt_offer_have">Não foi possível atualizar a lista (%1$s), nem pelo servidor alternativo cadastrado. Confira o endereço dele ou remova o alternativo.</string>
 </resources>

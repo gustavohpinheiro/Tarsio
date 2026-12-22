@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Trabalho de notas do IMDb de ponta a ponta: servidor local com bases `.gz` sintéticas,
 //! catálogo no SQLite, cache, fila, índice local e atualização diferencial.
 

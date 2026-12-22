@@ -1,10 +1,13 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { describe, expect, it } from 'vitest';
 import { decodeVsrcRawId, ResumeStore, type ResumeMeta, type SiblingResolver } from '../src/core/resume';
 import { MemoryKV, Store } from '../src/core/storage';
 import { cardOfItem } from '../src/ui/cards';
 
 /**
- * progresso de retomada e "assistido" valem pelo objeto. O mesmo título em listas diferentes tem ids
+ * Progresso de retomada e "assistido" valem pelo objeto. O mesmo título em listas diferentes tem ids
  * diferentes (`A1` na lista A, `B1` na B); `version_siblings` do núcleo diz quais são o mesmo título.
  */
 const GROUPS = [['A1', 'B1', 'C1'], ['SA', 'SB']];

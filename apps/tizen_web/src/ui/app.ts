@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Aplicação: inicialização, roteamento de telas, teclas, avisos e ciclo de atualização. */
 
 import { Core } from '../core/engine';

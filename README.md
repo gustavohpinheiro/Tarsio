@@ -7,13 +7,20 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 ![Core](https://img.shields.io/badge/core-Rust-orange.svg)
 ![Platforms](https://img.shields.io/badge/platforms-Tizen%20%7C%20Android%20TV%20%7C%20Android-lightgrey.svg)
-![Use](https://img.shields.io/badge/use-non--commercial-green.svg)
+![Project](https://img.shields.io/badge/project-non--commercial%20(GPL%20allows%20any%20use)-green.svg)
 
 Tarsio plays the M3U / Xtream playlists and XMLTV guides **you already have**. It keeps everything on your device
 (no account, no cloud catalog), stays fast on large lists (hundreds of thousands of entries) and on old TVs, and puts
 all the business logic in one Rust core shared by every platform.
 
-> Tarsio is only a player. It ships with no channels, playlists or content. See the [disclaimer](#disclaimer).
+> **Disclaimer — Neutral Player:**
+> - Tarsio is only a media player: it does **not** provide, host, sell, index, or recommend any channels, playlists, or content.
+> - It has **no affiliation** or relationship with any IPTV provider.
+> - Use only sources and playlists that you have the legal right to access.
+> - It does **not** circumvent DRM or copy-protection mechanisms.
+> - Optional recording is **disabled by default** and used strictly **at your own risk**; recording broadcasts may be prohibited by your country's laws and your provider's terms of service.
+> - Provided with **NO WARRANTY** under sections 15 and 16 of the [GNU GPL v3.0 or later](LICENSE).
+> - All trademarks cited (Samsung, Tizen, Android, Android TV, Google Cast/Chromecast, TMDB, IMDb) belong to their respective owners, with no endorsement or affiliation.
 
 <p align="center">
   <img src="docs/images/home.webp" alt="Home screen with continue watching and recommendations" width="860">
@@ -43,8 +50,7 @@ All screenshots use the [free demo playlist](#demo-playlist); every poster and l
   are end-to-end encrypted. See [`apps/relay`](apps/relay/README.en.md).
 - **Built for weak hardware**: virtualized lists, sliced catalog loading, compact caches and a compatibility guard so
   2019-era Samsung TVs (Chromium 69) keep working.
-- **Own DNS options** (system, DoH providers or custom) and an alternative server per source, for providers blocked
-  by your network.
+- **Own DNS options** (system, DoH providers or custom) for privacy and name-resolution reliability, and an alternative server per source provided by your IPTV provider.
 - **Android extras**: Media3 player (HLS, DASH, RTSP, progressive) with audio/subtitle menus, Picture-in-Picture,
   Android TV home-screen rows, phone and tablet layouts.
 - **Languages**: English, Portuguese and Spanish.
@@ -195,17 +201,20 @@ required checks (including the Chromium 69 compatibility guard) and the project 
 Copyright (C) 2026 gustavohpinheiro.
 
 Tarsio is free software, licensed under the [GNU General Public License v3.0 or later](LICENSE)
-(`GPL-3.0-or-later`). It is a non-commercial project.
+(`GPL-3.0-or-later`), with an additional permission under GPLv3 section 7 in [`LICENSE-EXCEPTION`](LICENSE-EXCEPTION)
+for linking with Google Play Services / Google Cast SDK in the `gms` Android flavor (applying only to the project's
+own code). While Tarsio is a non-commercial project, the GPL license permits any use (including commercial use);
+note that the optional IMDb datasets and TMDb API terms impose their own separate limits.
 
 ## Disclaimer
 
-Tarsio is only a media player. It does not provide, host, sell or recommend channels, playlists, accounts or any content. Use only playlists and services you have the right to access. The authors do not endorse piracy and have no relationship with IPTV providers. Samsung, Tizen, Android, Android TV, Google Play, TMDB and IMDb are trademarks of their respective owners; this project is not affiliated with them.
+Tarsio is only a media player. It does not provide, host, sell, index or recommend channels, playlists, accounts or any content. Use only playlists and sources you have the right to access. The authors do not circumvent DRM, do not endorse piracy and have no relationship with IPTV providers. Optional recording is disabled by default and used at your own risk, and may be prohibited by your country's laws and your provider's terms. The software is provided with no warranty (GPL-3.0-or-later, sections 15 and 16). Samsung, Tizen, Android, Android TV, Google Play, Google Cast/Chromecast, TMDB and IMDb are trademarks of their respective owners; this project is not affiliated with or endorsed by them.
 
 ## Attributions
 
 - This product uses the TMDB API but is not endorsed or certified by TMDB. Movie and series metadata and images
-  shown when you enable the TMDb option are provided by [TMDB](https://www.themoviedb.org/).
-- Ratings come from the [IMDb non-commercial datasets](https://developer.imdb.com/non-commercial-datasets/), used
+  shown when you enable the TMDb option are provided by [TMDB](https://www.themoviedb.org/) and subject to TMDb terms.
+- Ratings come from the [IMDb non-commercial datasets](https://data.imdb.com/non-commercial-datasets/), used
   here for personal, non-commercial purposes in line with the IMDb terms. Information courtesy of IMDb
   (<https://www.imdb.com>). Used with permission. The datasets are downloaded by each user and are never
   redistributed by this project.

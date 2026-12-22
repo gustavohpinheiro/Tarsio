@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Formato dos blobs guardados no IndexedDB: cabeçalho mágico + gzip (nível baixo, barato em ARM
 //! lento). Blobs antigos (sem cabeçalho) continuam legíveis; a casca regrava no formato novo.
 //!

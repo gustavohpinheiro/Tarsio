@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Manutenção do arquivo do banco depois de importações grandes: o SQLite não devolve ao sistema
 //! as páginas liberadas pela troca de geração do catálogo, e o WAL cresce até o checkpoint.
 //! Em aparelhos com pouco armazenamento isso importa mais do que a velocidade.

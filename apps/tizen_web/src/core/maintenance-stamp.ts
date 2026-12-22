@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Marca persistida da conferência de capas/casamento de notas.
  * Só é gravada quando a conferência foi de fato avaliada e terminou limpa ou vazia;

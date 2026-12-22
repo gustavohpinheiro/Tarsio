@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * DNS próprio: o resolvedor do sistema/roteador pode indisponível do provedor (erro de mídia 4).
  * No DEV o proxy do Vite resolve os nomes sozinho (parâmetro `dns`); na TV o app web não consegue

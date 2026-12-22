@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 // Medição do núcleo em Worker; requer upload:bench pré-carregado em perfil descartável.
 import { createReadStream } from 'node:fs';
 import { createServer } from 'node:http';

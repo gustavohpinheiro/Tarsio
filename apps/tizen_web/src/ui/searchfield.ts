@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Campo de busca com <input> real: o teclado físico digita direto e, na TV Samsung, OK abre o IME
  * do sistema. A busca é "debounced" (não roda a cada letra).

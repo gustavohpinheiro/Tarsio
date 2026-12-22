@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Mapa remapeável de códigos de tecla da plataforma para ações lógicas.
 
 use std::collections::BTreeMap;

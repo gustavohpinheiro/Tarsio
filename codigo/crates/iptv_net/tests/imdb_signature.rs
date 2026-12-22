@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! A assinatura da passagem completa vem da resposta utilizada, sem consulta HEAD posterior.
 use std::io::Write;
 use std::sync::atomic::AtomicBool;

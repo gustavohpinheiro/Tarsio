@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! A7 — Política de nova tentativa com recuo exponencial limitado e *jitter*.
 
 use std::time::Duration;

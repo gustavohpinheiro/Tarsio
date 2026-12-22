@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Migrações sequenciais controladas por `PRAGMA user_version`.
 //!
 //! Cada entrada de [`MIGRATIONS`] leva o esquema da versão `i` para `i + 1`. Nunca edite uma

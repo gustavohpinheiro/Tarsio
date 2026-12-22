@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 package io.github.gustavohpinheiro.tarsio
 
 import io.github.gustavohpinheiro.tarsio.core.CoreError
@@ -138,7 +141,7 @@ class DnsTests {
 
     @Test fun fallbackCaiParaOSistemaEOCacheEvitaConsultas() {
         var primaryCalls = 0
-        val bad = dnsOf { primaryCalls++; throw UnknownHostException("bloqueado") }
+        val bad = dnsOf { primaryCalls++; throw UnknownHostException("inacessivel") }
         val ok = dnsOf { listOf(InetAddress.getByAddress(byteArrayOf(10, 0, 0, 1))) }
         assertEquals("10.0.0.1", FallbackDns(bad, ok).lookup("a").single().hostAddress)
         assertEquals(1, primaryCalls)

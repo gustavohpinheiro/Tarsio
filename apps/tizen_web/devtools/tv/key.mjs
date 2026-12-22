@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Envia teclas lógicas para o app na TV via `KeyboardEvent` com `keyCode`/`which` definidos. */
 import { cdpEvaluate, isMain, loadSecretsToMask, loadTvConfig, maskText } from './common.mjs';
 import { buildKeyDispatchScript, resolveKeyCode, TV_KEY_CODES } from './keys-map.mjs';

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Pré-busca "do que vem a seguir" (próximo episódio e "Continuar assistindo") sem incomodar o provedor de IPTV.
  *

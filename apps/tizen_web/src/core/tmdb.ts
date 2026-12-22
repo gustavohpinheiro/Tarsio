@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Confirmação pela capa (TMDb), opcional: itens com capa do TMDb (`image.tmdb.org/t/p/<tam>/<arquivo>`)
  * cujo casamento só pelo IMDb é incerto são conferidos: busca no TMDb pelo título, compara o arquivo

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Blobs compactos no IndexedDB (formato `TNZ`+gzip) e a carga de playlists em fluxo/comprimida,
  * com o wasm real (alvo Node). Requer `npm run wasm:node` (pulado se faltar).

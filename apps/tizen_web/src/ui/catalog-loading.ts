@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Mensagem de progresso enquanto uma categoria ainda não foi publicada. */
 import { subscribeBootStages } from '../core/boot-metrics';
 import type { Kind } from '../types';

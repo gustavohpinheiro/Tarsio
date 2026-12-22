@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 // Only the TMDb queries used by the clients are exposed here (no server-side response cache).
 const MAX_BODY = 1024 * 1024;
 const pendingRequests = new Map();

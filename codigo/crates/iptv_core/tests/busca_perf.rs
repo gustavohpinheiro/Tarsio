@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Desempenho da busca com 300 mil nomes sintéticos (meta: < 50 ms por consulta).
 //! Roda em `--release`: `cargo test -p iptv_core --release --test busca_perf -- --ignored`.
 

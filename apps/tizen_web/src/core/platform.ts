@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Detecção de plataforma e ambiente (TV Samsung x navegador de desenvolvimento). */
 
 import { isAndroidShell } from './net';

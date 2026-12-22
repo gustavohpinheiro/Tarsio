@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Busca sob demanda e cache de metadados ricos (Xtream + TMDb) no executor nativo.
 
 use std::sync::atomic::{AtomicBool, Ordering};

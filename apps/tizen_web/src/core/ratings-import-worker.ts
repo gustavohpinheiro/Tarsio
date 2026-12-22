@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Decodificação do formato antigo fora da interface, sem acesso a rede ou armazenamento. */
 type LegacyState = { records?: unknown[]; seen?: unknown[]; tmdb?: unknown[] };
 let state: Required<LegacyState> | null = null;

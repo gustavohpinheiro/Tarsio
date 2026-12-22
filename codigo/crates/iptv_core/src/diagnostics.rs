@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Diagnóstico de falhas: transforma erros técnicos em mensagens pt-BR orientadas ao usuário,
 //! distinguindo "problema do provedor" de "problema do app/aparelho".
 

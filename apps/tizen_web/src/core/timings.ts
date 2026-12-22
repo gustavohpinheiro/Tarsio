@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Diagnóstico volátil, disponível apenas no pacote de teste; nunca registra dados da fonte. */
 export interface TimingEntry { stage: string; ms: number; at?: number; count?: number; maxMs?: number }
 

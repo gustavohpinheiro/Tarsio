@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! M3U classificada no banco (filmes/séries/episódios), reclassificação de bancos antigos,
 //! paginação por cursor (keyset) e busca FTS5 (acentos, prefixos).
 

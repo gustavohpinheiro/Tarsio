@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Buffer do AVPlay (em segundos). `PLAYER_BUFFER_FOR_PLAY` é quanto precisa estar guardado antes de começar a
  * tocar; `PLAYER_BUFFER_FOR_RESUME`, quanto se junta ao retomar depois de uma queda de banda.

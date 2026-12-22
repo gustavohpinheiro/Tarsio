@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Benchmark (catálogo sintético de 300 mil itens) do caminho de dados que cada tecla/consulta usa:
  * paginação por categoria, índice de busca do núcleo e filtro de categoria em TS.

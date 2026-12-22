@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Nomes de categoria legíveis na coluna lateral: as listas costumam repetir o mesmo prefixo
  * ("FILMES | DRAMA", "FILMES | AÇÃO"...), que ocupava toda a largura e escondia o que importa.

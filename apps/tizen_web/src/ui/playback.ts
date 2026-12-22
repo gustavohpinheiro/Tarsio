@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Controle de reprodução: liga o adaptador de player ao núcleo (progresso, prévia, tela cheia) e
  * cuida da segurança dos dados: posição gravada a cada 5 s (síncrono), em pausa/erro/queda/saída,

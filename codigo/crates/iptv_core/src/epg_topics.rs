@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Classificação de programas do EPG por tema, modalidade esportiva e lista de desejos.
 //!
 //! Sem servidor externo: opera somente sobre `<category>` e `<title>` vindos do XMLTV.

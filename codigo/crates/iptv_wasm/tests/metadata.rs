@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 use iptv_wasm::engine::Engine;
 
 #[test]
@@ -156,6 +159,17 @@ fn fluxo_vod_xtream_tmdb_recomendacoes_e_cache_wasm() {
     assert_eq!(eng2.metadata_load_cache(&exported, 1_030).unwrap(), 3);
     let restored = eng2.metadata_get("s:10", 1_031).unwrap();
     assert_eq!(restored["tmdb_id"], 555);
+
+    // Após 180 dias (6 meses), os dados do TMDb expiram no cache e na importação
+    let after_181d = 1_005 + iptv_core::metadata::TMDB_MAX_CACHE_SECS + 1;
+    let expired_get = eng2.metadata_get("s:10", after_181d).expect("base do provedor continua");
+    assert_eq!(expired_get["origin"], "provider");
+    assert!(expired_get["tmdb_id"].is_null());
+    let plan_expired = eng2.metadata_tmdb_plan("s:10", "pt-BR", after_181d).unwrap();
+    assert_eq!(plan_expired["needed"], true);
+    let mut eng3 = Engine::new();
+    eng3.load_xtream("s", "http://tv.test", "u", "p", "vod", &cats, &vods).unwrap();
+    assert_eq!(eng3.metadata_load_cache(&exported, after_181d).unwrap(), 0);
 }
 
 #[test]

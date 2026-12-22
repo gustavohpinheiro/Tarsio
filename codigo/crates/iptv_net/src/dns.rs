@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! DNS configurável para as requisições do núcleo (listas, EPG, API Xtream).
 //!
 //! Alguns provedores de internet indisponível do provedor de IPTV no DNS (o sistema

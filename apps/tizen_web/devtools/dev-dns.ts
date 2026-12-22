@@ -1,6 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Resolução de nomes do proxy de DEV com DNS escolhido pelo usuário (sem depender do resolvedor do
- * sistema, que pode indisponível do provedor):
+ * sistema):
  *  - `ip:8.8.8.8`  -> `dns.Resolver#setServers` (UDP/TCP direto ao resolvedor);
  *  - `google` / `cloudflare` / `doh:<url>` -> DNS sobre HTTPS (API JSON), com o ponto de entrada
  *    DoH contactado por IP fixo (bootstrap) e `servername` definido, para não depender do sistema.
@@ -25,7 +28,7 @@ export class DnsError extends Error {
   }
 }
 
-/** IPs de bootstrap dos pontos DoH conhecidos (evita resolver o próprio DoH pelo indisponívelo). */
+/** IPs de bootstrap dos pontos DoH conhecidos (evita depender do DNS do sistema para alcançar o DoH). */
 const BOOTSTRAP: Record<string, string[]> = {
   'dns.google': ['8.8.8.8', '8.8.4.4'],
   'cloudflare-dns.com': ['1.1.1.1', '1.0.0.1'],

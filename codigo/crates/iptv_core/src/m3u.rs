@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! A1 — Parser M3U estendido, tolerante e linear (`O(n)`), sem expressões regulares.
 
 use std::collections::BTreeMap;

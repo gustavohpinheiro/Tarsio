@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Avisos de privacidade exibidos uma única vez por instalação antes do primeiro uso (voz e Chromecast). */
 
 import { tr } from './strings';

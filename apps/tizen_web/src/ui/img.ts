@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Carga de imagens para TVs fracas: no máximo N por vez, a mais recente primeiro (o que o usuário
  * está vendo), cancelamento ao rolar para longe e cache LRU das URLs já carregadas.

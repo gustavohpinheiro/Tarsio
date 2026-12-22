@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { createRequire } from 'node:module';
 import { expect, it } from 'vitest';
 import { ConnectionWarnings, freshConnectionInfo, otherConnections, rememberChannelFormat } from '../src/core/format-memory';

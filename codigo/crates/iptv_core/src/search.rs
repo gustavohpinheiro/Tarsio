@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! A6 — Busca em memória com índice pré-computado.
 //!
 //! Ranking: correspondência exata > prefixo do primeiro token > prefixo de qualquer

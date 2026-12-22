@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { deliverVoiceText, focusedVoiceField, isEditableVoiceField, routeVoiceCommand, VOICE_SEEK_MS, type EditableVoiceField, type VoiceRouteDeps } from '../src/input/voice';
 import { installSamsungVoice, samsungVoiceApi } from '../src/input/samsung-voice';

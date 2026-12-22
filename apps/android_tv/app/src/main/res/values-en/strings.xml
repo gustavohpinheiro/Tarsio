@@ -173,7 +173,7 @@
     <string name="dns_cloudflare">Cloudflare (DoH)</string>
     <string name="dns_custom">Custom</string>
     <string name="dns_custom_label">Resolver IPv4 (e.g. 8.8.8.8) or DoH URL (https://…)</string>
-    <string name="dns_hint">If your indisponível, pick Google or Cloudflare (DNS over HTTPS). Applies to playlists, guide and video.</string>
+    <string name="dns_hint">Pick Google or Cloudflare (DNS over HTTPS) for privacy and name-resolution reliability. Applies to playlists, guide and video.</string>
     <string name="dns_saved">DNS saved.</string>
     <string name="dns_label">Resolver</string>
     <string name="field_alt_server">Alternate server (host[:port] or base URL) — optional</string>
@@ -464,6 +464,6 @@
     <string name="field_refresh_hours">Refresh (1 = on open, 6/12/24/48 h, 0 = manual)</string>
     <string name="common_ok">OK</string>
     <string name="alt_offer_later">Not now</string>
-    <string name="alt_offer_none">Could not update the list (%1$s). If the indisponível, add an alternative server.</string>
+    <string name="alt_offer_none">Could not update the list (%1$s). If your provider gave you an alternative server, add it.</string>
     <string name="alt_offer_have">Could not update the list (%1$s), not even through the saved alternative server. Check its address or remove the alternative.</string>
 </resources>

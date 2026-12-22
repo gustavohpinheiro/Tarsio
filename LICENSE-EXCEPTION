@@ -1,0 +1,26 @@
+Additional Permission under GNU GPL version 3 section 7
+Copyright (C) 2026 gustavohpinheiro
+
+If you modify this Program, or any covered work, by linking or combining it with
+Google Play Services / Google Cast SDK
+(`com.google.android.gms:play-services-cast-framework` and the Google Play
+Services / Android SDK libraries it requires, used optionally in the `gms`
+Android product flavor) (or a modified version of those libraries), containing
+parts covered by the terms of the Android Software Development Kit License
+Agreement, the licensors of this Program grant you additional permission to
+convey the resulting work.
+
+Corresponding Source for a non-source form of such a combination shall include
+the source code for the parts of the Program and any other open-source
+libraries used as well as that of the covered work, except for the proprietary
+Google Play Services / Google Cast SDK library files themselves when
+distributed under their standard license terms.
+
+Scope: This additional permission applies only to the original code of the
+Tarsio project (whose copyright holders and contributors have agreed to this
+exception). It does not grant any permission for any third-party GPL-licensed
+code unless that third party explicitly grants the same permission.
+
+In accordance with section 7 of the GNU General Public License v3.0, if you
+convey a copy of a covered work, you may at your option remove this additional
+permission from that copy, or from any part of it.

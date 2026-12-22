@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 gustavohpinheiro
 """Empacota os artefatos de release Android (APKs/AABs) junto da fonte do FFmpeg LGPL.
 
 Uso:

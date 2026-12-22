@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 // Opens the app in headless Chrome (CDP 9333) with CPU throttling and prints boot stages over time.
 // Usage: node bootthrottle.mjs <url> <rate> <seconds>
 const [url, rate, secs] = process.argv.slice(2);

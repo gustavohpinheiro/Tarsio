@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Benchmark isolado: não integra a API síncrona usada pelas telas. */
 import init, { Engine, Packer, Unpacker, blob_unpack } from '../src/wasm-legacy/iptv_wasm.js';
 import wasmUrl from '../src/wasm-legacy/iptv_wasm_bg.wasm?url';

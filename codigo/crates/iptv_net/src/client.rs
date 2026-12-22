@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Cliente HTTP bloqueante com política de rede aplicada antes de cada requisição.
 
 use std::collections::BTreeSet;

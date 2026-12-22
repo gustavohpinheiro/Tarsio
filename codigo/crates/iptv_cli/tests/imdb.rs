@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! `iptv imdb-ratings` com bases sintéticas `.gz` (sem rede).
 
 use std::io::Write;

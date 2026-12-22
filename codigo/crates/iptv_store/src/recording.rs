@@ -1,4 +1,7 @@
-//! Persistência de preferências e metadados de gravações por perfil (, migração V18).
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
+//! Persistência de preferências e metadados de gravações por perfil (migração V18).
 
 use iptv_core::recording::{
     validate_profile_access, validate_recording_ready, RecordingEntry, RecordingPrefs,

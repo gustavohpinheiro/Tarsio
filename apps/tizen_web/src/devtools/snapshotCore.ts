@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Funções puras de layout, quebra de texto, ordem de pintura e recorte de imagem para o snapshot DOM->Canvas. */
 
 export interface PaintNode<T> {

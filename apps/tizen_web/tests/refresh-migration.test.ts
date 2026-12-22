@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { expect, it } from 'vitest';
 import { MemoryKV, migrateSourceRefresh, REFRESH_ON_OPEN, Store } from '../src/core/storage';
 import type { SourceRecord } from '../src/types';

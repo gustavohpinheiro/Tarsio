@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Leitura em fluxo das bases públicas do IMDb (`https://datasets.imdbws.com/`) para o
 //! [`RatingsJob`]: da rede (com o DNS escolhido pelo usuário) ou de uma pasta local.
 //! Nada é gravado em disco: os bytes passam pelo decodificador e são descartados.

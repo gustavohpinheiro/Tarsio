@@ -1,4 +1,7 @@
-//! Testes de validação da matriz PRO/CON/IMP cujo módulo pertence ao `iptv_core`.
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
+//! Testes de validação de requisitos cujo módulo pertence ao `iptv_core`.
 //!
 //! Itens de `iptv_store`, `iptv_app` e `iptv_net` ficam para as respectivas crates.
 

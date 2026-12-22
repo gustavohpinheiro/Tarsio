@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Medição de recomendações com um perfil grande (muitos assistidos, curtidas, favoritos e
 //! episódios) em catálogo de dezenas de milhares de itens.
 //! Os tempos saem no console (`cargo test --release -p iptv_store --test recommendations_perf -- --nocapture`);

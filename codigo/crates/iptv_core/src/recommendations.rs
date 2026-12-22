@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Recomendação local, independente de plataforma e de rede.
 //!
 //! O chamador alimenta candidatos em blocos para poder ceder a thread de interface entre eles.

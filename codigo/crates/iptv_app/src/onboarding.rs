@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Assistente de primeira execução: só o estado dos passos.
 //! Deixa explícito que o app NÃO fornece conteúdo e como adicionar uma fonte.
 

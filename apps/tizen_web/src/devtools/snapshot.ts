@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Modo de depuração: renderiza a árvore DOM visível do palco `#stage` (1920x1080) num `<canvas>`
  * e devolve um PNG (`data:image/png;base64,...`), sem `html2canvas` e compatível com Chromium 85.

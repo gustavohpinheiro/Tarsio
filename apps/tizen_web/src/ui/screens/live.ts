@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Ao vivo: categorias | busca + canais (número, logo, nome, programa atual) | prévia + agora/a seguir.
  * Inclui seletor manual de programação com busca com espera (debounce de 300 ms).

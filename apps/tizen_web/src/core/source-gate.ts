@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Regras puras de lista ligada/desligada e de troca de fonte do mesmo título (testáveis sem a interface). */
 
 interface EnabledApi { source_enabled?: (id: string) => boolean }

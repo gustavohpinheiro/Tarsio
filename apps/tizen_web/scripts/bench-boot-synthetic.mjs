@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 // Seed a synthetic offline playlist, then restore it twice under CDP CPU throttling.
 // Clears the blobs for this origin. Use a disposable Chrome profile and local origin.
 // Start Chrome with port 9333 and Vite; usage: node scripts/bench-boot-synthetic.mjs http://127.0.0.1:5178/

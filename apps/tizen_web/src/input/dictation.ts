@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Ditado (voz -> texto) e teclado do sistema, iguais em todas as plataformas.
  *

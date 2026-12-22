@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! A4 — Normalização de nomes, casamento canal ↔ EPG (indexado/incremental),
 //! fontes múltiplas, busca de candidatos e consultas de programação.
 

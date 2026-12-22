@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUSY_RETRY_MS, buildNextUpPlan, NextUpPrefetcher, PROVIDER_PER_RUN, PROVIDER_TIMEOUT_MS, type NextUpInput, type NextUpStep } from '../src/core/nextup';
 import { PlaybackController } from '../src/ui/playback';

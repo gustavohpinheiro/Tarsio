@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { hasAvPlay } from '../core/platform';
 import type { PlayerAdapter, VideoRules } from './adapter';
 import { AndroidPlayerAdapter, androidBridge } from './android';

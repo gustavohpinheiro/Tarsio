@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { cloudBackupRelayUrl, base64ToBytes, bytesToBase64 } from './cloud-backup';
 import type { EngineApi } from '../types';
 import type { Secrets, Store } from './storage';

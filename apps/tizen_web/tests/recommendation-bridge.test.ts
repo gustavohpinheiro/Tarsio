@@ -1,5 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
- * Ponte web das recomendações (, "Ponte web 17/12"): curtidas com data e migração do
+ * Ponte web das recomendações: curtidas com data e migração do
  * formato antigo, elenco/direção dos detalhes, categoria pelo nome exibido, soma de episódios por
  * série e modo anônimo, contra o núcleo wasm real (`wasm-node`).
  */

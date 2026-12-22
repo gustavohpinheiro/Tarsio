@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Notas do IMDb na ponte: trabalho em pedaços (como a casca faz com `fetch`), notas nos
 //! itens, ordem por nota e nota mínima.
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Curtidas 👍/👎 com a data em que foram dadas.
 //!
 //! O estado web guardava só `{"id": 1}`, então uma curtida nunca envelhecia no recomendador (a

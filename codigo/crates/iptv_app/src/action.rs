@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! `Action`: intenções do usuário e resultados de efeitos.
 
 use std::sync::Arc;

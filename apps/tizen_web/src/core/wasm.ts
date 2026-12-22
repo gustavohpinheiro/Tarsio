@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import initModern, { Engine as EngineModern, Packer as PackerModern, Unpacker as UnpackerModern, blob_unpack as blobUnpackModern, parse_quality as parseQualityModern, tmdb_session as tmdbSessionModern } from '../wasm/iptv_wasm.js';
 import modernUrl from '../wasm/iptv_wasm_bg.wasm?url';
 import compilerWorkerUrl from './wasm-compile-worker.ts?worker&url';

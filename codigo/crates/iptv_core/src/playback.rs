@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Contratos entre o núcleo e o player da plataforma (Media3 / libmpv).
 
 use std::collections::BTreeMap;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Build de teste + empacotamento `.wgt` + instalação + execução em modo depuração na TV Samsung.
  * Nunca imprime segredos (chave TMDb de `.tarsio-local/teste.env` é mascarada).
@@ -210,7 +213,7 @@ export function runDeploy(argv = process.argv.slice(2)) {
     throw new Error('TV_TARGET não configurado. Defina em `.tarsio-local/tv.env` (ex.: TV_TARGET=192.168.1.100:26101) ou no ambiente.');
   }
   if (!cfg.certProfile) {
-    throw new Error('TV_CERT_PROFILE não configurado. Defina em `.tarsio-local/tv.env` (ex.: TV_CERT_PROFILE=TV_QUARTO).');
+    throw new Error('TV_CERT_PROFILE não configurado. Defina em `.tarsio-local/tv.env` (ex.: TV_CERT_PROFILE=TV_1).');
   }
   if (!opts.skipBuild && !cfg.pcIp) {
     throw new Error('PC_IP não detectado. Defina PC_IP em `.tarsio-local/tv.env` para montar TN_TEST_PLAYLIST_URL.');

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Núcleo isolado para a futura ligação assíncrona das telas. */
 import type { Core } from './engine';
 import { loadCore } from './wasm';

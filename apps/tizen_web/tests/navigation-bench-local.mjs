@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 // Benchmark manual no Chrome: não imprime nomes, conteúdo ou endereços dos itens.
 import { createServer } from 'vite';
 import { spawn } from 'node:child_process';

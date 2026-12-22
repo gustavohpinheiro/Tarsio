@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Integração: carrega o wasm real (alvo nodejs) e processa uma playlist sintética de 100 mil
  * entradas gerada no próprio teste. Requer `npm run wasm:node` (o teste é pulado se faltar).

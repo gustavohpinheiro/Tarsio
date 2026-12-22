@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Episódios de uma fonte M3U em forma compacta (uma playlist de 300 mil entradas tem ~260 mil
 //! episódios; como `Episode` com 4 `String`s isso custava ~450 B cada, ~115 MB).
 //!

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Detalhes ricos de filme/série: pôster/fundo, elenco, direção, trailer, sinopse expansível, temporadas e episódios. */
 
 import type { LogicalKey } from '../../input/keys';

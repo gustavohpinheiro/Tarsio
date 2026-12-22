@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Avalia uma expressão JS ou arquivo na página da TV via CDP (`Runtime.evaluate`). */
 import fs from 'node:fs';
 import { cdpEvaluate, isMain, loadSecretsToMask, loadTvConfig, maskText } from './common.mjs';

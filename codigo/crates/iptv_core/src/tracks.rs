@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Seleção automática de faixas de áudio/legenda por lista de idiomas preferidos.
 
 /// Faixa disponível no player.

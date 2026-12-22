@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Testes do objeto `Engine` (lado Rust da ponte) com servidor local e cofre em memória.
 
 use std::collections::HashMap;

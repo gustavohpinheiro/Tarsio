@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Motor da ponte: lógica pura em Rust (sem tipos `wasm_bindgen`), testável nativamente.
 //! A casca TypeScript só chama estes métodos (via `lib.rs`) e desenha o resultado.
 
@@ -3810,7 +3813,7 @@ impl Engine {
             Kind::Live => return None,
         };
         let mut m = MediaMetadata::empty(mk, now);
-        m.tmdb_id = self.ratings.tmdb_id_for(kind, &self.store, pos);
+        m.tmdb_id = self.ratings.tmdb_id_for_at(kind, &self.store, pos, now);
         match kind {
             Kind::Vod => {
                 let v = &self.store.vod[pos as usize];
@@ -3870,7 +3873,7 @@ impl Engine {
         if kind == Kind::Live || self.locked(kind, pos) {
             return None;
         }
-        let confirmed_tid = self.ratings.tmdb_id_for(kind, &self.store, pos);
+        let confirmed_tid = self.ratings.tmdb_id_for_at(kind, &self.store, pos, now);
         if let Some(mut cached) = self.metadata_cache.get(id, now).cloned() {
             let mut changed = false;
             if cached.fetched_at == 0 && now > 0 {
@@ -3886,6 +3889,7 @@ impl Engine {
             }
             return serde_json::to_value(cached).ok();
         }
+        self.taste_credits.get_mut().remove(id);
         self.base_metadata(id, now)
             .and_then(|m| serde_json::to_value(m).ok())
     }
@@ -3913,13 +3917,15 @@ impl Engine {
             if m.has_rich_tmdb() && m.is_fresh(now) && (m.cast.is_empty() || m.cast.iter().any(|c| c.tmdb_id.is_some())) {
                 return Ok(json!({ "needed": false }));
             }
+        } else {
+            self.taste_credits.get_mut().remove(id);
         }
         let cached_tid = self
             .metadata_cache
             .peek(id, Some(now))
             .and_then(|m| m.tmdb_id);
         let cached_year = self.metadata_cache.peek(id, Some(now)).and_then(|m| m.year);
-        let tmdb_id = cached_tid.or_else(|| self.ratings.tmdb_id_for(kind, &self.store, pos));
+        let tmdb_id = cached_tid.or_else(|| self.ratings.tmdb_id_for_at(kind, &self.store, pos, now));
         if tmdb_id.is_none()
             && self
                 .metadata_cache
@@ -4147,7 +4153,7 @@ impl Engine {
         }
         let tid = cached
             .and_then(|m| m.tmdb_id)
-            .or_else(|| self.ratings.tmdb_id_for(kind, &self.store, pos))?;
+            .or_else(|| self.ratings.tmdb_id_for_at(kind, &self.store, pos, now))?;
         Some(tmdb_season_path(tid, season, lang))
     }
 
@@ -5362,7 +5368,7 @@ impl Engine {
         use iptv_core::recommendations::Credits;
         if candidate && self.anonymous_metadata.contains(id) { return Credits::default(); }
         if let Some(c) = self.taste_credits.borrow().get(id) { return c.clone(); }
-        let Some(meta) = self.metadata_cache.peek(id, None) else { return Credits::default() };
+        let Some(meta) = self.metadata_cache.peek(id, (self.metadata_last_now > 0).then_some(self.metadata_last_now)) else { return Credits::default() };
         let credits = Credits::from_metadata(meta);
         if !credits.is_empty() { self.taste_credits.borrow_mut().insert(id.to_string(), credits.clone()); }
         credits

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Notas do IMDb no armazenamento: migração, ordenação, filtro, novos itens.
 
 use iptv_core::model::{Category, CategoryKind, Series, Source, SourceKind, Vod};

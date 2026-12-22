@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Reprodutor para navegador (desenvolvimento/testes): <video> + hls.js + mpegts.js. */
 
 import { audioPlan, DEFAULT_AUDIO, type AudioPrefs, type AudioSupport } from '../core/audio';

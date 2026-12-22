@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Política de rede: HTTPS sempre; HTTP simples (*cleartext*) apenas para hosts das fontes
 //! cadastradas (ou hosts explicitamente liberados pelo usuário). Substitui o "cleartext global".
 

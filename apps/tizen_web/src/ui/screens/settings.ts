@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { detectKeyProfile, defaultBindings, keyName, isBackCode, remapKey } from '../../input/keys';
 /** Configurações: fontes, EPG, player, controle parental, idioma/aparência, backup e sobre. */
 
@@ -162,6 +165,7 @@ export function aboutRows(
     { label: tr('set.version', APP_VERSION) },
     { label: tr('home.counts', counts) },
     { label: tr('set.copyright'), note: true },
+    { label: tr('about.disclaimer'), note: true },
   ];
   if (isAndroidShell()) rows.push({ label: tr('ffmpeg.about'), note: true });
   rows.push(

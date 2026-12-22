@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! `versions`/`preferred_version` usam o índice de busca: com um catálogo grande não varrem as linhas.
 
 use std::collections::HashMap;

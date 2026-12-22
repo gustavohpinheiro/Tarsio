@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 use iptv_core::access::ChildPolicy;
 use iptv_core::recording::{RecordingEntry, RecordingPrefs, RecordingStatus, RecordingUpdate};
 use iptv_store::{migrations::LATEST_VERSION, Store, DEFAULT_PROFILE_ID};

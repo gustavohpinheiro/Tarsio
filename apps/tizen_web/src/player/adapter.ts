@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Contrato dos reprodutores (AVPlay na TV; HTML5 + hls.js/mpegts.js no navegador). */
 
 export interface TrackInfo {

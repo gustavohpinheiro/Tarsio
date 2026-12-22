@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Casamento puro entre um item do catálogo e os candidatos do IMDb (sem I/O).
 
 use crate::genres::Hints;

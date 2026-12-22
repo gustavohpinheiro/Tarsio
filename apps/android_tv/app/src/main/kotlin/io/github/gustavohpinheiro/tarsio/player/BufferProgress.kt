@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 package io.github.gustavohpinheiro.tarsio.player
 
 /** Porcentagem de carregamento estimada: milissegundos já guardados à frente da posição contra o alvo do buffer (0 a 100). */

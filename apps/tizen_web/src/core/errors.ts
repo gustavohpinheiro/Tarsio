@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Mapeia erros de reprodução/rede para textos amigáveis em português (via `tr`). */
 
 export type ErrorKind = 'dns' | 'aborted' | 'network' | 'decode' | 'unsupported' | 'timeout' | 'unknown';

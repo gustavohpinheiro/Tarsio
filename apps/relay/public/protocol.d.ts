@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 export function randomBytes(size: number): Uint8Array;
 export function base64url(bytes: Uint8Array): string;
 export function unbase64url(value: string): Uint8Array;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Abertura de trailers do YouTube:
  * - Na TV Samsung (Tizen): abre diretamente o app oficial do YouTube (ID `111299001912`)

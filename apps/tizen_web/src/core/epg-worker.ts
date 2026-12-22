@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Um único core worker do guia, reaproveitado entre atualizações e recasamentos e encerrado quando ocioso. */
 import { openExclusiveWorker } from './worker-gate';
 import type { WorkerRpc } from './worker-rpc';

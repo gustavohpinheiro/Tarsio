@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { afterEach, expect, it, vi } from 'vitest';
 import { avatarImage, moveAvatarFocus } from '../src/ui/avatar';
 import { ModalHost } from '../src/ui/modal';

@@ -1,4 +1,7 @@
-//! Propriedades (proptest, 256 casos por padrão) — .
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
+//! Propriedades (proptest, 256 casos por padrão).
 
 use std::time::Duration;
 

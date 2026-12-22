@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 gustavohpinheiro
 """Generates the original demo artwork (posters and channel logos) for the Tarsio demo playlist.
 
 Everything is drawn from scratch with Pillow: abstract, stylised compositions with the title set in

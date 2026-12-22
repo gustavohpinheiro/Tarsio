@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Regras puras e modelos de domínio da gravação.
 //!
 //! Nenhuma operação de rede ou disco fica aqui: este módulo valida política de perfil

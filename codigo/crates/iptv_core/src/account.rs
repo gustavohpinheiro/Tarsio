@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Conta conhecimento-zero (Argon2id + HKDF + XChaCha20Poly1305) e sincronização entre várias TVs.
 //!
 //! Reaproveita o formato `TSBK\x01` e a cifra `XChaCha20Poly1305` de [`crate::cloud_backup`]:

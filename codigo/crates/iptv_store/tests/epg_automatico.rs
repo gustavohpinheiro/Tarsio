@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Guia automático no armazenamento do Android: dispensa, painel de origem e credenciais.
 
 use iptv_store::Store;

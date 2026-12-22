@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Regras compartilhadas de conclusão e retomada.
 
 /// Um item está concluído a partir de 95% da duração conhecida.

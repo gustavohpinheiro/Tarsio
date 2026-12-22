@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Catálogo completo (ao vivo, filmes, séries e episódios) a partir de uma lista M3U.
 //!
 //! A classificação de cada entrada vem de [`crate::episode::classify`] (a mesma do motor wasm):

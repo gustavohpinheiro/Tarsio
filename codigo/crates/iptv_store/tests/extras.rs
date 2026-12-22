@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Testes das consultas auxiliares para as cascas (busca, número, episódios, progresso).
 
 use iptv_core::model::{

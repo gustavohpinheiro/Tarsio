@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Perfil de desempenho ativo (Modo leve, economia ou normal), compartilhado pela UI. */
 import { perfProfile, type PerfProfile } from '../core/perf';
 import { images } from './img';

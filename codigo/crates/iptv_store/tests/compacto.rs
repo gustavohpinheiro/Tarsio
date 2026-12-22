@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Catálogo compacto: URLs/imagens como (prefixo, sufixo), textos repetidos como `''`, migração
 //! das linhas antigas e manutenção do arquivo. Nenhuma URL aqui é de um provedor real.
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Comandos de voz independentes de plataforma. Cada plataforma traduz o que o sistema entrega (Samsung
  * VoiceInteraction, tecla de voz do controle do Android) para estes comandos; o roteamento é um só.

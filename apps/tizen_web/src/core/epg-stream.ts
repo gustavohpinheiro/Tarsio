@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Download em fluxo de um XMLTV direto para o parser incremental do núcleo (nunca guarda o documento inteiro). */
 import type { EngineApi } from '../types';
 import { cancellation, MAX_DECODED_XMLTV, Net, NetError, type ResponseLike } from './net';

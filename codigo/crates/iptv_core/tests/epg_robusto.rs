@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Testes e benchmarks de EPG robusto v2: casamento, falsos positivos, timeshift,
 //! classificação conservadora por tema/modalidade e agrupamento da lista de desejos.
 

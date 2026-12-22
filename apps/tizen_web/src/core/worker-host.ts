@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Servidor serial de requisições: mutações do núcleo nunca se intercalam. */
 export interface HostPort {
   postMessage(message: unknown): void;

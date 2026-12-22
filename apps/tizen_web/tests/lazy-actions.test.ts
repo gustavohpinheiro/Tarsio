@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { describe, expect, it, vi } from 'vitest';
 import { toggleWatched, unmarkWatched } from '../src/ui/watched';
 import { PlaybackController, type PlaybackDeps } from '../src/ui/playback';

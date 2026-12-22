@@ -1,6 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
- * Migração única da preferência de áudio: do `localStorage` antigo (`prefs.audioByProfile`, )
- * para o núcleo Rust (por perfil, ). Depois dela a página para de gravar lá.
+ * Migração única da preferência de áudio: do `localStorage` antigo (`prefs.audioByProfile`)
+ * para o núcleo Rust (por perfil). Depois dela a página para de gravar lá.
  *
  * Segurança do dado do usuário:
  * - o núcleo guarda a marca `audio_migrated` e a testa antes de migrar (nunca sobrescreve nem

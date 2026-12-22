@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Consultas auxiliares para as cascas (busca, canal por número, itens por id, episódios
 //! sob demanda, "continuar assistindo").
 

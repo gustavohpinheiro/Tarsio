@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Notas do IMDb no catálogo em memória: tabela `(tipo, título|ano) -> nota` instalada pela
 //! casca (resultado do trabalho em fluxo) e ordens por nota calculadas sob demanda (cache
 //! invalidado quando o catálogo ou as notas mudam).
@@ -337,6 +340,14 @@ impl Ratings {
             .get(&k)
             .map(|(r, _)| r.tmdb_id)
             .filter(|&id| id > 0)
+    }
+
+    pub fn tmdb_id_for_at(&self, kind: Kind, store: &Store, pos: u32, now: i64) -> Option<u64> {
+        let k = Self::key_of(kind, store, pos as usize)?;
+        self.tmdb
+            .get(&k)
+            .filter(|(r, _)| r.tmdb_id > 0 && (now <= 0 || iptv_ratings::tmdb::cache_current(r.at, r.tmdb_id, &r.imdb_id, now)))
+            .map(|(r, _)| r.tmdb_id)
     }
 
     /// `imdb_id` do casamento atual.
