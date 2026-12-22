@@ -3,7 +3,7 @@
 
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { activeAnnouncements, announcementText, parseAnnouncement } from '../src/announcements';
+import { activeAnnouncements, announcementText, parseAnnouncement, parseAnnouncementsFile } from '../src/announcements';
 
 describe('Avisos', () => {
   const file = JSON.parse(readFileSync(new URL('../public/announcements.json', import.meta.url), 'utf8'));
@@ -22,10 +22,26 @@ describe('Avisos', () => {
   const now = Date.parse('2026-12-25T00:00:00Z');
 
   it('the published file follows the contract', () => {
+    const raw = readFileSync(new URL('../public/announcements.json', import.meta.url), 'utf8');
+    expect(parseAnnouncementsFile(raw)).toEqual(file);
+    expect(file.items.length).toBeLessThanOrEqual(20);
     expect(file.version).toBe(1);
     expect(Array.isArray(file.items)).toBe(true);
     for (const entry of file.items) expect(parseAnnouncement(entry), JSON.stringify(entry)).not.toBeNull();
     expect(new Set(file.items.map((entry: { id: string }) => entry.id)).size).toBe(file.items.length);
+  });
+
+  it('limits the file, title, body and number of items like the app does', () => {
+    const text = (n: number) => ({ 'pt-BR': 'a'.repeat(n), en: 'a', es: 'a' });
+    expect(parseAnnouncement({ ...item, title: text(120), body: text(1000) })).not.toBeNull();
+    expect(parseAnnouncement({ ...item, title: text(121) })).toBeNull();
+    expect(parseAnnouncement({ ...item, body: text(1001) })).toBeNull();
+    const many = { version: 1, items: Array.from({ length: 25 }, (_, i) => ({ ...item, id: `n${i}` })) };
+    expect(activeAnnouncements(many, now, '0.1.0')).toHaveLength(20);
+    const small = JSON.stringify({ version: 1, items: [] });
+    expect(parseAnnouncementsFile(small + ' '.repeat(64 * 1024 - small.length))).not.toBeNull();
+    expect(parseAnnouncementsFile(small + ' '.repeat(64 * 1024))).toBeNull();
+    expect(parseAnnouncementsFile('{')).toBeNull();
   });
 
   it('shows only current web announcements, important first, as plain text', () => {

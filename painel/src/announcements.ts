@@ -19,12 +19,28 @@ export interface Announcement {
   body: Record<string, string>;
 }
 
+/** Mesmos limites que o app aplica ao baixar o arquivo. */
+export const MAX_FILE_BYTES = 64 * 1024;
+export const MAX_ITEMS = 20;
+export const MAX_TITLE_CHARS = 120;
+export const MAX_BODY_CHARS = 1000;
+
 const LANG_KEY: Record<Lang, string> = { pt: 'pt-BR', en: 'en', es: 'es' };
 
-function isText(value: unknown): value is Record<string, string> {
+function isText(value: unknown, max: number): value is Record<string, string> {
   if (!value || typeof value !== 'object') return false;
   const rec = value as Record<string, unknown>;
-  return ['pt-BR', 'en', 'es'].every((k) => typeof rec[k] === 'string');
+  return ['pt-BR', 'en', 'es'].every((k) => typeof rec[k] === 'string' && [...(rec[k] as string)].length <= max);
+}
+
+/** Interpreta o texto do arquivo; grande demais ou ilegível vale como "sem avisos". */
+export function parseAnnouncementsFile(text: string): unknown {
+  if (new TextEncoder().encode(text).length > MAX_FILE_BYTES) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 }
 
 /** Valida um item do arquivo; devolve `null` quando ele não segue o contrato. */
@@ -38,7 +54,7 @@ export function parseAnnouncement(raw: unknown): Announcement | null {
   if (typeof a.expires_at !== 'string' || Number.isNaN(Date.parse(a.expires_at))) return null;
   if (!Array.isArray(a.platforms) || !a.platforms.every((p) => p === 'tizen' || p === 'android' || p === 'web')) return null;
   if (!version(a.min_version) || !version(a.max_version)) return null;
-  if (!isText(a.title) || !isText(a.body)) return null;
+  if (!isText(a.title, MAX_TITLE_CHARS) || !isText(a.body, MAX_BODY_CHARS)) return null;
   return {
     id: a.id,
     level: a.level,
@@ -67,6 +83,7 @@ export function activeAnnouncements(doc: unknown, now: number, version: string):
   const file = doc as { version?: unknown; items?: unknown } | null;
   if (!file || file.version !== 1 || !Array.isArray(file.items)) return [];
   return file.items
+    .slice(0, MAX_ITEMS)
     .map(parseAnnouncement)
     .filter((a): a is Announcement => a !== null)
     .filter(
