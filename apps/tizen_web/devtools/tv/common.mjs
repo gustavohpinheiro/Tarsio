@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const APP_ROOT = path.resolve(THIS_DIR, '../..');
-export const REPO_ROOT = path.resolve(APP_ROOT, '../../..');
+export const REPO_ROOT = path.resolve(APP_ROOT, '../..');
 export const TV_ENV_PATH = path.join(REPO_ROOT, '.tarsio-local', 'tv.env');
 export const TEST_ENV_PATH = path.join(REPO_ROOT, '.tarsio-local', 'teste.env');
 

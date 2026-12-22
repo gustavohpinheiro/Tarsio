@@ -39,7 +39,7 @@ val ndkVersion = "26.1.10909125"
 // Sem TARSIO_RELAY_URL no ambiente, lê `.tarsio-local/relay.env` na raiz do repositório (fora do Git;
 // chave TARSIO_RELAY_URL ou VITE_RELAY_URL). O valor nunca é impresso.
 val relayFromFile: String = run {
-    val f = rootDir.resolve("../../../.tarsio-local/relay.env").normalize()
+    val f = rootDir.resolve("../../.tarsio-local/relay.env").normalize()
     if (!f.exists()) "" else f.readLines().map { it.trim() }
         .filter { it.isNotEmpty() && !it.startsWith("#") && it.contains("=") }
         .associate { it.substringBefore("=").trim() to it.substringAfter("=").trim().trim { c -> c == '"' || c == '\'' } }

@@ -12,7 +12,7 @@ import { execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const envFile = path.resolve(root, '../../../.tarsio-local/teste.env');
+const envFile = path.resolve(root, '../../.tarsio-local/teste.env');
 const env = Object.fromEntries(
   fs
     .readFileSync(envFile, 'utf8')

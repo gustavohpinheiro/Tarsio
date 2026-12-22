@@ -13,7 +13,7 @@ import { lookupFor, proxyErrorKind } from './devtools/dev-dns';
 const DEV_FILE_EXT = new Set(['.m3u', '.m3u8', '.xml', '.gz']);
 
 /** Raiz do repositório (este arquivo fica em apps/tizen_web). */
-const REPO_ROOT = path.resolve(__dirname, '../../..');
+const REPO_ROOT = path.resolve(__dirname, '../..');
 const DEV_ENV_FILE = path.join(REPO_ROOT, '.tarsio-local', 'teste.env');
 
 /** Lê `CHAVE=valor` (com `#` de comentário e aspas opcionais) de um arquivo `.env`; `null` se não existir. */
