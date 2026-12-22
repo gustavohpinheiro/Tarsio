@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 gustavohpinheiro
 
+/// <reference types="vitest/config" />
 import { defineConfig, loadEnv } from 'vite';
 import { contentSecurityPolicy } from './csp';
 
 export default defineConfig(({ mode }) => ({
   base: './',
+  // Os testes que desenham o painel compilam as telas na primeira vez; em máquina carregada passam de 5 s.
+  test: { testTimeout: 30000 },
   build: {
     outDir: 'dist',
     emptyOutDir: true,
