@@ -169,7 +169,8 @@ fn fluxo_vod_xtream_tmdb_recomendacoes_e_cache_wasm() {
     assert_eq!(plan_expired["needed"], true);
     let mut eng3 = Engine::new();
     eng3.load_xtream("s", "http://tv.test", "u", "p", "vod", &cats, &vods).unwrap();
-    assert_eq!(eng3.metadata_load_cache(&exported, after_181d).unwrap(), 0);
+    // das 3 entradas exportadas, só a que tem dados do TMDb vencidos (>180 dias) é descartada na importação
+    assert_eq!(eng3.metadata_load_cache(&exported, after_181d).unwrap(), 2);
 }
 
 #[test]
