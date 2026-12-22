@@ -202,10 +202,31 @@ describe('OSD com player falso', () => {
     expect((t.screen.el as unknown as FakeElement).querySelector('.seek-options')).not.toBeNull();
     t.screen.onHide();
   });
-  it('omite Zoom no AVPlay', () => {
+  const openMore = (t: ReturnType<typeof setup>) => {
+    const screen = t.screen as unknown as { buttons: { el: FakeElement }[]; focusedButton: FakeElement };
+    screen.focusedButton = screen.buttons.find(b => b.el.dataset.more === '1')!.el;
+    t.key('ok');
+  };
+  const labels = (t: ReturnType<typeof setup>) => {
+    const list = t.root.find(x => x.className.includes('choose-list'))!;
+    return list.children.map(row => row.textContent);
+  };
+  it('omite Zoom no AVPlay, pelo painel Mais', () => {
     const t = setup(); Object.assign(t.playback.adapter, { name: 'avplay' });
-    t.key('right'); t.key('right'); t.key('right'); t.key('right'); t.key('ok');
-    expect(t.modal.open).toBe(true); expect(t.root.find(x => x.textContent === 'Zoom')).toBeNull(); t.screen.onHide();
+    openMore(t);
+    expect(t.modal.open).toBe(true);
+    expect(labels(t)[0]).toBe('Proporção');
+    t.key('ok');
+    expect(t.root.find(x => x.textContent === 'Zoom')).toBeNull(); t.screen.onHide();
+  });
+  it('o painel Mais só aparece ao clicar e fecha com Voltar sem sair do vídeo', () => {
+    const t = setup();
+    expect(t.modal.open).toBe(false);
+    openMore(t);
+    expect(labels(t).length).toBeGreaterThanOrEqual(3);
+    t.key('back');
+    expect(t.modal.open).toBe(false);
+    expect(t.dispatch).not.toHaveBeenCalled(); t.screen.onHide();
   });
   it('mostra alvo, busca uma vez e cancela com Voltar', () => {
     const t = setup(); t.key('up'); for (let i=0;i<4;i++) t.key('right');

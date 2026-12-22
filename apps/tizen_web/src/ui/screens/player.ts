@@ -53,7 +53,6 @@ export class PlayerScreen implements Screen {
   private btnPlay: HTMLElement;
   private btnRetry: HTMLElement;
   private btnCast: HTMLElement;
-  private btnFormat: HTMLElement;
   private btnRew: HTMLElement;
   private btnFwd: HTMLElement;
   private btnUp: HTMLElement;
@@ -104,8 +103,6 @@ export class PlayerScreen implements Screen {
   private sleepWarned = false;
   private sleepWarningOpen = false;
   private btnSkip: HTMLElement;
-  private btnIntro: HTMLElement;
-  private btnCredits: HTMLElement;
   private btnRecord: HTMLElement;
   private recBadge: HTMLElement;
   private btnMiniGuide: HTMLElement;
@@ -168,7 +165,6 @@ export class PlayerScreen implements Screen {
     this.btnUp = mk(tr('player.channel_up'), 'channelUp', () => this.channelStep('ch_up'), '', 'live');
     const btnAudio = mk(tr('player.audio'), 'audio', () => this.trackMenu('audio'));
     const btnSub = mk(tr('player.subtitles'), 'subtitles', () => this.trackMenu('subtitle'));
-    const btnAspect = mk(tr('player.aspect'), 'aspect', () => this.aspectMenu());
     const btnNext = mk(tr('player.next_button'), 'next', () => { const id = ctx.playback.currentId; if (id) void ctx.playback.nextEpisodeOf(id).then(next => { if (next && ctx.playback.currentId === id) ctx.playItem(next.id, 'start'); }).catch(() => ctx.toast('Não foi possível carregar os episódios')); }, '', 'vod');
     btnNext.dataset.nextEpisode = '1';
     const btnCatchup = mk(tr('player.catchup'), 'catchup', () => this.catchupMenu(), '', 'live');
@@ -176,19 +172,16 @@ export class PlayerScreen implements Screen {
     const btnFav = mk(tr('live.favorite'), 'star', () => this.onKey('red'), '', 'live');
     const btnLast = mk(tr('player.last'), 'lastChannel', () => this.onKey('yellow'), '', 'live');
     this.btnMiniGuide = mk(tr('player.mini_guide'), 'guide', () => this.openMiniGuide(), '', 'live');
-    this.btnFormat = mk(tr('player.format'), 'format', () => this.formatMenu(), '', 'live');
     this.btnSkip = mk(tr('series.skip_intro'), 'skipIntro', () => this.skipIntro(), '', 'vod');
-    this.btnIntro = mk(tr('series.intro_menu'), 'intro', () => this.introMenu(), '', 'vod');
-    this.btnCredits = mk(tr('series.mark_credits'), 'credits', () => this.markCredits(), '', 'vod');
-    const btnSleep = mk(tr('sleep.menu'), 'sleep', () => this.sleepMenu());
     this.btnRecord = mk(tr('rec.button'), 'record', () => this.toggleRecord());
     this.btnRecord.style.display = 'none';
     this.btnRetry = mk(tr('player.retry'), 'retry', () => ctx.playback.retry());
     this.btnCast = mk(tr('cast.button'), 'cast', () => this.castNow());
     this.btnCast.style.display = 'none';
-    const btnStats = mk(tr('player.stats'), 'stats', () => this.statsMenu());
+    const btnMore = mk(tr('player.more'), 'more', () => this.moreMenu());
+    btnMore.dataset.more = '1';
     const btnBack = mk(tr('player.back'), 'back', () => this.onKey('back'), 'back');
-    const ctl = h('div', { class: 'ctl' }, this.btnRew, this.btnPlay, this.btnFwd, this.btnDown, this.btnUp, btnAudio, btnSub, btnAspect, btnNext, btnCatchup, btnFav, btnLast, this.btnMiniGuide, this.btnFormat, this.btnSkip, this.btnIntro, this.btnCredits, btnSleep, this.btnRecord, this.btnCast, this.btnRetry, btnStats, btnBack);
+    const ctl = h('div', { class: 'ctl' }, this.btnRew, this.btnPlay, this.btnFwd, this.btnDown, this.btnUp, btnAudio, btnSub, btnNext, btnCatchup, btnFav, btnLast, this.btnMiniGuide, this.btnSkip, this.btnRecord, this.btnCast, this.btnRetry, btnMore, btnBack);
     // clique na barra = ir para aquele ponto (somente VOD)
     this.bar.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -402,11 +395,8 @@ export class PlayerScreen implements Screen {
     for (const b of this.buttons) b.el.style.display = b.kind === 'both' || (live ? b.kind === 'live' : b.kind === 'vod') ? '' : 'none';
     if (isLocal) {
       this.buttons.find(b => b.el.dataset.nextEpisode === '1')?.el && ((this.buttons.find(b => b.el.dataset.nextEpisode === '1')!).el.style.display = 'none');
-      this.btnIntro.style.display = 'none';
-      this.btnCredits.style.display = 'none';
-      this.btnSkip.style.display = 'none';
-      this.btnFormat.style.display = 'none';
-      this.btnCast.style.display = 'none';
+          this.btnSkip.style.display = 'none';
+        this.btnCast.style.display = 'none';
     }
     this.btnRetry.style.display = st === 'error' ? '' : 'none';
     const recEnabled = !isLocal && !!this.ctx.recorder?.isRecordingEnabled();
@@ -427,10 +417,7 @@ export class PlayerScreen implements Screen {
     const castMode = castButtonMode(this.ctx.cast, pb.currentId, castOk);
     this.btnCast.style.display = castMode === 'hidden' ? 'none' : '';
     this.setCastLabel(castMode === 'stop');
-    this.btnFormat.style.display = !isLocal && live && pb.currentFormat ? '' : 'none';
     const seriesId = !isLocal && !live ? this.seriesId() : null;
-    this.btnIntro.style.display = seriesId ? '' : 'none';
-    this.btnCredits.style.display = seriesId ? '' : 'none';
     const hasMarkedIntro = !!(seriesId && this.ctx.prefs?.().introBySeries?.[seriesId]);
     const canSkipMarked = hasMarkedIntro && this.introTarget() !== null;
     const manualSec = this.manualSkipSeconds();
@@ -1072,6 +1059,22 @@ export class PlayerScreen implements Screen {
       if (updated) this.ctx.savePrefs({ xtreamChannelFormats: updated });
       pb.reopenFormat(); this.showOsd();
     }, () => this.showOsd());
+  }
+
+  /** Controles pouco usados, num painel que só abre ao clicar; Voltar fecha sem sair do vídeo. */
+  private moreMenu(): void {
+    const pb = this.ctx.playback;
+    const options: { label: string; value: () => void }[] = [];
+    const add = (label: string, run: () => void) => options.push({ label, value: run });
+    add(tr('player.aspect'), () => this.aspectMenu());
+    add(tr('sleep.menu'), () => this.sleepMenu());
+    if (!pb.localTitle && pb.live && pb.currentFormat) add(tr('player.format'), () => this.formatMenu());
+    if (!pb.localTitle && !pb.live && this.seriesId()) {
+      add(tr('series.intro_menu'), () => this.introMenu());
+      add(tr('series.mark_credits'), () => this.markCredits());
+    }
+    add(tr('player.stats'), () => this.statsMenu());
+    this.ctx.modal.choose(tr('player.more'), options, run => { this.showOsd(); run(); }, () => this.showOsd());
   }
 
   private statsMenu(): void {
