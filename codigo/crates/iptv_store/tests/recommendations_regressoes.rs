@@ -146,9 +146,11 @@ fn taste_scenario() -> (Store, Vec<String>) {
 }
 
 fn learn(store: &mut Store, id: &str, genre: u32) {
-    let mut meta = MediaMetadata::empty(MetadataKind::Vod, 1000);
+    // data atual: a abertura do banco descarta o gosto com mais de 180 dias
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let mut meta = MediaMetadata::empty(MetadataKind::Vod, now);
     meta.genre_ids = vec![genre];
-    store.save_media_metadata(MetadataKind::Vod, "s", id, &meta, Some(1000)).unwrap();
+    store.save_media_metadata(MetadataKind::Vod, "s", id, &meta, Some(now)).unwrap();
 }
 
 #[test]
