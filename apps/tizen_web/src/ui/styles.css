@@ -153,7 +153,9 @@ body.light .focus {
   display: flex;
 }
 .menu {
-  width: 280px;
+  /* "Configurações" precisa da mesma margem interna dos outros itens */
+  width: 304px;
+  flex: none;
   background: var(--panel);
   border-right: 1px solid var(--line);
   padding: 36px 20px;
@@ -1438,7 +1440,7 @@ body.pointer .poster:hover .card-w {
   padding: 0 0 28px;
 }
 .screen.compact-menu.menu-open .menu {
-  width: 280px;
+  width: 304px;
   box-shadow: 24px 0 48px rgba(0, 0, 0, 0.55);
 }
 
