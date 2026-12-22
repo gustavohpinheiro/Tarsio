@@ -276,6 +276,8 @@ export function markAccountDirty(raw: EngineApi, store: StoreLike, dirty = true)
   }
   const s = loadLocalSession(store);
   if (!s || !s.account_id || !s.device_id) return;
+  // versões anteriores copiavam o contador local para `max_seen_clock`: com ajuste já pendente, esse valor não serve
+  if (dirty && s.dirty && (s.max_seen_clock || 0) >= (s.logical_clock || 0)) s.max_seen_clock = 0;
   s.dirty = dirty;
   if (dirty) {
     s.logical_clock = Math.max(1, (s.logical_clock || 0) + 1);
@@ -701,7 +703,7 @@ export async function syncTvAccountNow(
   // copiavam o contador para `max_seen_clock`; com ajuste pendente, um valor igual a ele não serve.
   // Uma TV que nunca sincronizou este aparelho não tem o que proteger e nunca grava por cima sem a pessoa confirmar.
   const neverSynced = !s.last_synced_version;
-  const seen = s.dirty && s.max_seen_clock === s.logical_clock ? 0 : s.max_seen_clock || 0;
+  const seen = s.dirty && (s.max_seen_clock || 0) >= (s.logical_clock || 0) ? 0 : s.max_seen_clock || 0;
   const lastSeen = neverSynced ? 0 : Math.max(seen, s.dirty ? 0 : s.logical_clock || 0);
   if (remoteDrawer.logicalClock < lastSeen) {
     throw new Error('account.rollback');

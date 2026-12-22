@@ -499,6 +499,23 @@ describe('TV preparada pelo painel', () => {
     expect(await favoritesAfter({ favorites_cleared: true })).toBe(0);
   });
 
+  it('sessão antiga, mais um ajuste: sincroniza sem ficar presa em versão antiga', async () => {
+    const t = await prepare();
+    const { tv, store } = await join(t.deviceId);
+    const first = await syncTvAccountNow(tv, store, RELAY, '{}', '');
+    if (first.kind !== 'confirm_apply') throw new Error(first.kind);
+    applyConfirmedDrawer(tv, store, first.blobB64, first.remoteVersion, first.remoteClock, '');
+    const read = () => JSON.parse(store.load<Secrets>('secrets', {})[ACCOUNT_SESSION_SECRET_KEY]);
+    const server = read().logical_clock as number;
+    // a versão publicada deixava o contador local (servidor + 5) também como visto no servidor
+    const secrets = store.load<Secrets>('secrets', {});
+    secrets[ACCOUNT_SESSION_SECRET_KEY] = JSON.stringify({ ...read(), dirty: true, logical_clock: server + 5, max_seen_clock: server + 5 });
+    store.save('secrets', secrets);
+    markAccountDirty(tv, store);
+    expect(read()).toMatchObject({ logical_clock: server + 6, max_seen_clock: 0 });
+    expect((await syncTvAccountNow(tv, store, RELAY, '{}', '')).kind).toBe('pushed');
+  });
+
   it('quem nunca sincronizou pode recusar o conteúdo e entrar como aparelho novo, sem tocar no preparado', async () => {
     const t = await prepare();
     const { tv, store } = await join(t.deviceId);

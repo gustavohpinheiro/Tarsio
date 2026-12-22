@@ -83,6 +83,8 @@ impl AccountSessionVault {
         let dirty = v.get("dirty").and_then(|x| x.as_bool()).unwrap_or(false);
         // só o que veio do servidor: com ajuste pendente, o contador local ainda não foi visto por ninguém
         let max_seen_clock = v.get("max_seen_clock").and_then(|x| x.as_u64()).unwrap_or(if dirty { 0 } else { logical_clock });
+        // versões anteriores copiavam o contador local para cá: com ajuste pendente, esse valor não serve
+        let max_seen_clock = if dirty && max_seen_clock >= logical_clock { 0 } else { max_seen_clock };
         Ok(Self {
             account_id: gs("account_id"),
             write_token: gs("write_token"),
@@ -3774,6 +3776,9 @@ impl Engine {
         if v.account_id.is_empty() || v.device_id.is_empty() {
             return Ok(());
         }
+        if dirty && v.dirty && v.max_seen_clock >= v.logical_clock {
+            v.max_seen_clock = 0;
+        }
         v.dirty = dirty;
         if dirty {
             v.logical_clock = v.logical_clock.saturating_add(1).max(1);
@@ -4627,6 +4632,18 @@ mod account_vault_tests {
             self.0.lock().unwrap().remove(&key);
             true
         }
+    }
+
+    #[test]
+    fn sessao_antiga_mais_um_ajuste_nao_fica_presa_na_versao_antiga() {
+        let dir = tempfile::tempdir().unwrap();
+        let eng = super::Engine::new(dir.path().to_string_lossy().into_owned(), std::sync::Arc::new(Secrets::default()), "Teste".into()).unwrap();
+        // gravada pela versão anterior: o contador local (15) copiado como visto no servidor (que está em 10)
+        let old = r#"{"account_id":"a","write_token":"t","device_id":"D","dek_b64":"k","logical_clock":15,"max_seen_clock":15,"last_synced_version":3,"dirty":true}"#;
+        eng.save_account_vault(&AccountSessionVault::from_json_str(old).unwrap()).unwrap();
+        eng.account_session_mark_dirty(true).unwrap();
+        let v = eng.load_account_vault().unwrap().unwrap();
+        assert_eq!((v.logical_clock, v.max_seen_clock), (16, 0));
     }
 
     #[test]
