@@ -3,6 +3,7 @@
 
 /** Reprodutor nativo da TV Samsung (`webapis.avplay`). O vídeo é desenhado numa camada atrás da página. */
 
+import { OVERLAY_VIDEO_FILTERS, type VideoFilter } from '../core/video-filter';
 import {
   Emitter,
   videoLayout,
@@ -85,6 +86,8 @@ function parseLang(extra: string): string {
 }
 
 export class AvPlayAdapter implements PlayerAdapter {
+  /** Só o que uma camada translúcida sobre o plano de vídeo consegue (desenhada pela tela do player). */
+  videoFilters(): VideoFilter[] { return OVERLAY_VIDEO_FILTERS; }
   readonly name = 'avplay';
   /** O AVPlay decodifica e emite o áudio direto na TV: o app não processa (só o "Volume automático" da TV). */
   readonly audioSupport = 'tv' as const;

@@ -7,6 +7,7 @@
  * retomada com escolha ("Continuar de 12:34" / "Do início") e reconexão automática com recuo.
  */
 
+import { DropGuard, type VideoFilter } from '../core/video-filter';
 import type { Core } from '../core/engine';
 import type { SubtitleCue } from '../core/subtitles';
 import type { Net } from '../core/net';
@@ -36,6 +37,12 @@ export interface PlaybackDeps {
   initialAspect?: AspectMode;
   /** Preferência de áudio do perfil ativo (aplicada antes de cada abertura). */
   audio?: () => import('../core/audio').AudioPrefs;
+  /** Filtro de imagem do perfil ativo. */
+  videoFilter?: () => VideoFilter;
+  onVideoFilterChanged?: (filter: VideoFilter) => void;
+  onVideoFilterFailed?: () => void;
+  /** Canal com gravação em andamento (reabrir o fluxo a interromperia). */
+  isRecording?: (id: string) => boolean;
   onAspectChanged?: (mode: AspectMode) => void;
   onOpenLive?: (id: string) => void;
   /** Chamado antes de abrir qualquer reprodução fora de prévia (para avisos da conta). */
@@ -111,6 +118,7 @@ export class PlaybackController implements PlayerPort {
   private subtitleListeners: ((cue: SubtitleCue) => void)[] = [];
   private finishedListeners: ((e: ResumeEntry) => void)[] = [];
   aspect: AspectMode = 'auto';
+  private readonly dropGuard = new DropGuard();
   /** URL de catch-up a usar no próximo `play` (substitui a URL ao vivo). */
   overrideNext: string | null = null;
   /** Escolha prévia do usuário para o próximo item VOD (botão "Continuar"/"Do início"). */
@@ -150,6 +158,7 @@ export class PlaybackController implements PlayerPort {
     if (a && ['auto', '16:9', '4:3', '21:9', 'zoom', 'fill'].includes(a)) this.aspect = a;
     if (d.adapter.name === 'avplay' && this.aspect === 'zoom') this.aspect = 'auto';
     d.adapter.setAspect(this.aspect);
+    d.adapter.on('filterOff', broken => this.disableVideoFilter(broken));
     d.adapter.on('state', (s) => this.onState(s));
     d.adapter.on('error', (m) => this.onError(m));
     d.adapter.on('time', (pos, dur) => this.onTime(pos, dur));
@@ -383,6 +392,10 @@ export class PlaybackController implements PlayerPort {
   private onTime(posMs: number, durMs: number) {
     this.lastPosMs = posMs;
     if (durMs > 0) this.lastDurMs = durMs;
+    if (this.d.adapter.name === 'android' && this.videoFilter !== 'normal') {
+      const dropped = this.d.adapter.videoQuality?.()?.droppedFrames;
+      if (typeof dropped === 'number' && this.dropGuard.check(dropped, this.nowMs())) this.disableVideoFilter();
+    }
     if (this.suspended?.reopenReady && !this.suspended.frameReady) {
       this.suspended.frameReady = true;
       this.clearFrameReadyTimer();
@@ -550,6 +563,7 @@ export class PlaybackController implements PlayerPort {
     this.d.onVideoVisibilityChanged?.(true);
     this.d.adapter.setRect(this.d.toScreen(a.rect));
     this.d.adapter.setAspect(this.aspect);
+    this.applyVideoFilter();
     if (this.d.audio) this.d.adapter.setAudio?.(this.d.audio());
     try {
       await this.d.adapter.open(url, {
@@ -616,6 +630,7 @@ export class PlaybackController implements PlayerPort {
     this.d.onVideoVisibilityChanged?.(true);
     this.d.adapter.setRect(this.d.toScreen(FULLSCREEN));
     this.d.adapter.setAspect(this.aspect);
+    this.applyVideoFilter();
     if (this.d.audio) this.d.adapter.setAudio?.(this.d.audio());
     try {
       await this.d.adapter.open(fileUrl, {
@@ -931,6 +946,57 @@ export class PlaybackController implements PlayerPort {
   /** Reaplica a preferência de áudio na hora (sem reiniciar o vídeo). */
   applyAudio(): void {
     if (this.d.audio) this.d.adapter.setAudio?.(this.d.audio());
+  }
+
+  /** Filtros disponíveis neste aparelho (só `normal` = nada a oferecer). */
+  videoFilters(): VideoFilter[] { return this.d.adapter.videoFilters?.() ?? ['normal']; }
+
+  get videoFilter(): VideoFilter {
+    const saved = this.d.videoFilter?.() ?? 'normal';
+    return this.videoFilters().indexOf(saved) >= 0 ? saved : 'normal';
+  }
+
+  private applyVideoFilter(): void {
+    this.dropGuard.reset();
+    this.d.adapter.setVideoFilter?.(this.videoFilter);
+  }
+
+  /** `false` = não dá para trocar agora (ligar o filtro reabriria o fluxo e pararia a gravação). */
+  setVideoFilter(filter: VideoFilter): boolean {
+    const previous = this.videoFilter;
+    const recording = !!this.currentId && !!this.d.isRecording?.(this.currentId);
+    const reopen = this.d.adapter.setVideoFilter?.(filter, recording) ?? false;
+    if (reopen && recording) {
+      this.d.adapter.setVideoFilter?.(previous, true);
+      return false;
+    }
+    this.d.onVideoFilterChanged?.(filter);
+    this.dropGuard.reset();
+    if (reopen) this.reopenAtPosition();
+    this.notify();
+    return true;
+  }
+
+  /** O aparelho não dá conta (efeito não suportado ou quadros perdidos): desliga, grava a escolha e avisa. */
+  private disableVideoFilter(broken = false): void {
+    const recording = !!this.currentId && !!this.d.isRecording?.(this.currentId);
+    this.d.onVideoFilterChanged?.('normal');
+    this.dropGuard.reset();
+    const reopen = this.d.adapter.setVideoFilter?.('normal', recording) ?? false;
+    this.d.onVideoFilterFailed?.();
+    if (broken || reopen) this.reopenAtPosition();
+    this.notify();
+  }
+
+  private reopenAtPosition(): void {
+    const position = this.live ? 0 : this.d.adapter.position() || this.lastPosMs;
+    if (this.localTitle) {
+      void this.playLocalFile(this.localTitle, this.currentUrl ?? '').then(() => this.d.adapter.seekTo(position));
+    } else if (this.lastOpen) {
+      if (this.retryTimer) clearTimeout(this.retryTimer);
+      this.retryTimer = undefined; this.clearOfflineWait();
+      void this.open({ ...this.lastOpen, startMs: position });
+    }
   }
 
   setAspect(m: AspectMode): void {

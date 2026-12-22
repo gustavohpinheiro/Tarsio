@@ -43,6 +43,8 @@ export interface PlayerEvents {
   tracks: (tracks: TrackInfo[]) => void;
   subtitle: (cue: import('../core/subtitles').SubtitleCue) => void;
   frame: (url: string) => void;
+  /** O aparelho não conseguiu aplicar o filtro de imagem; `broken` = a reprodução parou e precisa reabrir. */
+  filterOff: (broken: boolean) => void;
 }
 
 export interface PlayerAdapter {
@@ -79,6 +81,10 @@ export interface PlayerAdapter {
   /** Define o retângulo de vídeo na tela (coordenadas da resolução base 1920x1080). */
   setRect(r: Rect): void;
   setAspect(mode: AspectMode): void;
+  /** Filtros que este reprodutor aplica de verdade (ausente = nenhum). */
+  videoFilters?(): import('../core/video-filter').VideoFilter[];
+  /** `true` = só vale reabrindo o fluxo; com `keepStream` aplica o que der sem reabrir. */
+  setVideoFilter?(filter: import('../core/video-filter').VideoFilter, keepStream?: boolean): boolean;
   setVideoPosition?(mode: import('./avplay').AvplayPositionMode): void;
   /** Quem processa o áudio: Web Audio (`web`), o casco Android (`native`), só a TV (`tv`, AVPlay) ou ninguém (`none`). */
   readonly audioSupport: import('../core/audio').AudioSupport;

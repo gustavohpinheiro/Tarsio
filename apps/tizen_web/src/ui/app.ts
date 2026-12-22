@@ -73,6 +73,7 @@ import { applyTheme, watchSystemTheme } from './theme';
 import { MonotonicPercent } from '../core/progress';
 import { Announcements, ANNOUNCEMENTS_TIMEOUT_MS, DEFAULT_ANNOUNCEMENTS_URL, MAX_ANNOUNCEMENTS_BYTES } from '../core/announcements';
 import { showAnnouncement } from './announcement-modal';
+import { isVideoFilter } from '../core/video-filter';
 import { TvRelay, allowRelayMessage, relayAccount, relayKey, relayText } from '../core/relay';
 import { markAccountDirty } from '../core/account';
 import { base64url, randomBytes } from '../../../relay/public/protocol.js';
@@ -481,6 +482,13 @@ export class App implements Ctx {
       initialAspect: this.prefs().aspect,
       audio: () => this.audioPrefs(),
       onAspectChanged: (aspect) => this.savePrefs({ aspect }),
+      videoFilter: () => {
+        const saved = this.prefs().videoFilterByProfile?.[this.activeProfileId()];
+        return isVideoFilter(saved) ? saved : 'normal';
+      },
+      onVideoFilterChanged: filter => this.savePrefs({ videoFilterByProfile: { ...this.prefs().videoFilterByProfile, [this.activeProfileId()]: filter } }),
+      onVideoFilterFailed: () => this.toast(tr('filter.failed')),
+      isRecording: id => !!this.recorder?.isRecordingChannel(id),
       formatFor: (id) => {
         const source = sourceIdOfItem(this.core.snapshot().sources.filter(s => s.kind === 'xtream'), id);
         if (!source) return null;
@@ -1583,6 +1591,10 @@ export class App implements Ctx {
 
   prefs(): Prefs {
     return loadPrefs(this.store);
+  }
+
+  private activeProfileId(): string {
+    try { return (JSON.parse(this.core.raw.profiles()) as { active: string }).active; } catch { return ''; }
   }
 
   savePrefs(p: Partial<Prefs>): void {

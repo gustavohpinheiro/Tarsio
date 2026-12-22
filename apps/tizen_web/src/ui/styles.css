@@ -2844,3 +2844,8 @@ body.light .detail-ep-thumbbox { display: none; }
 
 .news-modal { width: 1100px; }
 .news-body { max-height: 520px; overflow: hidden; margin-bottom: 24px; font-size: 26px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: break-word; word-wrap: break-word; }
+
+/* filtro de imagem no AVPlay: uma camada só, sobre o plano de vídeo */
+.video-shade { display: none; position: absolute; top: 0; right: 0; bottom: 0; left: 0; pointer-events: none; }
+.video-shade.warm { display: block; background: rgba(255, 128, 0, 0.16); }
+.video-shade.dim { display: block; background: rgba(0, 0, 0, 0.45); }

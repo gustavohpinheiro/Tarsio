@@ -7,6 +7,7 @@
  * abrir/tocar/pausar/buscar/retângulo/estado/eventos). Os eventos voltam por `window.__tnNative.onPlayer`.
  */
 
+import { ALL_VIDEO_FILTERS, type VideoFilter } from '../core/video-filter';
 import { audioPlanJson, type AudioPrefs, type AudioSupport } from '../core/audio';
 import {
   Emitter,
@@ -38,6 +39,8 @@ export interface NativeBridge {
   playerSelectTrack(kind: string, index: number): void;
   /** Plano de áudio (JSON de `audioPlanJson`; `{}` = sem processamento); vale na hora e nas próximas aberturas. Cascos antigos não têm. */
   playerAudio?(planJson: string): void;
+  /** Troca o filtro de imagem de um vídeo já aberto com filtro (`normal` = sem efeito). Cascos antigos não têm. */
+  playerFilter?(filter: string): void;
   /** Ponte de gravação nativa (`TeeDataSource` no player ativo ou 1 conexão OkHttp em segundo plano). */
   recStorages?(): string;
   recStartActive?(id: string, storageId: string, titleHint: string, maxWriteBytes: number, reserveBytes: number): string;
@@ -68,6 +71,7 @@ export type NativePlayerEvent =
   | { t: 'tracks'; g: number; list: TrackInfo[] }
   | { t: 'cues'; g: number; p: number; list: string[] }
   | { t: 'quality'; g: number; w: number; h: number; sar: number; bitrate: number; codec: string; dropped?: number }
+  | { t: 'filter_off'; g: number; broken?: boolean }
   | { t: 'frame_captured'; g: number; fg?: number; url: string }
   | NativeRecEvent
   | { t: 'error'; g: number; msg: string };
@@ -93,6 +97,9 @@ export class AndroidPlayerAdapter implements PlayerAdapter {
   private generation = 0;
   private opened = false;
   private suspended = false;
+  private filter: VideoFilter = 'normal';
+  /** A abertura atual montou o processamento de vídeo do Media3 (só quando há filtro). */
+  private pipeline = false;
   private pos = 0;
   private dur = 0;
   private bufferAheadMs: number | undefined;
@@ -111,6 +118,20 @@ export class AndroidPlayerAdapter implements PlayerAdapter {
   setAudio(audio: AudioPrefs): void {
     if (this.audioSupport !== 'native') return;
     try { this.bridge.playerAudio?.(audioPlanJson(audio)); } catch { /* sem ponte */ }
+  }
+
+  videoFilters(): VideoFilter[] {
+    return typeof this.bridge.playerFilter === 'function' ? ALL_VIDEO_FILTERS : ['normal'];
+  }
+
+  setVideoFilter(filter: VideoFilter, keepStream = false): boolean {
+    this.filter = filter;
+    if (!this.opened) return false;
+    if (!this.pipeline) return filter !== 'normal';
+    // voltar ao normal reabre sem o processamento, para não ter custo nenhum
+    if (filter === 'normal' && !keepStream) return true;
+    try { this.bridge.playerFilter?.(filter); } catch { /* sem ponte */ }
+    return false;
   }
 
   init(_host: HTMLElement): void {
@@ -136,6 +157,10 @@ export class AndroidPlayerAdapter implements PlayerAdapter {
     }
     if (e.g !== this.generation) return;
     switch (e.t) {
+      case 'filter_off':
+        if (!e.broken) this.pipeline = false;
+        this.ev.emit('filterOff', !!e.broken);
+        break;
       case 'state':
         this.setState(e.v);
         break;
@@ -194,6 +219,8 @@ export class AndroidPlayerAdapter implements PlayerAdapter {
     this.activeCues = [];
     this.quality = null;
     this.cached = [];
+    this.pipeline = this.filter !== 'normal' && typeof this.bridge.playerFilter === 'function';
+    const filter = this.pipeline ? { filter: this.filter } : {};
     return new Promise<void>((resolve, reject) => {
       this.pending = { resolve, reject, generation };
       this.setState('loading');
@@ -202,6 +229,7 @@ export class AndroidPlayerAdapter implements PlayerAdapter {
           live: o.live,
           bufferMs: o.bufferMs,
           startMs: o.startMs ?? 0,
+          ...filter,
           userAgent: o.headers?.['User-Agent'] ?? '',
           ...(o.audioPassthrough !== undefined ? { passthrough: o.audioPassthrough } : {}),
           ...(o.swAudioDecoder !== undefined ? { swAudioDecoder: o.swAudioDecoder } : {}),

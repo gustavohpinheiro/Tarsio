@@ -155,6 +155,8 @@ export interface Prefs {
   playerClock?: PlayerClockMode;
   /** Buscar os avisos do projeto (padrão: sim). */
   announcements?: boolean;
+  /** Filtro de imagem lembrado por perfil. */
+  videoFilterByProfile?: Record<string, import('./video-filter').VideoFilter>;
   subtitleStyle?: import('./subtitles').SubtitleStyle;
   subtitleDelayMs?: number;
   subtitleDelayByTitle?: Record<string, number>;
