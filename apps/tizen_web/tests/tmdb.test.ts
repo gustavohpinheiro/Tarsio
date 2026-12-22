@@ -17,7 +17,8 @@ import { canonical } from '../../relay/src/tmdb.js';
 
 const { Engine: RulesEngine } = createRequire(import.meta.url)('./wasm-node/iptv_wasm.js');
 const rules = new RulesEngine();
-const NOW = 1_800_000_000;
+// Relógio real: o núcleo wasm também lê a hora do sistema, e data no futuro (além de 1 dia) vale como vencida.
+const NOW = Math.floor(Date.now() / 1000);
 const KEY = 'chave-de-teste';
 
 describe('regras puras', () => {
