@@ -868,7 +868,7 @@ export class SettingsScreen extends MainScreen {
         });
         rows.push({ label: tr('set.invert_channels'), value: this.ctx.prefs().invertChannelKeys ? tr('common.on') : tr('common.off'), run: () => { this.ctx.savePrefs({ invertChannelKeys: !this.ctx.prefs().invertChannelKeys }); this.refresh(); } });
         rows.push({ label: tr('set.close_guide'), value: this.ctx.prefs().closeGuideOnSelect !== false ? tr('common.on') : tr('common.off'), run: () => { this.ctx.savePrefs({ closeGuideOnSelect: this.ctx.prefs().closeGuideOnSelect === false }); this.refresh(); } });
-        const clockMode = this.ctx.prefs().playerClock ?? 'always';
+        const clockMode = this.ctx.prefs().playerClock ?? 'never';
         const clockModes = ['always', 'live', 'never'] as const;
         rows.push({
           label: tr('set.player_clock'),

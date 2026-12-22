@@ -93,10 +93,10 @@ afterEach(() => {
 });
 
 describe('relógio do player desativável', () => {
-  it('resolve corretamente Sempre, Só no ao vivo e Nunca (padrão = Sempre)', () => {
-    expect(DEFAULT_PREFS.playerClock).toBe('always');
-    expect(shouldShowPlayerClock(undefined, false)).toBe(true);
-    expect(shouldShowPlayerClock(undefined, true)).toBe(true);
+  it('resolve corretamente Sempre, Só no ao vivo e Nunca (padrão = Nunca)', () => {
+    expect(DEFAULT_PREFS.playerClock).toBe('never');
+    expect(shouldShowPlayerClock(undefined, false)).toBe(false);
+    expect(shouldShowPlayerClock(undefined, true)).toBe(false);
     expect(shouldShowPlayerClock('always', false)).toBe(true);
     expect(shouldShowPlayerClock('always', true)).toBe(true);
     expect(shouldShowPlayerClock('live', true)).toBe(true);
@@ -107,6 +107,9 @@ describe('relógio do player desativável', () => {
 
   it('persiste junto das demais preferências em Store', () => {
     const store = new Store(new MemoryKV());
+    expect(loadPrefs(store).playerClock).toBe('never');
+    // quem já tem uma escolha guardada continua com ela
+    store.save('prefs', { playerClock: 'always' });
     expect(loadPrefs(store).playerClock).toBe('always');
     store.save('prefs', { ...loadPrefs(store), playerClock: 'live' });
     expect(loadPrefs(store).playerClock).toBe('live');

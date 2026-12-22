@@ -139,9 +139,8 @@ export type PlayerClockMode = 'always' | 'live' | 'never';
 
 /** Define se o relógio do player (`player-clock`) fica visível para o tipo de mídia atual. */
 export function shouldShowPlayerClock(mode: PlayerClockMode | undefined, live: boolean): boolean {
-  if (mode === 'never') return false;
   if (mode === 'live') return live;
-  return true;
+  return mode === 'always';
 }
 
 /** Preferências da casca que não pertencem ao núcleo. */
@@ -200,7 +199,7 @@ export interface Prefs {
 
 export const DEFAULT_PREFS: Prefs = {
   videoPosition: 'auto',
-  playerClock: 'always',
+  playerClock: 'never',
   manualSkipSeconds: 85,
   epgUrl: '',
   epgAutoUrl: '',
