@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DropGuard, OVERLAY_VIDEO_FILTERS, isVideoFilter } from '../src/core/video-filter';
 import { AndroidPlayerAdapter, type NativeBridge, type NativePlayerEvent } from '../src/player/android';
 import { Html5Adapter } from '../src/player/html5';
-import type { VideoRules } from '../src/player/adapter';
+import type { PlayerAdapter, VideoRules } from '../src/player/adapter';
+import { PlaybackController, type PlaybackDeps } from '../src/ui/playback';
 
 const rules = {} as VideoRules;
 
@@ -55,5 +56,27 @@ describe('filtro de imagem', () => {
     expect(adapter.setVideoFilter('normal')).toBe(true);
     expect(adapter.setVideoFilter('normal', true)).toBe(false);
     expect(calls).toEqual(['open -', 'open sepia', 'filter dim', 'filter normal']);
+  });
+
+  it('não reabre o fluxo durante a gravação e desliga sozinho avisando', () => {
+    const events: Record<string, (value?: unknown) => void> = {};
+    const applied: [string, boolean | undefined][] = [];
+    const adapter = { name: 'android', on: (name: string, cb: () => void) => { events[name] = cb; }, setAspect: () => {}, position: () => 0,
+      videoFilters: () => ['normal', 'dim'], setVideoFilter: (f: string, keep?: boolean) => { applied.push([f, keep]); return f !== 'normal'; } } as unknown as PlayerAdapter;
+    let saved: 'normal' | 'dim' = 'normal';
+    let recording = true;
+    const failed = vi.fn();
+    const playback = new PlaybackController({ adapter, core: { raw: {} }, videoFilter: () => saved, onVideoFilterChanged: (f: typeof saved) => { saved = f; },
+      onVideoFilterFailed: failed, isRecording: () => recording } as unknown as PlaybackDeps);
+    playback.currentId = 'canal';
+    expect(playback.setVideoFilter('dim')).toBe(false);
+    expect(saved).toBe('normal');
+    expect(applied).toEqual([['dim', true], ['normal', true]]);
+    recording = false;
+    expect(playback.setVideoFilter('dim')).toBe(true);
+    expect(saved).toBe('dim');
+    events.filterOff(false);
+    expect(saved).toBe('normal');
+    expect(failed).toHaveBeenCalledTimes(1);
   });
 });
