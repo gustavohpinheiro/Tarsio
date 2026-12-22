@@ -533,8 +533,8 @@ pub fn derive_recovery_keys(code: &str) -> Result<DerivedRecoveryKeys, AccountEr
     if clean[RECOVERY_DATA_CHARS..] != chk {
         return Err(AccountError::InvalidRecoveryCode);
     }
-    let SEGREDO_REMOVIDO(data_part, RECOVERY_ENTROPY_BYTES)?;
-    let hk = Hkdf::<sha2_010::Sha256>::new(Some(b"tarsio/recovery/hkdf/v1"), &secret);
+    let recovery_bytes = decode_alphabet_5bit(data_part, RECOVERY_ENTROPY_BYTES)?;
+    let hk = Hkdf::<sha2_010::Sha256>::new(Some(b"tarsio/recovery/hkdf/v1"), &recovery_bytes);
     let addr_raw = hkdf_expand_32(&hk, b"tarsio/recovery/address/v1")?;
     let kek = hkdf_expand_32(&hk, b"tarsio/recovery/kek/v1")?;
     let tok_raw = hkdf_expand_32(&hk, b"tarsio/recovery/write-token/v1")?;
