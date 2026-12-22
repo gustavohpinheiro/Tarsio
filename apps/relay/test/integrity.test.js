@@ -12,3 +12,9 @@ it('pins both served scripts in the reviewed HTML', () => {
     expect(html).toContain(`${file === 'phone.js' ? 'src' : 'href'}="/${file}" integrity="${digest}"`);
   }
 });
+
+it('embeds the font and mascot, since the page policy blocks loading them', () => {
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  expect(html).toMatch(/<script type="text\/plain" id="asset-font">d09GMg[A-Za-z0-9+/=]{10000,}<\/script>/);
+  expect(html).toMatch(/<script type="text\/plain" id="asset-mascot">iVBORw0KGgo[A-Za-z0-9+/=]{1000,}<\/script>/);
+});

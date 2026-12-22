@@ -82,7 +82,7 @@ O proxy TMDb encaminha consultas sem armazenar cache de respostas e mantém a ch
 
 ## Integridade da página do celular
 
-A página `public/index.html` fixa o hash SRI (sha384) de `protocol.js` e `phone.js`. Ao alterar um desses arquivos, recalcule o hash (por exemplo `openssl dgst -sha384 -binary public/protocol.js | openssl base64 -A`) e atualize o atributo `integrity`; `npm test` (`test/integrity.test.js`) falha enquanto houver divergência. Nunca publique com esse teste falhando: o navegador recusaria o módulo e a página do celular deixaria de funcionar.
+A página `public/index.html` fixa o hash SRI (sha384) de `protocol.js` e `phone.js`. Ao alterar um desses arquivos, recalcule o hash (por exemplo `openssl dgst -sha384 -binary public/protocol.js | openssl base64 -A`) e atualize o atributo `integrity`; `npm test` (`test/integrity.test.js`) falha enquanto houver divergência. Nunca publique com esse teste falhando: o navegador recusaria o módulo e a página do celular deixaria de funcionar. `node scripts/integrity.mjs` grava os hashes. A fonte e o mascote vão embutidos no HTML, porque a CSP bloqueia carregá-los por URL; `python scripts/embed_assets.py` (fonttools e brotli) os gera a partir dos arquivos do app.
 
 ## TMDb
 

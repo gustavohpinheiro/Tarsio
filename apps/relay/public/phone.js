@@ -2,20 +2,28 @@
 // Copyright (C) 2026 gustavohpinheiro
 
 import { SecureChannel, derivePairSecret, deriveEntryToken, base64url, unbase64url } from './protocol.js';
-const lang = (navigator.language || 'pt').slice(0, 2);
 const words = {
   pt: {
+    subtitle: 'Controle pelo celular', langLabel: 'Idioma',
+    fileLabel: 'Arquivo da lista (.m3u)', fileHint: 'O conteúdo vai cifrado direto para a TV (até 3 MB).', tabFile: 'Arquivo', sendFile: 'Enviar arquivo',
+    needFile: 'Escolha um arquivo .m3u', badFile: 'Este arquivo não é uma lista M3U.', bigFile: 'Arquivo grande demais (máximo 3 MB).',
+    needXtream: 'Informe endereço, usuário e senha.',
+    expired: 'Este pareamento venceu ou foi encerrado.', expiredHelp: 'Na TV, abra o QR de novo e leia com a câmera.',
+    lostHelp: 'Confira a internet do celular e se a TV está ligada.', waiting: 'Enviado. Aguardando a TV confirmar…',
+    noAnswer: 'A TV ainda não respondeu. Confira se ela está ligada, com o Tarsio aberto.',
+    scanHelp: 'O pareamento começa pelo QR que a TV mostra.',
+    nopairTitle: 'Como parear', nopair1: 'Na TV, abra Configurações e escolha parear com o celular.', nopair2: 'Aponte a câmera deste celular para o QR.', nopair3: 'Abra o link que aparecer. Pronto.',
     connecting: 'Conectando…', connected: 'Conectado', disconnected: 'Desconectado; tentando novamente…', scan: 'Leia o QR na TV para parear.',
     notConnected: 'Não conectado', needUrl: 'Informe uma URL M3U', tooFast: 'Muitos comandos; aguarde um instante.',
     remoteTitle: 'Controle remoto', typeTitle: 'Digitar na TV', textLabel: 'Texto para o campo selecionado na TV', sendText: 'Enviar texto',
     textHint: 'Na TV, abra a busca ou selecione um campo de texto antes de enviar.',
-    sourceTitle: 'Adicionar fonte', m3uLabel: 'URL ou conteúdo M3U', m3uUrlLabel: 'URL M3U', sendM3u: 'Enviar M3U',
-    urlLabel: 'Endereço do servidor', userLabel: 'Usuário', passwordLabel: 'Senha', sendXtream: 'Enviar Xtream', forget: 'Esquecer aparelho',
+    sourceTitle: 'Cadastrar lista', m3uLabel: 'URL ou conteúdo M3U', m3uUrlLabel: 'URL M3U', sendM3u: 'Enviar lista',
+    urlLabel: 'Endereço do servidor', userLabel: 'Usuário', passwordLabel: 'Senha', sendXtream: 'Enviar lista', forget: 'Esquecer aparelho',
     up: 'Cima', down: 'Baixo', left: 'Esquerda', right: 'Direita', ok: 'OK', back: 'Voltar', play_pause: 'Reproduzir ou pausar',
     rw: 'Retroceder', ff: 'Avançar', ch_up: 'Canal +', ch_down: 'Canal −',
     'text.ok': 'Texto enviado', 'text.nofield': 'A TV não tem campo de texto ativo. Abra a busca ou selecione um campo.',
     'text.blocked': 'A TV recusou: perfil infantil ou tela de configuração.', 'text.invalid': 'A TV não aceitou o texto.',
-    'source.ok': 'Fonte adicionada na TV', 'source.blocked': 'A TV recusou: perfil infantil.', 'source.invalid': 'A TV não aceita esses dados de fonte.',
+    'source.ok': 'A TV recebeu: lista adicionada', 'source.blocked': 'A TV recusou: perfil infantil.', 'source.invalid': 'A TV não aceita esses dados de fonte.',
     'source.rejected': 'A TV recusou a fonte. Confira os dados.',
     accountTitle: 'Conta Tarsio', accModeLabel: 'Ação', accOptLogin: 'Entrar na conta', accOptCreate: 'Criar conta nova',
     accUserLabel: 'Usuário', accPassLabel: 'Senha', accDeviceLabel: 'Nome desta TV (ex.: Sala)', sendAccount: 'Enviar para a TV',
@@ -25,17 +33,26 @@ const words = {
     'account.rejected': 'Não foi possível concluir na TV.', 'account.invalid': 'Dados da conta inválidos.'
   },
   en: {
+    subtitle: 'Phone control', langLabel: 'Language',
+    fileLabel: 'Playlist file (.m3u)', fileHint: 'The content goes encrypted straight to the TV (up to 3 MB).', tabFile: 'File', sendFile: 'Send file',
+    needFile: 'Choose an .m3u file', badFile: 'This file is not an M3U playlist.', bigFile: 'File too large (3 MB maximum).',
+    needXtream: 'Enter address, username and password.',
+    expired: 'This pairing expired or was ended.', expiredHelp: 'On the TV, open the QR again and scan it with the camera.',
+    lostHelp: 'Check the phone\'s internet and that the TV is on.', waiting: 'Sent. Waiting for the TV to confirm…',
+    noAnswer: 'The TV has not answered yet. Check that it is on, with Tarsio open.',
+    scanHelp: 'Pairing starts with the QR shown by the TV.',
+    nopairTitle: 'How to pair', nopair1: 'On the TV, open Settings and choose to pair with a phone.', nopair2: 'Point this phone\'s camera at the QR.', nopair3: 'Open the link that appears. Done.',
     connecting: 'Connecting…', connected: 'Connected', disconnected: 'Disconnected; retrying…', scan: 'Scan the QR on the TV to pair.',
     notConnected: 'Not connected', needUrl: 'Enter an M3U URL', tooFast: 'Too many commands; wait a moment.',
     remoteTitle: 'Remote control', typeTitle: 'Type on the TV', textLabel: 'Text for the field selected on the TV', sendText: 'Send text',
     textHint: 'On the TV, open search or select a text field before sending.',
-    sourceTitle: 'Add source', m3uLabel: 'M3U URL or content', m3uUrlLabel: 'M3U URL', sendM3u: 'Send M3U',
-    urlLabel: 'Server address', userLabel: 'Username', passwordLabel: 'Password', sendXtream: 'Send Xtream', forget: 'Forget device',
+    sourceTitle: 'Add playlist', m3uLabel: 'M3U URL or content', m3uUrlLabel: 'M3U URL', sendM3u: 'Send playlist',
+    urlLabel: 'Server address', userLabel: 'Username', passwordLabel: 'Password', sendXtream: 'Send playlist', forget: 'Forget device',
     up: 'Up', down: 'Down', left: 'Left', right: 'Right', ok: 'OK', back: 'Back', play_pause: 'Play or pause',
     rw: 'Rewind', ff: 'Fast forward', ch_up: 'Channel +', ch_down: 'Channel −',
     'text.ok': 'Text sent', 'text.nofield': 'The TV has no active text field. Open search or select a field.',
     'text.blocked': 'The TV refused: kids profile or settings screen.', 'text.invalid': 'The TV did not accept the text.',
-    'source.ok': 'Source added on the TV', 'source.blocked': 'The TV refused: kids profile.', 'source.invalid': 'The TV does not accept this source data.',
+    'source.ok': 'The TV got it: playlist added', 'source.blocked': 'The TV refused: kids profile.', 'source.invalid': 'The TV does not accept this source data.',
     'source.rejected': 'The TV refused the source. Check the details.',
     accountTitle: 'Tarsio Account', accModeLabel: 'Action', accOptLogin: 'Sign in', accOptCreate: 'Create new account',
     accUserLabel: 'Username', accPassLabel: 'Password', accDeviceLabel: 'This TV name (e.g. Living Room)', sendAccount: 'Send to TV',
@@ -45,17 +62,26 @@ const words = {
     'account.rejected': 'Could not complete on the TV.', 'account.invalid': 'Invalid account details.'
   },
   es: {
+    subtitle: 'Control desde el móvil', langLabel: 'Idioma',
+    fileLabel: 'Archivo de la lista (.m3u)', fileHint: 'El contenido va cifrado directo a la TV (hasta 3 MB).', tabFile: 'Archivo', sendFile: 'Enviar archivo',
+    needFile: 'Elige un archivo .m3u', badFile: 'Este archivo no es una lista M3U.', bigFile: 'Archivo demasiado grande (máximo 3 MB).',
+    needXtream: 'Introduce dirección, usuario y contraseña.',
+    expired: 'Esta vinculación venció o se cerró.', expiredHelp: 'En la TV, abre el QR otra vez y escanéalo con la cámara.',
+    lostHelp: 'Revisa la conexión del móvil y que la TV esté encendida.', waiting: 'Enviado. Esperando que la TV confirme…',
+    noAnswer: 'La TV aún no respondió. Revisa que esté encendida, con Tarsio abierto.',
+    scanHelp: 'La vinculación empieza con el QR que muestra la TV.',
+    nopairTitle: 'Cómo vincular', nopair1: 'En la TV, abre Ajustes y elige vincular con el móvil.', nopair2: 'Apunta la cámara de este móvil al QR.', nopair3: 'Abre el enlace que aparezca. Listo.',
     connecting: 'Conectando…', connected: 'Conectado', disconnected: 'Desconectado; reconectando…', scan: 'Escanea el QR en la TV para vincular.',
     notConnected: 'Sin conexión', needUrl: 'Introduce una URL M3U', tooFast: 'Demasiados comandos; espera un momento.',
     remoteTitle: 'Control remoto', typeTitle: 'Escribir en la TV', textLabel: 'Texto para el campo seleccionado en la TV', sendText: 'Enviar texto',
     textHint: 'En la TV, abre la búsqueda o selecciona un campo de texto antes de enviar.',
-    sourceTitle: 'Añadir fuente', m3uLabel: 'URL o contenido M3U', m3uUrlLabel: 'URL M3U', sendM3u: 'Enviar M3U',
-    urlLabel: 'Dirección del servidor', userLabel: 'Usuario', passwordLabel: 'Contraseña', sendXtream: 'Enviar Xtream', forget: 'Olvidar dispositivo',
+    sourceTitle: 'Añadir lista', m3uLabel: 'URL o contenido M3U', m3uUrlLabel: 'URL M3U', sendM3u: 'Enviar lista',
+    urlLabel: 'Dirección del servidor', userLabel: 'Usuario', passwordLabel: 'Contraseña', sendXtream: 'Enviar lista', forget: 'Olvidar dispositivo',
     up: 'Arriba', down: 'Abajo', left: 'Izquierda', right: 'Derecha', ok: 'OK', back: 'Volver', play_pause: 'Reproducir o pausar',
     rw: 'Retroceder', ff: 'Avanzar', ch_up: 'Canal +', ch_down: 'Canal −',
     'text.ok': 'Texto enviado', 'text.nofield': 'La TV no tiene un campo de texto activo. Abre la búsqueda o selecciona un campo.',
     'text.blocked': 'La TV lo rechazó: perfil infantil o pantalla de ajustes.', 'text.invalid': 'La TV no aceptó el texto.',
-    'source.ok': 'Fuente añadida en la TV', 'source.blocked': 'La TV lo rechazó: perfil infantil.', 'source.invalid': 'La TV no acepta estos datos de fuente.',
+    'source.ok': 'La TV lo recibió: lista añadida', 'source.blocked': 'La TV lo rechazó: perfil infantil.', 'source.invalid': 'La TV no acepta estos datos de fuente.',
     'source.rejected': 'La TV rechazó la fuente. Revisa los datos.',
     accountTitle: 'Cuenta Tarsio', accModeLabel: 'Acción', accOptLogin: 'Iniciar sesión', accOptCreate: 'Crear cuenta nueva',
     accUserLabel: 'Usuario', accPassLabel: 'Contraseña', accDeviceLabel: 'Nombre de esta TV (ej.: Salón)', sendAccount: 'Enviar a la TV',
@@ -65,23 +91,61 @@ const words = {
     'account.rejected': 'No se pudo completar en la TV.', 'account.invalid': 'Datos de cuenta no válidos.'
   }
 };
-const t = words[lang] || words.pt, $ = id => document.getElementById(id);
-const ids = {
-  remoteTitle: 'remoteTitle', typeTitle: 'typeTitle', textLabel: 'textLabel', sendText: 'sendText', textHint: 'textHint',
-  sourceTitle: 'sourceTitle', m3uLabel: 'm3uLabel', sendM3u: 'sendM3u', urlLabel: 'urlLabel', userLabel: 'userLabel', passwordLabel: 'passwordLabel', sendXtream: 'sendXtream',
-  accountTitle: 'accountTitle', accModeLabel: 'accModeLabel', accOptLogin: 'accOptLogin', accOptCreate: 'accOptCreate', accUserLabel: 'accUserLabel', accPassLabel: 'accPassLabel', accDeviceLabel: 'accDeviceLabel', sendAccount: 'sendAccount',
-  forget: 'forget'
-};
-for (const [key, id] of Object.entries(ids)) { const el = $(id); if (el) el.textContent = t[key]; }
-document.querySelectorAll('[data-i18n]').forEach(el => { el.textContent = t[el.dataset.i18n]; });
-document.querySelectorAll('[data-i18n-label]').forEach(el => el.setAttribute('aria-label', t[el.dataset.i18nLabel]));
-document.documentElement.lang = words[lang] ? lang : 'pt';
+const $ = id => document.getElementById(id);
+const LANG_STORE = 'tarsio.lang.choice';
+const HTML_LANG = { pt: 'pt-BR', en: 'en', es: 'es' };
+// The saved choice wins, then the first known browser language, then English.
+function detectLang() {
+  let saved = null;
+  try { saved = localStorage.getItem(LANG_STORE); } catch { /* private mode */ }
+  if (words[saved]) return saved;
+  const list = navigator.languages?.length ? navigator.languages : [navigator.language || ''];
+  for (const tag of list) { const primary = String(tag).toLowerCase().split('-')[0]; if (words[primary]) return primary; }
+  return 'en';
+}
+let lang = detectLang(), t = words[lang];
+const TEXT_IDS = ['subtitle', 'remoteTitle', 'typeTitle', 'textLabel', 'sendText', 'textHint', 'sourceTitle', 'urlLabel', 'userLabel', 'passwordLabel', 'sendXtream',
+  'sendM3u', 'tabFile', 'fileLabel', 'fileHint', 'sendFile', 'nopairTitle', 'nopair1', 'nopair2', 'nopair3',
+  'accountTitle', 'accModeLabel', 'accOptLogin', 'accOptCreate', 'accUserLabel', 'accPassLabel', 'accDeviceLabel', 'sendAccount', 'forget'];
+let current = { key: '', kind: 'wait', help: '' };
+function paint() {
+  for (const id of TEXT_IDS) { const el = $(id); if (el) el.textContent = t[id]; }
+  const m3uLabel = $('m3uLabel'); if (m3uLabel) m3uLabel.textContent = pair && !pair.upload ? t.m3uUrlLabel : t.m3uLabel;
+  document.querySelectorAll('[data-i18n]').forEach(el => { el.textContent = t[el.dataset.i18n]; });
+  document.querySelectorAll('[data-i18n-label]').forEach(el => el.setAttribute('aria-label', t[el.dataset.i18nLabel]));
+  $('lang').value = lang; $('lang').setAttribute?.('aria-label', t.langLabel);
+  document.documentElement.lang = HTML_LANG[lang];
+  render();
+}
+function render() {
+  if (current.key) $('status').textContent = t[current.key];
+  $('help').textContent = current.help ? t[current.help] : '';
+  const card = $('state'); if (card) card.dataset.kind = current.kind;
+}
+// `key` names a translated string so a language change can repaint what is on screen.
+function status(key, kind = 'wait', help = '') { current = { key, kind, help }; render(); }
+function help(key) { current.help = key; render(); }
+// Without a usable pairing there is nothing to control: show how to pair instead.
+function paired(on) { const nopair = $('nopair'), controls = $('controls'); if (nopair) nopair.hidden = on; if (controls) controls.hidden = !on; }
+function unpaired(key, helpKey) { status(key, key === 'scan' ? 'wait' : 'err', helpKey); paired(false); }
+// The CSP blocks fonts and images by URL, so both are embedded as data and drawn from bytes.
+function decorate() {
+  const bytes = id => { const text = ($(id)?.textContent || '').trim(); return text ? Uint8Array.from(atob(text), c => c.charCodeAt(0)) : null; };
+  const font = bytes('asset-font');
+  if (font && typeof FontFace === 'function') new FontFace('Tarsio Rounded', font.buffer, { weight: '400 800' }).load().then(face => document.fonts.add(face)).catch(() => {});
+  const mascot = bytes('asset-mascot');
+  if (mascot && typeof createImageBitmap === 'function') createImageBitmap(new Blob([mascot], { type: 'image/png' })).then(image => {
+    for (const id of ['mascot', 'mascotLarge']) {
+      const canvas = $(id), scale = Math.min(canvas.width / image.width, canvas.height / image.height);
+      canvas.getContext('2d').drawImage(image, (canvas.width - image.width * scale) / 2, (canvas.height - image.height * scale) / 2, image.width * scale, image.height * scale);
+    }
+  }).catch(() => {});
+}
 const STORE = 'tarsio.relay.pair.v1', TTL = 90 * 86400000, LIMIT = 100, STALE_KEY_MS = 3000;
 let pair, channel, token, ws, timer, retry, delay = 1000, sendQueue = Promise.resolve(), receiveQueue = Promise.resolve(), stopped = false;
-let connectedAt = 0, keySeq = 0, pendingText = null;
+let connectedAt = 0, keySeq = 0, pendingText = null, awaiting;
 const sent = [];
 let queued = 0;
-function status(text) { $('status').textContent = text; }
 function save() { localStorage.setItem(STORE, JSON.stringify(pair)); }
 function makeChannel() {
   return new SecureChannel(unbase64url(pair.secret), 'phone', { received: pair.received, onReceive: received => { if (pair) { pair.received = received; save(); } } });
@@ -99,11 +163,17 @@ async function initialize() {
     pair = { room, secret: base64url(await derivePairSecret(seed)), created: Date.now(), upload: hash.get('file') === '1' }; save();
   } else {
     try { pair = JSON.parse(localStorage.getItem(STORE)); } catch { pair = null; }
-    if (!pair || !pair.created || Date.now() - pair.created >= TTL) { localStorage.removeItem(STORE); status(t.scan); return; }
+    if (!pair || !pair.created || Date.now() - pair.created >= TTL) {
+      const had = Boolean(pair);
+      pair = null; localStorage.removeItem(STORE);
+      unpaired(had ? 'expired' : 'scan', had ? 'expiredHelp' : 'scanHelp'); return;
+    }
   }
   // Replay counters of TV frames (acknowledgements) survive reloads like the TV's own.
   channel = makeChannel();
-  if (!pair.upload) { $('m3uLabel').textContent = t.m3uUrlLabel; $('m3u').rows = 1; $('m3u').inputMode = 'url'; }
+  if (pair.upload) $('tabFile').hidden = false;
+  else { $('m3uLabel').textContent = t.m3uUrlLabel; $('m3u').rows = 1; $('m3u').inputMode = 'url'; }
+  paired(true);
   token = await deriveEntryToken(unbase64url(pair.secret));
   connect();
 }
@@ -111,10 +181,10 @@ function connect() {
   if (stopped || document.hidden) return;
   clearTimeout(retry);
   if (ws && ws.readyState < 2) return;
-  status(t.connecting);
+  status('connecting');
   const url = new URL('/room/' + encodeURIComponent(pair.room), location.href);
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'; url.searchParams.set('role', 'phone');
-  if (Date.now() - pair.created >= TTL) { stopped = true; localStorage.removeItem(STORE); status(t.scan); return; }
+  if (Date.now() - pair.created >= TTL) { stopped = true; localStorage.removeItem(STORE); unpaired('expired', 'expiredHelp'); return; }
   const socket = ws = new WebSocket(url, token); socket.binaryType = 'arraybuffer';
   let lastPong = Date.now();
   let activeChannel = channel;
@@ -122,7 +192,7 @@ function connect() {
     if (ws !== socket) return;
     delay = 1000; connectedAt = performance.now(); keySeq = 0;
     activeChannel = channel = makeChannel();
-    status(t.connected); link(true);
+    status('connected', 'on'); link(true);
     timer = setInterval(() => { if (socket.readyState === WebSocket.OPEN) { if (Date.now() - lastPong > 70000) socket.close(); else socket.send('ping'); } }, 30000);
   };
   socket.onmessage = event => {
@@ -133,21 +203,25 @@ function connect() {
   };
   socket.onclose = e => {
     if (ws !== socket) return;
-    clearInterval(timer); link(false); pendingText = null;
-    if (e.code === 1008 && (e.reason === 'Revoked' || e.reason === 'Expired')) { stopped = true; pair = null; localStorage.removeItem(STORE); status(t.scan); return; }
-    if (!stopped && !document.hidden) { status(t.disconnected); retry = setTimeout(connect, delay); delay = Math.min(delay * 2, 30000); }
+    clearInterval(timer); clearTimeout(awaiting); link(false); pendingText = null;
+    if (e.code === 1008 && (e.reason === 'Revoked' || e.reason === 'Expired')) { stopped = true; pair = null; localStorage.removeItem(STORE); unpaired('expired', 'expiredHelp'); return; }
+    if (!stopped && !document.hidden) { status('disconnected', 'err', 'lostHelp'); retry = setTimeout(connect, delay); delay = Math.min(delay * 2, 30000); }
   };
 }
 // The TV answers text and source messages with { type: 'ack', of, ok, reason? }; anything else is ignored.
 function acknowledged(message) {
   if (!message || message.type !== 'ack' || (message.of !== 'text' && message.of !== 'source' && message.of !== 'account')) return;
-  const text = t[message.of + '.' + (message.ok === true ? 'ok' : String(message.reason || ''))];
-  status(text || t[message.of + '.invalid']);
+  clearTimeout(awaiting);
+  const key = message.of + '.' + (message.ok === true ? 'ok' : String(message.reason || ''));
+  status(t[key] ? key : message.of + '.invalid', message.ok === true ? 'ok' : 'err');
+  // The TV has the list: do not keep provider credentials on the screen.
+  if (message.ok === true && message.of === 'source') for (const id of ['m3u', 'url', 'username', 'password']) $(id).value = '';
+  if (message.ok === true && message.of === 'text') $('text').value = '';
 }
 // Keys are dropped (not queued) when the per-minute budget is spent or they waited too long: a stale
 // "up" arriving seconds later would move the TV focus unexpectedly. Pending text uses latest-wins.
 function send(message, key = false) {
-  if (!ws || ws.readyState !== WebSocket.OPEN || !channel) { status(t.notConnected); return; }
+  if (!ws || ws.readyState !== WebSocket.OPEN || !channel) { status('notConnected', 'err', 'lostHelp'); return; }
   const activeWs = ws, activeChannel = channel;
   const isText = message && message.type === 'text';
   if (isText) {
@@ -158,8 +232,14 @@ function send(message, key = false) {
     pendingText = { message, ws: activeWs, channel: activeChannel };
   }
   const at = performance.now();
-  if (key && budget() + queued >= LIMIT) { status(t.tooFast); return; }
+  if (key && budget() + queued >= LIMIT) { status('tooFast', 'err'); return; }
   const payload = key ? { ...message, seq: ++keySeq, at: Math.max(0, at - connectedAt) } : message;
+  if (!key) {
+    // Every non-key message is acknowledged by the TV; say what is going on until it is.
+    clearTimeout(awaiting);
+    help('waiting');
+    awaiting = setTimeout(() => help('noAnswer'), 15000);
+  }
   queued++;
   sendQueue = sendQueue.then(async () => {
     if (key && performance.now() - at > STALE_KEY_MS) return;
@@ -180,22 +260,47 @@ function send(message, key = false) {
       if (ws !== activeWs || channel !== activeChannel || ws.readyState !== WebSocket.OPEN || !pair) throw Error('closed');
       activeWs.send(frame); sent.push(Date.now());
     }
-  }).catch(() => { if (!stopped && ws === activeWs) status(t.disconnected); }).then(() => { queued--; });
+  }).catch(() => { if (!stopped && ws === activeWs) status('disconnected', 'err', 'lostHelp'); }).then(() => { queued--; });
 }
 document.querySelectorAll('[data-key]').forEach(el => el.addEventListener('click', () => send({ type: 'key', key: el.dataset.key }, true)));
 const sendText = () => send({ type: 'text', text: $('text').value });
 $('sendText').onclick = sendText;
 $('text').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); sendText(); } });
-$('sendM3u').onclick = () => { const value = $('m3u').value; if (!pair?.upload && !/^https?:\/\//i.test(value)) { status(t.needUrl); return; } send({ type: 'source', kind: 'm3u', value }); };
-$('sendXtream').onclick = () => send({ type: 'source', kind: 'xtream', url: $('url').value, username: $('username').value, password: $('password').value });
+$('sendM3u').onclick = () => { const value = $('m3u').value.trim(); if (!value || (!pair?.upload && !/^https?:\/\//i.test(value))) { status('needUrl', 'err'); return; } send({ type: 'source', kind: 'm3u', value }); };
+const MAX_FILE = 3 * 1024 * 1024;
+$('sendFile').onclick = async () => {
+  const file = $('file').files?.[0];
+  if (!file) { status('needFile', 'err'); return; }
+  if (file.size > MAX_FILE) { status('bigFile', 'err'); return; }
+  const value = (await file.text()).replace(/^\uFEFF/, '');
+  if (!value.trimStart().startsWith('#EXTM3U')) { status('badFile', 'err'); return; }
+  send({ type: 'source', kind: 'm3u', value });
+};
+const PANES = { tabM3u: 'paneM3u', tabXtream: 'paneXtream', tabFile: 'paneFile' };
+for (const tab of Object.keys(PANES)) $(tab).onclick = () => {
+  for (const [id, pane] of Object.entries(PANES)) { $(id).setAttribute('aria-pressed', String(id === tab)); $(pane).hidden = id !== tab; }
+};
+$('sendXtream').onclick = () => {
+  const url = $('url').value.trim(), username = $('username').value, password = $('password').value;
+  if (!url || !username || !password) { status('needXtream', 'err'); return; }
+  send({ type: 'source', kind: 'xtream', url, username, password });
+};
 if ($('sendAccount')) $('sendAccount').onclick = () => {
   const op = ($('accOp')?.value === 'create') ? 'create' : 'login';
   const username = ($('accUser')?.value || '').trim();
   const password = $('accPass')?.value || '';
   const deviceName = ($('accDevice')?.value || '').trim();
-  if (!username || !password || (op === 'create' && !deviceName)) { status(t.needAccountFields); return; }
+  if (!username || !password || (op === 'create' && !deviceName)) { status('needAccountFields', 'err'); return; }
   send({ type: 'account', op, username, password, ...(deviceName ? { deviceName } : {}) });
 };
-$('forget').onclick = () => { stopped = true; clearTimeout(retry); clearInterval(timer); pendingText = null; channel = null; localStorage.removeItem(STORE); pair = null; link(false); if (ws) ws.close(); status(t.scan); };
+$('forget').onclick = () => { stopped = true; clearTimeout(retry); clearInterval(timer); pendingText = null; channel = null; localStorage.removeItem(STORE); pair = null; link(false); clearTimeout(awaiting); if (ws) ws.close(); unpaired('scan', 'scanHelp'); };
 document.addEventListener('visibilitychange', () => { if (document.hidden) { if (ws) ws.close(); } else if (pair && !stopped && (!ws || ws.readyState > 1)) connect(); });
-initialize().catch(() => status(t.scan));
+$('lang').onchange = () => {
+  if (!words[$('lang').value]) return;
+  lang = $('lang').value; t = words[lang];
+  try { localStorage.setItem(LANG_STORE, lang); } catch { /* private mode */ }
+  paint();
+};
+paint();
+decorate();
+initialize().catch(() => unpaired('scan', 'scanHelp'));

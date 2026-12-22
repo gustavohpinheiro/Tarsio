@@ -7,10 +7,10 @@ import { SecureChannel, base64url, randomBytes, derivePairSecret, deriveEntryTok
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.resetModules(); });
 
-async function load(language = 'en') {
+async function load(language = 'en', { languages, choice, upload = false, hash = true } = {}) {
   vi.stubGlobal('crypto', webcrypto);
   const seed = randomBytes(32), room = base64url(randomBytes(24));
-  const page = new URL('https://relay.example/#room=' + room + '&key=' + base64url(seed));
+  const page = new URL('https://relay.example/' + (hash ? '#room=' + room + '&key=' + base64url(seed) + (upload ? '&file=1' : '') : ''));
   const elements = new Map(), keys = [], linked = [];
   const element = id => { if (!elements.has(id)) elements.set(id, { value: '', textContent: '', dataset: {}, setAttribute() {}, addEventListener(type, fn) { this[type] = fn; } }); return elements.get(id); };
   for (const key of ['up', 'ok', 'back', 'play_pause', 'ch_up']) keys.push({ dataset: { key }, addEventListener(type, fn) { this.click = fn; } });
@@ -23,7 +23,8 @@ async function load(language = 'en') {
   }
   const query = selector => selector === '[data-key]' ? keys : selector === '[data-needs-link]' ? linked : [];
   const documentStub = { hidden: false, documentElement: {}, getElementById: element, querySelectorAll: query, addEventListener() {} };
-  vi.stubGlobal('navigator', { language });
+  vi.stubGlobal('navigator', { language, languages });
+  if (choice) saved.set('tarsio.lang.choice', choice);
   vi.stubGlobal('location', page);
   vi.stubGlobal('history', { replaceState: vi.fn() });
   vi.stubGlobal('document', documentStub);
@@ -31,7 +32,7 @@ async function load(language = 'en') {
   vi.stubGlobal('WebSocket', FakeSocket);
   for (let i = 0; i < 3; i++) linked.push({ disabled: false });
   await import('../public/phone.js');
-  await vi.waitFor(() => expect(sockets.length).toBe(1));
+  if (hash) await vi.waitFor(() => expect(sockets.length).toBe(1));
   return { seed, element, keys, sockets, linked, saved, tv: async () => new SecureChannel(await derivePairSecret(seed), 'tv') };
 }
 async function open(ctx) { ctx.sockets[0].readyState = 1; ctx.sockets[0].onopen(); await Promise.resolve(); }
@@ -198,4 +199,71 @@ it('sends encrypted account create/login credentials and renders TV ack', async 
     ctx.sockets[0].onmessage({ data: frame });
   }
   await vi.waitFor(() => expect(ctx.element('status').textContent).toContain('Credenciais enviadas'));
+});
+
+it('picks the saved language, then the browser list, then English, and repaints on change', async () => {
+  expect((await load('de-DE', { hash: false })).element('status').textContent).toBe('Scan the QR on the TV to pair.');
+  vi.resetModules();
+  expect((await load('fr', { hash: false, languages: ['fr-FR', 'es-AR'] })).element('status').textContent).toContain('Escanea el QR');
+  vi.resetModules();
+  const ctx = await load('es-ES', { hash: false, choice: 'pt' });
+  expect(document.documentElement.lang).toBe('pt-BR');
+  expect(ctx.element('status').textContent).toBe('Leia o QR na TV para parear.');
+  ctx.element('lang').value = 'en'; ctx.element('lang').onchange();
+  expect(ctx.element('status').textContent).toBe('Scan the QR on the TV to pair.');
+  expect(ctx.saved.get('tarsio.lang.choice')).toBe('en');
+});
+
+it('shows how to pair instead of dead controls, and says when the QR expired', async () => {
+  const none = await load('en', { hash: false });
+  expect(none.element('controls').hidden).toBe(true);
+  expect(none.element('nopair').hidden).toBe(false);
+  vi.resetModules();
+  const ctx = await load();
+  await open(ctx);
+  expect(ctx.element('controls').hidden).toBe(false);
+  ctx.sockets[0].onclose({ code: 1008, reason: 'Expired' });
+  expect(ctx.element('status').textContent).toBe('This pairing expired or was ended.');
+  expect(ctx.element('help').textContent).toContain('open the QR again');
+  expect(ctx.element('controls').hidden).toBe(true);
+});
+
+it('asks for complete Xtream data before sending', async () => {
+  const ctx = await load();
+  await open(ctx);
+  ctx.element('url').value = 'http://vod.invalid';
+  ctx.element('sendXtream').onclick();
+  expect(ctx.element('status').textContent).toBe('Enter address, username and password.');
+  expect(ctx.sockets[0].sent).toHaveLength(0);
+});
+
+it('sends a chosen playlist file as the same encrypted m3u message, and waits for the TV', async () => {
+  const ctx = await load('en', { upload: true });
+  await open(ctx);
+  const file = text => ({ size: text.length, text: async () => text });
+  ctx.element('file').files = [file('<html>')];
+  await ctx.element('sendFile').onclick();
+  expect(ctx.element('status').textContent).toBe('This file is not an M3U playlist.');
+  ctx.element('file').files = [{ size: 4 * 1024 * 1024, text: async () => '#EXTM3U' }];
+  await ctx.element('sendFile').onclick();
+  expect(ctx.element('status').textContent).toContain('too large');
+  ctx.element('file').files = [file('\uFEFF#EXTM3U\n#EXTINF:-1,Test\nhttp://a.invalid/1')];
+  await ctx.element('sendFile').onclick();
+  await vi.waitFor(() => expect(ctx.sockets[0].sent.length).toBe(1));
+  expect(ctx.element('help').textContent).toContain('Waiting for the TV');
+  const tv = await ctx.tv();
+  expect(await tv.decrypt(ctx.sockets[0].sent[0])).toEqual({ type: 'source', kind: 'm3u', value: '#EXTM3U\n#EXTINF:-1,Test\nhttp://a.invalid/1' });
+  for (const frame of await tv.encrypt({ type: 'ack', of: 'source', ok: true })) ctx.sockets[0].onmessage({ data: frame });
+  await vi.waitFor(() => expect(ctx.element('status').textContent).toBe('The TV got it: playlist added'));
+  expect(ctx.element('help').textContent).toBe('');
+});
+
+it('tells the person when the TV does not answer', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  const ctx = await load();
+  await open(ctx);
+  ctx.element('m3u').value = 'https://tv.invalid/a.m3u';
+  ctx.element('sendM3u').onclick();
+  vi.advanceTimersByTime(15000);
+  expect(ctx.element('help').textContent).toContain('has not answered');
 });
