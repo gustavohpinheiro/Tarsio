@@ -360,7 +360,7 @@ export class LiveScreen extends MainScreen {
 
     const binding = this.ctx.epg.channelBinding(it.id);
     if (binding) {
-      const rule = binding.rule || binding.method || 'normalized';
+      const rule = binding.manual ? 'manual' : binding.rule || binding.method || 'name';
       const ruleLabel = tr('epg.rule_' + rule);
       const srcLabel = binding.source_name ? ` · ${binding.source_name}` : '';
       this.epgBox.appendChild(

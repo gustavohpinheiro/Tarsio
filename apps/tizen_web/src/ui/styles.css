@@ -2138,6 +2138,8 @@ body.has-player .status-bar { display: none; }
 }
 .epg-pick-btn {
   margin-top: 10px;
+  color: var(--text);
+  font-family: inherit;
   font-size: 20px;
   padding: 8px 16px;
   height: auto;
