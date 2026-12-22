@@ -229,6 +229,29 @@ function openIndex(wasm: WasmCore, envelope: AccountEnvelope, dekB64: string): A
   return { v: bound.index.v, devices: bound.index.devices.filter((d) => d.id !== INDEX_PROBE_ID) };
 }
 
+/** Abre a sessão a partir do que foi guardado neste navegador (sem a senha). */
+export async function restorePanelSession(
+  wasm: WasmCore,
+  relayUrl: string,
+  saved: { accountId: string; writeToken: string; dekB64: string; username: string }
+): Promise<PanelSession> {
+  const remote = await fetchAccount(relayUrl, saved.accountId, saved.writeToken);
+  const session: PanelSession = {
+    relayUrl,
+    accountId: saved.accountId,
+    writeToken: saved.writeToken,
+    dekB64: saved.dekB64,
+    username: saved.username,
+    envelope: remote.envelope,
+    accountVersion: remote.version,
+    index: openIndex(wasm, remote.envelope, saved.dekB64),
+    drawers: {},
+    maxSeenClocks: readPersistedClocks(saved.accountId),
+  };
+  await refreshAllDrawers(wasm, session, remote.drawers);
+  return session;
+}
+
 /** Recarrega o índice (as TVs podem ter entrado desde o login) e o conteúdo de cada aparelho. */
 export async function refreshPanelSession(wasm: WasmCore, session: PanelSession): Promise<void> {
   const remote = await fetchAccount(session.relayUrl, session.accountId, session.writeToken);

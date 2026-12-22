@@ -13,6 +13,7 @@ import {
   type WasmCore,
 } from '../api';
 import { t } from '../i18n';
+import { forgetSession } from '../remember';
 import { go, rerender, resetSession, run, setBanner, state } from '../state';
 import { button, confirmDialog, field, h } from '../ui';
 import { strengthMeter } from './auth';
@@ -42,6 +43,7 @@ export function accountView(wasm: WasmCore, session: PanelSession): HTMLElement 
     }
     void run(t('common.saving'), async () => {
       await changePanelPassword(wasm, session, value);
+      await forgetSession();
       delete state.form['acc.pw'];
       delete state.form['acc.pw2'];
       return t('account.pw_changed');
@@ -54,7 +56,7 @@ export function accountView(wasm: WasmCore, session: PanelSession): HTMLElement 
       return run(t('common.saving'), async () => {
         const res = await rotateRecoveryCodePanel(wasm, session);
         state.form['rec.ack'] = '';
-        state.pendingRecovery = { code: res.recoveryCode, session };
+        state.pendingRecovery = { code: res.recoveryCode, session, remember: false };
         return t('account.rec_rotated');
       });
     });
@@ -79,6 +81,7 @@ export function accountView(wasm: WasmCore, session: PanelSession): HTMLElement 
       if (!ok) return;
       return run(t('common.saving'), async () => {
         await deleteAccountFromPanel(session);
+        await forgetSession();
         resetSession();
         return t('account.deleted');
       });

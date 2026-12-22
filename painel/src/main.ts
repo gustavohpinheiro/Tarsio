@@ -2,9 +2,10 @@
 // Copyright (C) 2026 gustavohpinheiro
 
 import './styles.css';
-import { configuredRelayUrl, type WasmCore } from './api';
+import { configuredRelayUrl, restorePanelSession, type WasmCore } from './api';
 import { detectLang, setLang, t } from './i18n';
-import { go, rerender, resetSession, setBanner, setRefreshWasm, setRenderer, state, type Page } from './state';
+import { forgetSession, loadRememberedSession, rememberSupported } from './remember';
+import { errorText, go, rerender, resetSession, setBanner, setRefreshWasm, setRenderer, state, type Page } from './state';
 import { button, h, icon, type IconName } from './ui';
 import { accountView, privacyContent, publicPrivacyView } from './views/account';
 import { authView, recoveryView } from './views/auth';
@@ -47,6 +48,7 @@ const NAV: { page: Page; icon: IconName; key: string }[] = [
 ];
 
 async function signOut(): Promise<void> {
+  await forgetSession();
   resetSession();
   state.banner = null;
   rerender();
@@ -151,9 +153,38 @@ export async function render(): Promise<void> {
   }
 }
 
+/** Reabre a sessão guardada por "Continuar conectado", se houver. */
+export async function restoreRemembered(): Promise<void> {
+  const relayUrl = configuredRelayUrl();
+  state.rememberSupported = await rememberSupported();
+  if (!state.rememberSupported || !relayUrl) return;
+  const saved = await loadRememberedSession();
+  if (!saved) return;
+  state.remember = true;
+  const root = document.getElementById('app');
+  if (root) {
+    root.innerHTML = '';
+    root.appendChild(splash(t('app.restoring')));
+  }
+  try {
+    state.session = await restorePanelSession(await getWasm(), relayUrl, saved);
+  } catch (e) {
+    // Senha trocada em outro lugar (ou conta apagada): o registro não serve mais.
+    if (e instanceof Error && e.message === 'auth.invalid_cred') {
+      await forgetSession();
+      state.remember = false;
+      state.banner = { kind: 'err', text: t('auth.session_ended') };
+    } else {
+      state.banner = { kind: 'err', text: errorText(e) };
+    }
+  }
+}
+
 async function boot(): Promise<void> {
   const live = h('div', { id: 'live', class: 'sr-only', 'aria-live': 'polite', role: 'status' });
   document.body.appendChild(live);
+  await render();
+  await restoreRemembered();
   await render();
 }
 

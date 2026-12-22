@@ -13,6 +13,7 @@ import {
   type WasmCore,
 } from '../api';
 import { t } from '../i18n';
+import { forgetSession, rememberSession } from '../remember';
 import { go, rerender, run, setBanner, state, type AuthTab } from '../state';
 import { button, field, h, icon, segmented } from '../ui';
 import { banner, brand, languagePicker, mascotUrl } from './common';
@@ -37,7 +38,18 @@ export function strengthMeter(wasm: WasmCore, pwInput: HTMLInputElement, userInp
   return h('div', { class: 'strength' }, h('div', { class: 'meter', 'aria-hidden': 'true' }, fill), label);
 }
 
-async function enter(session: PanelSession): Promise<void> {
+/** Guarda ou apaga a sessão conforme a caixa marcada na entrada. */
+async function applyRemember(session: PanelSession, remember: boolean): Promise<void> {
+  try {
+    if (remember) await rememberSession(session);
+    else await forgetSession();
+  } catch {
+    /* sem espaço ou em modo privado: a sessão segue só na memória */
+  }
+}
+
+async function enter(session: PanelSession, remember: boolean): Promise<void> {
+  await applyRemember(session, remember);
   state.session = session;
   state.form = {};
   state.page = 'tvs';
@@ -59,15 +71,17 @@ function submit(wasm: WasmCore, relayUrl: string): void {
     const strength = JSON.parse(wasm.account_password_strength(password, username)) as PasswordStrength;
     if (!strength.accepted) return fail('auth.weak');
   }
+  const remember = state.rememberSupported && state.remember;
   void run(t(`auth.working_${tab}`), async () => {
     try {
       if (tab === 'create') {
         const created = await createAccountFromPanel(wasm, relayUrl, username, password);
-        state.pendingRecovery = { code: created.recoveryCode, session: created.session };
+        state.pendingRecovery = { code: created.recoveryCode, session: created.session, remember };
       } else if (tab === 'signin') {
-        await enter(await signInPanel(wasm, relayUrl, username, password));
+        await enter(await signInPanel(wasm, relayUrl, username, password), remember);
       } else {
-        await enter(await recoverPanelAccount(wasm, relayUrl, code, username, password));
+        await forgetSession();
+        await enter(await recoverPanelAccount(wasm, relayUrl, code, username, password), remember);
       }
     } catch (e) {
       // Na recuperação, "conta não encontrada" significa código errado.
@@ -105,6 +119,7 @@ function authForm(wasm: WasmCore, relayUrl: string): HTMLElement {
   });
   const pw2 = tab !== 'signin' ? field(state.form, 'auth.pw2', t('auth.password_confirm'), { type: 'password', autocomplete: 'new-password' }) : null;
 
+  const remember = state.rememberSupported ? rememberBox() : null;
 
   const link =
     tab === 'signin'
@@ -133,6 +148,7 @@ function authForm(wasm: WasmCore, relayUrl: string): HTMLElement {
     pw.el,
     tab !== 'signin' ? strengthMeter(wasm, pw.input, user.input) : null,
     pw2?.el,
+    remember,
     h('button', { type: 'submit', id: 'auth-submit', class: 'btn primary wide', disabled: !relayUrl, text: t(`auth.${tab}`) }),
     link
   );
@@ -141,6 +157,20 @@ function authForm(wasm: WasmCore, relayUrl: string): HTMLElement {
     submit(wasm, relayUrl);
   });
   return h('fieldset', { class: 'plain', disabled: Boolean(state.busy) }, form);
+}
+
+function rememberBox(): HTMLElement {
+  const box = h('input', { type: 'checkbox', id: 'remember', 'aria-describedby': 'remember-warn' });
+  box.checked = state.remember;
+  box.addEventListener('change', () => {
+    state.remember = box.checked;
+  });
+  return h(
+    'div',
+    { class: 'check-block' },
+    h('label', { class: 'check', for: 'remember' }, box, h('span', { text: t('auth.remember') })),
+    h('p', { class: 'hint', id: 'remember-warn', text: t('auth.remember_warn') })
+  );
 }
 
 export function authView(wasm: WasmCore, relayUrl: string): HTMLElement {
@@ -178,14 +208,14 @@ export function recoveryView(): HTMLElement {
   const ack = h('input', { type: 'checkbox', id: 'ack' });
   ack.checked = state.form['rec.ack'] === '1';
   const done = button(t('recovery.enter'), () => {
-    const { session } = pending;
+    const { session, remember } = pending;
     state.pendingRecovery = null;
     if (state.session) {
       state.banner = null;
       rerender();
       return;
     }
-    void run(t('common.loading'), () => enter(session));
+    void run(t('common.loading'), () => enter(session, remember));
   }, { kind: 'primary', id: 'rec-continue', disabled: !ack.checked });
   done.className = 'btn primary wide';
   ack.addEventListener('change', () => {

@@ -18,7 +18,7 @@ export const state: {
   authTab: AuthTab;
   page: Page;
   session: PanelSession | null;
-  pendingRecovery: { code: string; session: PanelSession } | null;
+  pendingRecovery: { code: string; session: PanelSession; remember: boolean } | null;
   selectedTvId: string;
   history: { items: DrawerHistoryEntry[]; loading: boolean };
   banner: Banner | null;
@@ -26,6 +26,8 @@ export const state: {
   addingTv: boolean;
   /** Valores dos formulários, para não se perderem quando a tela é redesenhada. */
   form: Record<string, string>;
+  remember: boolean;
+  rememberSupported: boolean;
 } = {
   authTab: 'signin',
   page: 'tvs',
@@ -37,6 +39,8 @@ export const state: {
   busy: null,
   addingTv: false,
   form: {},
+  remember: false,
+  rememberSupported: false,
 };
 
 let renderer: () => void = () => undefined;
@@ -94,6 +98,7 @@ export function resetSession(): void {
   state.selectedTvId = '';
   state.addingTv = false;
   state.history = { items: [], loading: false };
+  state.remember = false;
 }
 
 export function go(page: Page): void {
