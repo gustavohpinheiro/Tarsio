@@ -239,13 +239,17 @@ function storage(): Storage | null {
   }
 }
 
-/** Escolha salva; senão o idioma do navegador. */
+/** Escolha salva; senão o primeiro idioma conhecido do navegador; senão inglês. */
 export function detectLang(): Lang {
   const saved = storage()?.getItem(CHOICE_KEY);
   if (saved === 'pt' || saved === 'en' || saved === 'es') return saved;
-  const nav = (typeof navigator !== 'undefined' ? navigator.language : 'pt').slice(0, 2).toLowerCase();
-  if (nav === 'en' || nav === 'es') return nav;
-  return 'pt';
+  const nav = typeof navigator === 'undefined' ? undefined : navigator;
+  const list = nav?.languages?.length ? nav.languages : nav?.language ? [nav.language] : [];
+  for (const tag of list) {
+    const primary = tag.toLowerCase().split('-')[0];
+    if (primary === 'pt' || primary === 'es' || primary === 'en') return primary;
+  }
+  return 'en';
 }
 
 export function setLang(lang: Lang): void {
