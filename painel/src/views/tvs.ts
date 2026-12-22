@@ -6,6 +6,7 @@
 import {
   addTvDevice,
   fetchDrawerHistory,
+  isUnreadable,
   refreshPanelSession,
   removeTvDevice,
   restoreDrawerHistoryVersion,
@@ -47,7 +48,7 @@ function tvCard(wasm: WasmCore, session: PanelSession, dev: AccountDevice): HTML
   const updated = Math.max(drawer?.updated_at || 0, dev.last_sync_at || 0);
   const lists = payload?.config.sources.length || 0;
   const profiles = payload?.profiles.length || 0;
-  const unreadable = !payload && (drawer?.version || 0) > 0;
+  const unreadable = isUnreadable(session, dev.id);
 
   const remove = async (): Promise<void> => {
     const ok = await confirmDialog({

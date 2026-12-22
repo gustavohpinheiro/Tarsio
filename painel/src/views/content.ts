@@ -6,6 +6,7 @@
 import {
   broadcastSourceToTvs,
   emptyDrawer,
+  isUnreadable,
   saveDrawerPayload,
   transferBetweenTvs,
   type AccountDevice,
@@ -16,7 +17,7 @@ import {
   type WasmCore,
 } from '../api';
 import { t } from '../i18n';
-import { go, rerender, run, setBanner, state } from '../state';
+import { errorText, go, reloadAfterConflict, rerender, run, setBanner, state } from '../state';
 import { button, confirmDialog, emptyState, field, h, icon, segmented, selectField } from '../ui';
 import { mascotUrl, noTv, pageHead, selectedTv, tvPicker } from './common';
 
@@ -28,11 +29,7 @@ function draftFor(session: PanelSession, dev: AccountDevice): DrawerPayload {
 
 const randomId = (prefix: string): string => prefix + Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(36).padStart(2, '0')).join('').slice(0, 10);
 
-/** Conteúdo existente que não carregou não pode ser sobrescrito por um rascunho vazio. */
-function unreadable(session: PanelSession, dev: AccountDevice): boolean {
-  const drawer = session.drawers[dev.id];
-  return Boolean(drawer && !drawer.payload && drawer.version > 0);
-}
+const unreadable = (session: PanelSession, dev: AccountDevice): boolean => isUnreadable(session, dev.id);
 
 function commit(wasm: WasmCore, session: PanelSession, draft: DrawerPayload, done: string, after?: () => void): void {
   void run(t('common.saving'), async () => {
@@ -152,21 +149,38 @@ function addSourceForm(wasm: WasmCore, session: PanelSession, dev: AccountDevice
       return;
     }
     const password = state.form['list.pass'] || '';
+    const username = xtream ? (state.form['list.user'] || '').trim() || null : null;
+    // O id acompanha a mesma lista entre tentativas: repetir depois de uma falha atualiza, não duplica.
+    const signature = JSON.stringify([xtream, listUrl, username]);
+    if (state.form['list.signature'] !== signature) {
+      state.form['list.signature'] = signature;
+      state.form['list.id'] = randomId('p_');
+    }
     const source: ExportedSource = {
-      id: randomId('p_'),
+      id: state.form['list.id'],
       name: listName,
       kind: xtream ? 'xtream' : 'm3u_url',
       url: listUrl,
-      username: xtream ? (state.form['list.user'] || '').trim() || null : null,
+      username,
       secret_required: xtream && !password,
       secret: xtream && password ? password : null,
       refresh_hours: 24,
     };
     const targets = [dev.id, ...others.filter((d) => state.form[`also.${d.id}`] === '1').map((d) => d.id)];
-    void run(t('common.saving'), async () => {
-      await broadcastSourceToTvs(wasm, session, source, targets);
-      for (const key of Object.keys(state.form)) if (/^(list\.(name|url|user|pass)|also\.)/.test(key)) delete state.form[key];
-      return targets.length > 1 ? t('list.sent', targets.length) : t('list.saved');
+    const names = (ids: string[]): string => ids.map((id) => session.index.devices.find((d) => d.id === id)?.name || id).join(', ');
+    void run(t('common.saving'), async (alive) => {
+      const { sent, failed } = await broadcastSourceToTvs(wasm, session, source, targets, alive);
+      if (!alive()) return;
+      if (failed.length) {
+        const reason = errorText(failed[0].error);
+        const where = names(failed.map((f) => f.id));
+        const message = sent.length ? t('list.partial', names(sent), where, reason) : t('list.failed', where, reason);
+        if (failed.some((f) => f.error.message === 'account.conflict')) await reloadAfterConflict();
+        if (alive()) state.banner = { kind: 'err', text: message };
+        return;
+      }
+      for (const key of Object.keys(state.form)) if (/^(list\.(name|url|user|pass|id|signature)|also\.)/.test(key)) delete state.form[key];
+      return sent.length > 1 ? t('list.sent', sent.length) : t('list.saved');
     });
   });
   return form;
@@ -260,7 +274,7 @@ export function profilesView(wasm: WasmCore, session: PanelSession): HTMLElement
   if (!dev) return h('div', null, pageHead(t('profile.heading'), t('profile.sub')), noTv(addTvAction()));
   const profiles = session.drawers[dev.id]?.payload?.profiles || [];
   const name = field(state.form, 'profile.name', t('profile.name'), { maxlength: '24', autocomplete: 'off' });
-  const form = h('form', { class: 'card add-profile', novalidate: true }, h('h2', { text: t('profile.add') }), name.el, h('button', { type: 'submit', class: 'btn primary wide', text: t('profile.add') }));
+  const form = h('form', { class: 'card add-profile', novalidate: true }, h('h2', { text: t('profile.add') }), name.el, h('p', { class: 'hint', text: t('profile.favorites_warn') }), h('button', { type: 'submit', class: 'btn primary wide', text: t('profile.add') }));
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     const value = (state.form['profile.name'] || '').trim();

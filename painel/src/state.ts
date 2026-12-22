@@ -24,6 +24,8 @@ export const state: {
   history: { items: DrawerHistoryEntry[]; loading: boolean };
   banner: Banner | null;
   busy: string | null;
+  /** Muda a cada saída: o que uma ação iniciada antes devolver é descartado. */
+  epoch: number;
   addingTv: boolean;
   /** Valores dos formulários, para não se perderem quando a tela é redesenhada. */
   form: Record<string, string>;
@@ -39,6 +41,7 @@ export const state: {
   history: { items: [], loading: false },
   banner: null,
   busy: null,
+  epoch: 0,
   addingTv: false,
   form: {},
   remember: false,
@@ -67,22 +70,35 @@ export function setBanner(kind: 'ok' | 'err', err: unknown): void {
 }
 
 /** Executa uma ação que fala com o servidor, mostrando o andamento e o resultado. */
-export async function run(label: string, action: () => Promise<string | void>): Promise<void> {
+export async function run(label: string, action: (alive: () => boolean) => Promise<string | void>): Promise<void> {
   if (state.busy) return;
+  const epoch = state.epoch;
+  const alive = (): boolean => state.epoch === epoch;
   state.busy = label;
   state.banner = null;
   rerender();
   try {
-    const done = await action();
-    if (done) setBanner('ok', done);
+    const done = await action(alive);
+    if (done && alive()) setBanner('ok', done);
   } catch (e) {
+    if (!alive()) return;
     setBanner('err', e);
-    if (e instanceof Error && e.message === 'account.conflict' && state.session && wasmForRefresh) {
-      await refreshPanelSession(wasmForRefresh, state.session).catch(() => undefined);
-    }
+    if (e instanceof Error && e.message === 'account.conflict') await reloadAfterConflict();
   } finally {
-    state.busy = null;
-    rerender();
+    if (alive()) {
+      state.busy = null;
+      rerender();
+    }
+  }
+}
+
+/** Depois de um conflito a tela é recarregada; se isso falhar, a mensagem não pode dizer que foi. */
+export async function reloadAfterConflict(): Promise<void> {
+  if (!state.session || !wasmForRefresh) return;
+  try {
+    await refreshPanelSession(wasmForRefresh, state.session);
+  } catch {
+    setBanner('err', new Error('account.conflict_stale'));
   }
 }
 
@@ -93,6 +109,8 @@ export function setRefreshWasm(wasm: WasmCore): void {
 
 /** Volta ao estado de quem não entrou. Os formulários são apagados (guardam senhas). */
 export function resetSession(): void {
+  state.epoch += 1;
+  state.busy = null;
   state.session = null;
   state.pendingRecovery = null;
   state.form = {};

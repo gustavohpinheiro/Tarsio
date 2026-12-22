@@ -10,6 +10,9 @@ export function makeRelayBackend() {
   const drawers = new Map<string, { bytes: Uint8Array; version: number; logical_clock: number; updated_at: number }>();
   const history: { id: number; account_id: string; drawer_id: string; blob: Uint8Array; version: number; logical_clock: number; replaced_at: number; expires_at: number; bytes: number }[] = [];
   let histId = 1;
+  /** `lenient` imita o servidor ainda não republicado (relógio maior passava com base velha). */
+  const faults = { lenient: false, drawerGet: new Set<string>(), drawerPut: new Set<string>(), drawerDelete: new Set<string>() };
+  const down = () => new Response(JSON.stringify({ error: 'x' }), { status: 500 });
 
   const authOf = (h: HeadersInit | undefined): string => {
     const rec = h as Record<string, string> | undefined;
@@ -101,6 +104,7 @@ export function makeRelayBackend() {
 
     const dk = `${id1}:${id2}`;
     if (method === 'GET') {
+      if (faults.drawerGet.has(id2)) return down();
       const d = drawers.get(dk);
       if (!d) return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
       return new Response(d.bytes as unknown as BodyInit, {
@@ -109,23 +113,32 @@ export function makeRelayBackend() {
       });
     }
     if (method === 'PUT') {
+      if (faults.drawerPut.has(id2)) return down();
       const cur = drawers.get(dk);
+      const h = init?.headers as Record<string, string>;
+      const clock = Number(h['X-Logical-Clock'] || 1);
+      const base = Number(h['X-Base-Version'] || 0);
+      // Mesma regra do servidor: a base tem de ser a versão atual (0 = não existe), qualquer que seja o relógio.
+      const stale = base !== (cur ? cur.version : 0);
+      if (stale && (!faults.lenient || (cur && clock <= cur.logical_clock))) {
+        return new Response(JSON.stringify({ error: 'conflict', server_version: cur?.version || 0, server_clock: cur?.logical_clock || 0 }), { status: 409 });
+      }
       if (cur) {
         history.push({ id: histId++, account_id: id1, drawer_id: id2, blob: cur.bytes, version: cur.version, logical_clock: cur.logical_clock, replaced_at: 1004, expires_at: 9999999, bytes: cur.bytes.byteLength });
       }
-      const h = init?.headers as Record<string, string>;
-      const clock = Number(h['X-Logical-Clock'] || 1);
       const nextVer = cur ? cur.version + 1 : 1;
-      drawers.set(dk, { bytes: new Uint8Array(init?.body as Uint8Array), version: nextVer, logical_clock: clock, updated_at: 1005 });
-      return new Response(JSON.stringify({ ok: true, version: nextVer, logical_clock: clock, updated_at: 1005 }), { status: 200 });
+      const nextClock = cur ? Math.max(cur.logical_clock + 1, clock) : Math.max(1, clock);
+      drawers.set(dk, { bytes: new Uint8Array(init?.body as Uint8Array), version: nextVer, logical_clock: nextClock, updated_at: 1005 });
+      return new Response(JSON.stringify({ ok: true, version: nextVer, logical_clock: nextClock, updated_at: 1005 }), { status: 200 });
     }
     if (method === 'DELETE') {
+      if (faults.drawerDelete.has(id2)) return down();
       drawers.delete(dk);
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     }
     return new Response(JSON.stringify({ error: 'bad' }), { status: 400 });
   });
 
-  return { fetchMock, accounts, drawers, history };
+  return { fetchMock, accounts, drawers, history, faults };
 }
 

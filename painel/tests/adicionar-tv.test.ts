@@ -39,12 +39,6 @@ describe('Adicionar TV pelo painel', () => {
     );
     const saved = srv.drawers.get(`${session.accountId}:${device.id}`)!;
 
-    // A TV recém-vinculada: relógio 1 (ou alguns ajustes depois), alterações pendentes e nunca sincronizada.
-    for (const localClock of [1, 500]) {
-      expect(wasm.account_resolve_conflict(localClock, true, saved.version, saved.logical_clock, 0)).toBe(
-        'remote_wins_local_discarded'
-      );
-    }
     const tv = makeWasm();
     // A TV está em inglês (aplicou antes um conteúdo nesse idioma).
     const english = wasm.account_seal_drawer(

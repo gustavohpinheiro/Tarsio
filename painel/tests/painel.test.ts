@@ -11,7 +11,7 @@ import {
   deleteAccountFromPanel,
   fetchDrawerHistory,
   recoverPanelAccount,
-  refreshAllDrawers,
+  refreshPanelSession,
   removeTvDevice,
   restoreDrawerHistoryVersion,
   rotateRecoveryCodePanel,
@@ -20,6 +20,7 @@ import {
   transferBetweenTvs,
   type WasmCore,
 } from '../src/api';
+import { MockEl } from './fake-dom';
 import { makeRelayBackend } from './relay-backend';
 import { setLang, t, TEXTS } from '../src/i18n';
 import { setConfirmForTest, type ConfirmOptions } from '../src/ui';
@@ -66,7 +67,7 @@ describe('Painel estático (wasm + fluxos)', () => {
       headers: { Authorization: `Bearer ${session.writeToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ envelope: nextEnv }),
     });
-    session.envelope = JSON.parse(nextEnv);
+    await refreshPanelSession(wasm, session);
 
     // Salva gaveta da Sala com fonte e favoritos do perfil "Kids"
     await saveDrawerPayload(wasm, session, '23456789ABCDEFGH', {
@@ -103,7 +104,7 @@ describe('Painel estático (wasm + fluxos)', () => {
       { id: 's2', name: 'Filmes', kind: 'xtream', url: 'http://vod.invalid', username: 'u', secret_required: false, secret: 'p' },
       ['23456789ABCDEFGH', '3456789ABCDEFGHJ']
     );
-    expect(sentCount).toBe(2);
+    expect(sentCount.sent).toHaveLength(2);
     expect(signed.drawers['23456789ABCDEFGH'].payload?.config.sources).toHaveLength(2);
     expect(signed.drawers['3456789ABCDEFGHJ'].payload?.config.sources).toHaveLength(1);
 
@@ -185,7 +186,7 @@ describe('Painel estático (wasm + fluxos)', () => {
       headers: { Authorization: `Bearer ${recOk.writeToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ envelope: nextEnv }),
     });
-    recOk.envelope = JSON.parse(nextEnv);
+    await refreshPanelSession(wasm, recOk);
     await saveDrawerPayload(wasm, recOk, '23456789ABCDEFGH', {
       v: 1,
       device_id: '23456789ABCDEFGH',
@@ -200,8 +201,10 @@ describe('Painel estático (wasm + fluxos)', () => {
     const curDrawer = srv.drawers.get(`${recOk.accountId}:23456789ABCDEFGH`)!;
     const savedVer = curDrawer.version;
     const savedClock = curDrawer.logical_clock;
-    curDrawer.logical_clock = 1;
-    await expect(signInPanel(wasm, 'https://relay.invalid', 'bruno.dias', 'nova frase forte quatro')).rejects.toThrow('account.rollback');
+    curDrawer.logical_clock = 0;
+    const regressed = await signInPanel(wasm, 'https://relay.invalid', 'bruno.dias', 'nova frase forte quatro');
+    expect(regressed.drawers['23456789ABCDEFGH']).toMatchObject({ payload: null, error: 'account.rollback' });
+    await expect(saveDrawerPayload(wasm, regressed, '23456789ABCDEFGH', recOk.drawers['23456789ABCDEFGH'].payload!)).rejects.toThrow('tv.unreadable');
     curDrawer.logical_clock = savedClock;
 
     // 409 real em saveDrawerPayload e transferBetweenTvs quando X-Base-Version está defasado
@@ -277,54 +280,6 @@ describe('Painel estático (wasm + fluxos)', () => {
   });
 
   it('renders error banner and enforces confirm prompt before account deletion in main.ts DOM', async () => {
-    class MockEl {
-      focus() {}
-      tagName: string;
-      className = '';
-      textContent = '';
-      private _inner = '';
-      style: Record<string, string> = {};
-      attrs: Record<string, string> = {};
-      children: (MockEl | { textContent: string })[] = [];
-      listeners: Record<string, Array<() => void>> = {};
-      checked = false;
-      disabled = false;
-      value = '';
-      constructor(tag: string) {
-        this.tagName = tag.toUpperCase();
-      }
-      get innerHTML() {
-        return this._inner;
-      }
-      set innerHTML(v: string) {
-        this._inner = v;
-        if (v === '') this.children = [];
-      }
-      setAttribute(k: string, v: string) {
-        this.attrs[k] = v;
-        if (k === 'disabled') this.disabled = true;
-      }
-      appendChild(c: MockEl | { textContent: string }) {
-        this.children.push(c);
-        return c;
-      }
-      addEventListener(ev: string, fn: () => void) {
-        if (!this.listeners[ev]) this.listeners[ev] = [];
-        this.listeners[ev].push(fn);
-      }
-      click() {
-        for (const fn of this.listeners.click || []) fn();
-      }
-      findAll(pred: (e: MockEl) => boolean): MockEl[] {
-        const out: MockEl[] = [];
-        if (pred(this)) out.push(this);
-        for (const c of this.children) {
-          if (c instanceof MockEl) out.push(...c.findAll(pred));
-        }
-        return out;
-      }
-    }
-
     const appRoot = new MockEl('div');
     let appMounted = false;
     vi.stubGlobal('document', {
