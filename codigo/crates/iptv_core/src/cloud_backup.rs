@@ -474,7 +474,7 @@ mod tests {
             },
         ];
         let big_prefs = Preferences {
-            allowed_cleartext_hosts: (0..120).map(|i| format!("host-{i}.invalid")).collect(),
+            allowed_cleartext_hosts: Some((0..120).map(|i| format!("host-{i}.invalid")).collect()),
             ..Default::default()
         };
         let doc = ConfigExport::new_with_secrets(&sources, big_prefs, |s| {

@@ -66,26 +66,21 @@ impl ExportedSource {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Preferências transportadas. Campo ausente não é o mesmo que o valor padrão: quem importa mantém o que já tem
+/// (o painel, por exemplo, não envia guia, reprodução nem hosts liberados). A ausência sobrevive à regravação.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
-    pub ui_language: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui_language: Option<String>,
     /// Ajuste global do EPG, em horas.
-    pub epg_shift_hours: f64,
-    pub playback: PlaybackPrefs,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub epg_shift_hours: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub playback: Option<PlaybackPrefs>,
     /// Hosts com HTTP simples liberados pelo usuário.
-    pub allowed_cleartext_hosts: Vec<String>,
-}
-
-impl Default for Preferences {
-    fn default() -> Self {
-        Self {
-            ui_language: "pt-BR".to_string(),
-            epg_shift_hours: 0.0,
-            playback: PlaybackPrefs::default(),
-            allowed_cleartext_hosts: Vec::new(),
-        }
-    }
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allowed_cleartext_hosts: Option<Vec<String>>,
 }
 
 /// Áudio de um perfil. Os ids de perfil mudam de um aparelho para outro; o nome é o que casa na importação.

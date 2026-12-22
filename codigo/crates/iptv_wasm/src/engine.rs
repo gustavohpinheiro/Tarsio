@@ -7598,7 +7598,10 @@ impl Engine {
                         }
                     }
                     if !self.user.profile_pins.contains_key(&id) || id == self.user.active_profile {
-                        p.audio = dp.audio.filter(|a| !a.is_neutral());
+                        // ausente (o painel não envia) mantém o áudio do aparelho
+                        if let Some(audio) = dp.audio {
+                            p.audio = (!audio.is_neutral()).then_some(audio);
+                        }
                     }
                 }
                 id

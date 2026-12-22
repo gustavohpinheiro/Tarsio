@@ -1409,3 +1409,16 @@ fn audio_por_perfil_no_nucleo_nativo_com_exportacao_remocao_e_regras_de_perfil()
 fn call_web_unlock(e: &Engine, pin: &str) -> bool {
     e.web_call("unlock".into(), format!(r#"["{pin}"]"#)) == "b1"
 }
+
+#[test]
+fn importacao_sem_o_campo_mantem_os_ajustes_do_aparelho() {
+    let dir = tempfile::tempdir().unwrap();
+    let eng = engine(dir.path());
+    eng.set_allowed_cleartext_hosts(vec!["exemplo.invalid".into()]);
+    eng.set_epg_shift_hours(2.0);
+    // gaveta preparada pelo painel: só o idioma vazio
+    eng.import_config(r#"{"version":1,"sources":[],"preferences":{"ui_language":""}}"#.into()).unwrap();
+    let out: serde_json::Value = serde_json::from_str(&eng.export_config().unwrap()).unwrap();
+    assert_eq!(out["preferences"]["epg_shift_hours"], 2.0);
+    assert_eq!(out["preferences"]["allowed_cleartext_hosts"], serde_json::json!(["exemplo.invalid"]));
+}

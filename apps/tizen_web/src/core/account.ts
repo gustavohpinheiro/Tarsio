@@ -114,6 +114,11 @@ export type SyncOutcome =
     }
   | { kind: 'device_removed' };
 
+/** TV que acabou de entrar e não tem nada próprio: o que chegar não sobrescreve nada dela. */
+export function isFreshTv(lastSyncedVersion: number, sourceCount: number, profileCount: number): boolean {
+  return lastSyncedVersion === 0 && sourceCount === 0 && profileCount <= 1;
+}
+
 export function accountRelayBase(base?: string): string {
   return cloudBackupRelayUrl(base);
 }
@@ -179,7 +184,6 @@ function saveLocalSession(store: StoreLike, s: StoredAccountSession, remember?: 
   const keepStored = remember !== undefined ? remember : (s.remembered !== false && memorySession === null);
   const next: StoredAccountSession = {
     ...s,
-    max_seen_clock: Math.max(s.max_seen_clock || 0, s.logical_clock || 0),
     remembered: keepStored,
   };
   if (!keepStored) {
@@ -275,7 +279,6 @@ export function markAccountDirty(raw: EngineApi, store: StoreLike, dirty = true)
   s.dirty = dirty;
   if (dirty) {
     s.logical_clock = Math.max(1, (s.logical_clock || 0) + 1);
-    s.max_seen_clock = Math.max(s.max_seen_clock || 0, s.logical_clock);
   }
   saveLocalSession(store, s);
 }
@@ -675,7 +678,10 @@ export async function syncTvAccountNow(
     return { kind: 'pushed', version: putRes.version || 1, logicalClock: committedClock, devices };
   }
 
-  const lastSeen = Math.max(s.max_seen_clock || 0, s.last_synced_version > 0 ? (s.logical_clock || 0) : 0);
+  // Proteção contra volta atrás: só conta o que já veio do servidor. O contador local sobe a cada ajuste e ninguém o viu
+  // ainda; versões antigas o copiavam para `max_seen_clock`, então com ajuste pendente um valor igual a ele não serve.
+  const seen = s.dirty && s.max_seen_clock === s.logical_clock ? 0 : s.max_seen_clock || 0;
+  const lastSeen = Math.max(seen, !s.dirty && s.last_synced_version > 0 ? (s.logical_clock || 0) : 0);
   if (remoteDrawer.logicalClock < lastSeen) {
     throw new Error('account.rollback');
   }

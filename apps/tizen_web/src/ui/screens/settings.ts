@@ -33,6 +33,7 @@ import {
   createTvAccount,
   evaluateAccountPassword,
   finishTvSignInDevice,
+  isFreshTv,
   isNativeAccountVault,
   readAccountInfo,
   recoverTvAccountByCode,
@@ -147,6 +148,12 @@ export function imdbProgressLines(st: ImdbState): string[] {
     lines.push(tr('imdb.running_match', st.matched, st.needed, matchPct));
   }
   return lines;
+}
+
+/** Aparelho preparado pelo painel e ainda sem TV tem `last_sync_at` zero. */
+export function deviceLabel(device: AccountDeviceEntry): string {
+  const name = device.name + ' (' + device.id.slice(0, 6) + ')';
+  return device.last_sync_at ? name : name + ' · ' + tr('account.awaiting_tv');
 }
 
 export function scrollPositionForFocus(scrollTop: number, height: number, top: number, itemHeight: number): number {
@@ -2449,7 +2456,7 @@ export class SettingsScreen extends MainScreen {
       }).catch((e) => this.ctx.toast(this.accountErrorText(e)));
     };
     const opts: { label: string; value: () => void }[] = (unlocked.devices || []).map((d) => ({
-      label: d.name + ' (' + d.id.slice(0, 6) + ')',
+      label: deviceLabel(d),
       value: () => complete(d.id, d.name),
     }));
     opts.push({
@@ -2599,7 +2606,10 @@ export class SettingsScreen extends MainScreen {
         return;
       }
       // Mudança remota precisa SEMPRE de confirmação explícita na TV (e aviso se conflito descartou locais).
-      const summary = tr(
+      // TV sem dados próprios (aparelho preparado pelo painel): nada se perde; basta dizer o que vai chegar.
+      const profiles = JSON.parse(this.ctx.core.raw.profiles()) as { profiles: unknown[] };
+      const fresh = isFreshTv(readAccountInfo(this.ctx.core.raw, this.ctx.store).last_synced_version, this.ctx.snap().sources.length, profiles.profiles.length);
+      const summary = fresh ? tr('account.arriving', outcome.summary.sources_count, outcome.summary.profiles_count) : tr(
         'account.apply_summary',
         outcome.summary.device_name || outcome.summary.device_id,
         outcome.summary.sources_count,
@@ -2658,7 +2668,7 @@ export class SettingsScreen extends MainScreen {
         'div',
         { class: 'modal' },
         h('h2', { text: tr('account.apply_title') }),
-        outcome.discardedLocal ? h('div', { class: 'warn', text: tr('account.conflict_discarded') }) : null,
+        outcome.discardedLocal && !fresh ? h('div', { class: 'warn', text: tr('account.conflict_discarded') }) : null,
         h('div', { class: 'account-diff', text: summary }),
         protectionWarnings.length > 0 ? h('div', { class: 'warn', text: protectionWarnings.join('\n') }) : null,
         h('div', { class: 'btns', style: { marginTop: '16px' } }, yesBtn, noBtn),

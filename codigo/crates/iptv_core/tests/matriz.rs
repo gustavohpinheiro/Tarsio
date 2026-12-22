@@ -187,13 +187,13 @@ fn t_export_import_ida_volta() {
     let arq = source("f1", SourceKind::M3uFile, "/sdcard/lista.m3u");
 
     let prefs = Preferences {
-        epg_shift_hours: -1.5,
-        allowed_cleartext_hosts: vec!["exemplo.invalid".into()],
-        playback: PlaybackPrefs {
+        epg_shift_hours: Some(-1.5),
+        allowed_cleartext_hosts: Some(vec!["exemplo.invalid".into()]),
+        playback: Some(PlaybackPrefs {
             preferred_audio_langs: vec!["pt-BR".into(), "en".into()],
             sw_audio_decoder: true,
             ..PlaybackPrefs::default()
-        },
+        }),
         ..Preferences::default()
     };
 
@@ -242,9 +242,10 @@ fn t_rejeita_versao_futura_e_lixo() {
         import_json("não é json"),
         Err(ConfigError::InvalidJson(_))
     ));
-    // versão atual com preferências vazias usa os padrões
+    // preferências vazias continuam vazias depois de regravar: quem importa mantém as suas
     let ok = import_json(r#"{"version": 1, "sources": [], "preferences": {}}"#).unwrap();
     assert_eq!(ok.preferences, Preferences::default());
+    assert!(export_json(&ok).contains("\"preferences\": {}") || export_json(&ok).contains("\"preferences\":{}"));
 }
 
 #[test]
@@ -625,11 +626,11 @@ fn t_prefs_audio_persistem() {
     assert_eq!(antigo.buffer_ms, 2_500);
     // sobrevive a exportar/importar a configuração
     let prefs = Preferences {
-        playback: p.clone(),
+        playback: Some(p.clone()),
         ..Preferences::default()
     };
     let cfg = import_json(&export_json(&ConfigExport::new(&[], prefs))).unwrap();
-    assert_eq!(cfg.preferences.playback, p);
+    assert_eq!(cfg.preferences.playback, Some(p));
     // teto do buffer
     let enorme = PlaybackPrefs {
         buffer_ms: 999_999,

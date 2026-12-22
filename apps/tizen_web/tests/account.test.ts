@@ -11,6 +11,7 @@ import {
   createTvAccount,
   evaluateAccountPassword,
   finishTvSignInDevice,
+  isFreshTv,
   hasAccountSession,
   markAccountDirty,
   readAccountInfo,
@@ -24,6 +25,7 @@ import {
 import { allowRelayMessage, relayAccount } from '../src/core/relay';
 import { MemoryKV, Store, type Secrets } from '../src/core/storage';
 import { setLang, tr } from '../src/ui/strings';
+import { deviceLabel } from '../src/ui/screens/settings';
 import type { EngineApi } from '../src/types';
 
 const { Engine: WasmEngine } = createRequire(import.meta.url)('./wasm-node/iptv_wasm.js');
@@ -290,5 +292,115 @@ describe('Conta Tarsio zero-knowledge client (TV)', () => {
     // Nenhuma credencial gravada no Store
     expect(store.load<Secrets>('secrets', {})[ACCOUNT_SESSION_SECRET_KEY]).toBeUndefined();
     signOutTvAccount(raw, store, '');
+  });
+});
+
+describe('TV preparada pelo painel', () => {
+  const RELAY = 'https://relay.invalid';
+  const PASSWORD = 'casa verde lago frio';
+
+  /** Faz o que o painel faz: aparelho sem TV no índice e gaveta com relógio alto, só com o que ele envia. */
+  async function prepare() {
+    const srv = makeFakeRelayServer();
+    vi.stubGlobal('fetch', srv.fetchMock);
+    const panel = makeEngine() as any;
+    const owner = new Store(new MemoryKV());
+    const created = await createTvAccount(panel, owner, RELAY, 'ana', PASSWORD, 'Sala', '{}', '');
+    const unlocked = await unlockTvAccountPassword(panel, RELAY, 'ana', PASSWORD, '');
+    const now = Math.floor(Date.now() / 1000);
+    const bound = JSON.parse(panel.account_tv_bind_device(JSON.stringify(unlocked.envelope), unlocked.dek_b64, '', 'Quarto', now, ''));
+    const index = { v: 1, devices: bound.index.devices.map((d: { id: string }) => d.id === bound.device_id ? { ...d, last_sync_at: 0 } : d) };
+    srv.accounts.get(created.account_id)!.envelope = panel.account_seal_index(JSON.stringify(unlocked.envelope), unlocked.dek_b64, JSON.stringify(index));
+    const publish = (version: number, clock: number, profiles: unknown[] = []) => {
+      const empty = { v: 1, device_id: bound.device_id, device_name: 'Quarto', logical_clock: 1, updated_at: now,
+        config: { version: 1, sources: [], preferences: { ui_language: '' } }, profiles };
+      const source = { id: 'p1', name: 'Canais', kind: 'm3u_url', url: 'https://tv.invalid/a.m3u', secret_required: false };
+      const payload = JSON.parse(panel.account_send_source_to_drawer(JSON.stringify(empty), JSON.stringify(source), now));
+      expect(payload.config.preferences).toEqual({ ui_language: '' });
+      payload.logical_clock = clock;
+      const blob = panel.account_seal_drawer(unlocked.dek_b64, bound.device_id, JSON.stringify(payload));
+      srv.drawers.set(`${created.account_id}:${bound.device_id}`, { bytes: Buffer.from(blob, 'base64'), version, logical_clock: clock, updated_at: now });
+    };
+    publish(1, now);
+    return { srv, created, deviceId: bound.device_id as string, now, publish };
+  }
+
+  async function join(deviceId: string) {
+    const tv = makeEngine() as any;
+    const store = new Store(new MemoryKV());
+    const unlocked = await unlockTvAccountPassword(tv, RELAY, 'ana', PASSWORD, '');
+    await finishTvSignInDevice(tv, store, RELAY, unlocked, deviceId, 'Quarto', '');
+    return { tv, store, unlocked };
+  }
+
+  const settingsOf = (effects: unknown[]) => (effects as { type: string; settings?: any }[]).filter(e => e.type === 'persist_settings').pop()!.settings;
+
+  it('marca o aparelho que aguarda a TV e reconhece a TV sem dados próprios', async () => {
+    const t = await prepare();
+    const tv = makeEngine();
+    const { devices } = await unlockTvAccountPassword(tv, RELAY, 'ana', PASSWORD, '');
+    expect(devices.map(deviceLabel).map(label => label.indexOf('Aguardando a TV') >= 0)).toEqual([false, true]);
+    expect(devices[1].id).toBe(t.deviceId);
+    expect(isFreshTv(0, 0, 1)).toBe(true);
+    expect(isFreshTv(3, 0, 1)).toBe(false);
+    expect(isFreshTv(0, 1, 1)).toBe(false);
+    expect(isFreshTv(0, 0, 2)).toBe(false);
+    expect(tr('account.arriving', 1, 2)).toContain('Perfis: 2');
+  });
+
+  it('mantém guia, reprodução, hosts liberados e áudio que o painel não envia, e não descarta edições seguintes', async () => {
+    const t = await prepare();
+    const { tv, store, unlocked } = await join(t.deviceId);
+    tv.dispatch(JSON.stringify({ type: 'set_settings', patch: { language: 'En', epg_shift_hours: 3, playback: { buffer_ms: 10000 }, allowed_cleartext_hosts: ['exemplo.invalid'] } }));
+    const before = JSON.parse(tv.snapshot_json()).settings;
+
+    const outcome = await syncTvAccountNow(tv, store, RELAY, '{}', '');
+    if (outcome.kind !== 'confirm_apply') throw new Error(outcome.kind);
+    expect(outcome.summary.sources_count).toBe(1);
+    const applied = applyConfirmedDrawer(tv, store, outcome.blobB64, outcome.remoteVersion, outcome.remoteClock, '');
+    const settings = settingsOf(applied.effects);
+    expect(settings.epg_shift_hours).toBe(3);
+    expect(settings.allowed_cleartext_hosts).toEqual(['exemplo.invalid']);
+    expect(before.buffer_ms).toBe(10000);
+    expect(settings.playback.buffer_ms).toBe(10000);
+    expect(settings.language).toBe('En');
+
+    // relógio alto adotado: a edição seguinte sobe (não é recusada nem descartada) e o painel a lê
+    markAccountDirty(tv, store);
+    const pushed = await syncTvAccountNow(tv, store, RELAY, '{}', '');
+    if (pushed.kind !== 'pushed') throw new Error(pushed.kind);
+    expect(pushed.logicalClock).toBeGreaterThan(t.now);
+    const saved = t.srv.drawers.get(`${t.created.account_id}:${t.deviceId}`)!;
+    expect(saved.logical_clock).toBe(pushed.logicalClock);
+    const remote = JSON.parse(tv.account_open_drawer(unlocked.dek_b64, t.deviceId, Buffer.from(saved.bytes).toString('base64')));
+    expect(remote.config.preferences.epg_shift_hours).toBe(3);
+    expect((await syncTvAccountNow(tv, store, RELAY, '{}', '')).kind).toBe('in_sync');
+
+    // nova alteração do painel por cima continua chegando, com o áudio do perfil preservado
+    const profile = { id: 'x', name: remote.profiles[0].name, child: false, favorites: [] };
+    t.publish(saved.version + 1, pushed.logicalClock + 1, [{ ...profile, audio: { normalization: 'night', equalizer: 'flat', gainDb: 0 } }]);
+    const first = await syncTvAccountNow(tv, store, RELAY, '{}', '');
+    if (first.kind !== 'confirm_apply') throw new Error(first.kind);
+    applyConfirmedDrawer(tv, store, first.blobB64, first.remoteVersion, first.remoteClock, '');
+    t.publish(saved.version + 2, pushed.logicalClock + 2, [profile]);
+    const second = await syncTvAccountNow(tv, store, RELAY, '{}', '');
+    if (second.kind !== 'confirm_apply') throw new Error(second.kind);
+    applyConfirmedDrawer(tv, store, second.blobB64, second.remoteVersion, second.remoteClock, '');
+    const sealed = JSON.parse(tv.account_tv_seal_drawer(unlocked.dek_b64, t.deviceId, 'Quarto', 1, 1, '{}', '{}', ''));
+    const mine = JSON.parse(tv.account_open_drawer(unlocked.dek_b64, t.deviceId, sealed.blob_b64));
+    expect(mine.profiles.find((p: { name: string }) => p.name === profile.name).audio.normalization).toBe('night');
+  });
+
+  it('sessão antiga que copiou o contador local como visto no servidor não recusa o próprio ajuste', async () => {
+    const t = await prepare();
+    const { tv, store } = await join(t.deviceId);
+    const outcome = await syncTvAccountNow(tv, store, RELAY, '{}', '');
+    if (outcome.kind !== 'confirm_apply') throw new Error(outcome.kind);
+    applyConfirmedDrawer(tv, store, outcome.blobB64, outcome.remoteVersion, outcome.remoteClock, '');
+    const secrets = store.load<Secrets>('secrets', {});
+    const session = JSON.parse(secrets[ACCOUNT_SESSION_SECRET_KEY]);
+    secrets[ACCOUNT_SESSION_SECRET_KEY] = JSON.stringify({ ...session, dirty: true, logical_clock: session.logical_clock + 1, max_seen_clock: session.logical_clock + 1 });
+    store.save('secrets', secrets);
+    expect((await syncTvAccountNow(tv, store, RELAY, '{}', '')).kind).toBe('pushed');
   });
 });

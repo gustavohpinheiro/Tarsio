@@ -80,7 +80,9 @@ impl AccountSessionVault {
         let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
         let gs = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
         let logical_clock = v.get("logical_clock").and_then(|x| x.as_u64()).unwrap_or(0);
-        let max_seen_clock = v.get("max_seen_clock").and_then(|x| x.as_u64()).unwrap_or(0);
+        let dirty = v.get("dirty").and_then(|x| x.as_bool()).unwrap_or(false);
+        // só o que veio do servidor: com ajuste pendente, o contador local ainda não foi visto por ninguém
+        let max_seen_clock = v.get("max_seen_clock").and_then(|x| x.as_u64()).unwrap_or(if dirty { 0 } else { logical_clock });
         Ok(Self {
             account_id: gs("account_id"),
             write_token: gs("write_token"),
@@ -89,9 +91,9 @@ impl AccountSessionVault {
             device_name: gs("device_name"),
             username_display: gs("username_display"),
             logical_clock,
-            max_seen_clock: max_seen_clock.max(logical_clock),
+            max_seen_clock,
             last_synced_version: v.get("last_synced_version").and_then(|x| x.as_u64()).unwrap_or(0),
-            dirty: v.get("dirty").and_then(|x| x.as_bool()).unwrap_or(false),
+            dirty,
             last_sync_at: v.get("last_sync_at").and_then(|x| x.as_i64()).unwrap_or(0),
         })
     }
@@ -3775,7 +3777,6 @@ impl Engine {
         v.dirty = dirty;
         if dirty {
             v.logical_clock = v.logical_clock.saturating_add(1).max(1);
-            v.max_seen_clock = v.max_seen_clock.max(v.logical_clock);
         }
         self.save_account_vault(&v)
     }
@@ -4589,5 +4590,20 @@ mod url_tests {
         for bad in ["", "   ", "ftp://x.com/a", "exemplo.com/lista", "http://", "https:///x", "http://a b.com", "http://.x", "http://ab.com", "http://<x>"] {
             assert!(!is_http(bad), "{bad:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod account_vault_tests {
+    use super::AccountSessionVault;
+
+    #[test]
+    fn contador_local_pendente_nao_conta_como_visto_no_servidor() {
+        let dirty = AccountSessionVault::from_json_str(r#"{"logical_clock":7,"dirty":true}"#).unwrap();
+        assert_eq!(dirty.max_seen_clock, 0);
+        let clean = AccountSessionVault::from_json_str(r#"{"logical_clock":7}"#).unwrap();
+        assert_eq!(clean.max_seen_clock, 7);
+        let kept = AccountSessionVault::from_json_str(r#"{"logical_clock":9,"max_seen_clock":7,"dirty":true}"#).unwrap();
+        assert_eq!(kept.max_seen_clock, 7);
     }
 }

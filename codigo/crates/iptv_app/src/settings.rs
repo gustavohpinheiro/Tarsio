@@ -76,21 +76,27 @@ impl Settings {
     /// Parte exportável (sem teclas nem estado do assistente).
     pub fn to_preferences(&self) -> Preferences {
         Preferences {
-            ui_language: self.language.tag().to_string(),
-            epg_shift_hours: self.epg_shift_hours,
-            playback: self.playback.clone(),
-            allowed_cleartext_hosts: self.allowed_cleartext_hosts.clone(),
+            ui_language: Some(self.language.tag().to_string()),
+            epg_shift_hours: Some(self.epg_shift_hours),
+            playback: Some(self.playback.clone()),
+            allowed_cleartext_hosts: Some(self.allowed_cleartext_hosts.clone()),
         }
     }
 
-    /// Aplica preferências importadas; idioma desconhecido mantém o atual.
+    /// Aplica preferências importadas; campo ausente (ou idioma desconhecido) mantém o atual.
     pub fn apply_preferences(&mut self, p: &Preferences) {
-        if let Some(l) = Lang::parse(&p.ui_language) {
+        if let Some(l) = p.ui_language.as_deref().and_then(Lang::parse) {
             self.language = l;
         }
-        self.epg_shift_hours = p.epg_shift_hours;
-        self.playback = p.playback.clone();
-        self.allowed_cleartext_hosts = p.allowed_cleartext_hosts.clone();
+        if let Some(hours) = p.epg_shift_hours {
+            self.epg_shift_hours = hours;
+        }
+        if let Some(playback) = &p.playback {
+            self.playback = playback.clone();
+        }
+        if let Some(hosts) = &p.allowed_cleartext_hosts {
+            self.allowed_cleartext_hosts = hosts.clone();
+        }
     }
 }
 
@@ -118,14 +124,22 @@ mod tests {
             ..Settings::default()
         };
         let p = s.to_preferences();
-        assert_eq!(p.ui_language, "es");
+        assert_eq!(p.ui_language.as_deref(), Some("es"));
         let mut other = Settings::default();
         other.apply_preferences(&p);
         assert_eq!(other.language, Lang::Es);
         assert_eq!(other.epg_shift_hours, 1.5);
+        // campos ausentes mantêm o que o aparelho já tem
+        other.allowed_cleartext_hosts = vec!["exemplo.invalid".into()];
+        other.playback.sw_audio_decoder = true;
+        other.apply_preferences(&Preferences::default());
+        assert_eq!(other.language, Lang::Es);
+        assert_eq!(other.epg_shift_hours, 1.5);
+        assert!(other.playback.sw_audio_decoder);
+        assert_eq!(other.allowed_cleartext_hosts, ["exemplo.invalid"]);
         s.language = Lang::En;
         let mut p2 = p;
-        p2.ui_language = "xx".into();
+        p2.ui_language = Some("xx".into());
         s.apply_preferences(&p2);
         assert_eq!(s.language, Lang::En);
     }
