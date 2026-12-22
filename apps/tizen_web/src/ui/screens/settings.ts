@@ -889,7 +889,7 @@ export class SettingsScreen extends MainScreen {
               tr('set.player_clock'),
               clockModes.map((value) => ({ label: tr('set.player_clock_' + value), value, selected: value === clockMode })),
               (value) => {
-                this.ctx.savePrefs({ playerClock: value });
+                this.ctx.savePrefs({ playerClock: value, playerClockChosen: true });
                 this.refresh();
               },
             );

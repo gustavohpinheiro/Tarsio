@@ -153,6 +153,8 @@ export interface Prefs {
   seekStepSeconds?: number;
   manualSkipSeconds?: number;
   playerClock?: PlayerClockMode;
+  /** A pessoa escolheu o relógio nos Ajustes (sem a marca, um `always` gravado é o padrão antigo). */
+  playerClockChosen?: boolean;
   /** Buscar os avisos do projeto (padrão: sim). */
   announcements?: boolean;
   /** Filtro de imagem lembrado por perfil. */
@@ -203,7 +205,6 @@ export interface Prefs {
 
 export const DEFAULT_PREFS: Prefs = {
   videoPosition: 'auto',
-  playerClock: 'never',
   manualSkipSeconds: 85,
   epgUrl: '',
   epgAutoUrl: '',
@@ -252,8 +253,23 @@ export function migrateSourceRefresh(store: Store): import('../types').SourceRec
   if ((!migrated || !openMigrated) && store.save('sources', sources)) { store.save('refresh_24h_migrated', true); store.save('refresh_open_migrated', true); }
   return sources;
 }
+/**
+ * O padrão era o relógio ligado e ele ia para o armazenamento junto com todos os outros. Uma única vez: `always` sem
+ * marca de escolha é o padrão antigo e passa a valer o novo (desligado). Só a escolha nos Ajustes grava a opção.
+ */
+function migrateClockDefault(store: Store): void {
+  if (store.load<boolean>('clock_default_migrated', false)) return;
+  const prefs = store.load<Partial<Prefs> | null>('prefs', null);
+  if (prefs && prefs.playerClock === 'always' && !prefs.playerClockChosen) {
+    delete prefs.playerClock;
+    if (!store.save('prefs', prefs)) return;
+  }
+  store.save('clock_default_migrated', true);
+}
+
 export function loadPrefs(store: Store): Prefs {
   store.migrateLegacyAspect();
+  migrateClockDefault(store);
   return { ...DEFAULT_PREFS, ...store.load<Partial<Prefs>>('prefs', {}) };
 }
 
@@ -263,6 +279,7 @@ export function exportPlayerPrefs(prefs: Prefs): Record<string, unknown> {
     aspect: prefs.aspect,
     videoPosition: prefs.videoPosition,
     playerClock: prefs.playerClock,
+    playerClockChosen: prefs.playerClockChosen,
     seekStepSeconds: prefs.seekStepSeconds,
     manualSkipSeconds: prefs.manualSkipSeconds,
     subtitleStyle: prefs.subtitleStyle,
@@ -296,7 +313,12 @@ export function importPlayerPrefs(raw: unknown): Partial<Prefs> {
   const out: Partial<Prefs> = {};
   if (typeof src.aspect === 'string' && ['auto', '16:9', '4:3', '21:9', 'zoom', 'fill'].includes(src.aspect)) out.aspect = src.aspect as Prefs['aspect'];
   if (typeof src.videoPosition === 'string' && ['auto', 'normal', 'compat'].includes(src.videoPosition)) out.videoPosition = src.videoPosition as Prefs['videoPosition'];
-  if (typeof src.playerClock === 'string' && ['always', 'live', 'never'].includes(src.playerClock)) out.playerClock = src.playerClock as PlayerClockMode;
+  // `always` sem a marca vem de uma versão que gravava o padrão antigo: não é escolha de ninguém
+  if (typeof src.playerClock === 'string' && ['always', 'live', 'never'].includes(src.playerClock)
+    && (src.playerClock !== 'always' || src.playerClockChosen === true)) {
+    out.playerClock = src.playerClock as PlayerClockMode;
+    if (src.playerClockChosen === true) out.playerClockChosen = true;
+  }
   if (typeof src.seekStepSeconds === 'number' && [10, 30, 60, 300, 600].includes(src.seekStepSeconds)) out.seekStepSeconds = src.seekStepSeconds;
   if (typeof src.manualSkipSeconds === 'number' && Number.isFinite(src.manualSkipSeconds) && src.manualSkipSeconds >= 0 && src.manualSkipSeconds <= 600) out.manualSkipSeconds = Math.round(src.manualSkipSeconds);
   if (src.subtitleStyle && typeof src.subtitleStyle === 'object' && !Array.isArray(src.subtitleStyle)) {
