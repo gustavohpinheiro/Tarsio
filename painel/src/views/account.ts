@@ -14,6 +14,7 @@ import {
 } from '../api';
 import { t } from '../i18n';
 import { forgetSession } from '../remember';
+import { announceSignOut } from '../tabs';
 import { go, rerender, resetSession, run, setBanner, state } from '../state';
 import { button, confirmDialog, field, h } from '../ui';
 import { strengthMeter } from './auth';
@@ -43,6 +44,7 @@ export function accountView(wasm: WasmCore, session: PanelSession): HTMLElement 
     }
     void run(t('common.saving'), async () => {
       await changePanelPassword(wasm, session, value);
+      announceSignOut(); // as outras abas estavam com a senha antiga
       await forgetSession();
       delete state.form['acc.pw'];
       delete state.form['acc.pw2'];
@@ -53,8 +55,9 @@ export function accountView(wasm: WasmCore, session: PanelSession): HTMLElement 
   const rotate = button(t('account.rotate_btn'), () => {
     void confirmDialog({ title: t('account.rotate_title'), body: t('account.rotate_body'), confirm: t('account.rotate_btn') }).then((ok) => {
       if (!ok) return;
-      return run(t('common.saving'), async () => {
+      return run(t('common.saving'), async (alive) => {
         const res = await rotateRecoveryCodePanel(wasm, session);
+        if (!alive()) return;
         state.form['rec.ack'] = '';
         state.pendingRecovery = { code: res.recoveryCode, session, remember: false };
         return t('account.rec_rotated');
@@ -81,9 +84,11 @@ export function accountView(wasm: WasmCore, session: PanelSession): HTMLElement 
       if (!ok) return;
       return run(t('common.saving'), async () => {
         await deleteAccountFromPanel(session);
-        await forgetSession();
+        announceSignOut();
         resetSession();
-        return t('account.deleted');
+        setBanner('ok', t('account.deleted'));
+        await forgetSession().catch((e) => setBanner('err', e));
+        rerender();
       });
     });
   }, { kind: 'danger', id: 'delete-account' });

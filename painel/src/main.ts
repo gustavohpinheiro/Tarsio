@@ -3,10 +3,11 @@
 
 import './styles.css';
 import pkg from '../package.json';
-import { activeAnnouncements } from './announcements';
+import { activeAnnouncements, parseAnnouncementsFile } from './announcements';
 import { configuredRelayUrl, restorePanelSession, type WasmCore } from './api';
 import { detectLang, setLang, t } from './i18n';
-import { forgetSession, loadRememberedSession, rememberSupported } from './remember';
+import { forgetSession, loadRememberedSession, purgeExpiredSession, rememberSupported } from './remember';
+import { announceSignOut, onSignOutElsewhere } from './tabs';
 import { errorText, go, rerender, resetSession, setBanner, setRefreshWasm, setRenderer, state, type Page } from './state';
 import { button, h, icon, type IconName } from './ui';
 import { accountView, privacyContent, publicPrivacyView } from './views/account';
@@ -50,10 +51,17 @@ const NAV: { page: Page; icon: IconName; key: string }[] = [
 ];
 
 async function signOut(): Promise<void> {
-  await forgetSession();
+  // A tela sai na hora, mesmo com uma ação em andamento; o que ela devolver é descartado.
   resetSession();
   state.banner = null;
   rerender();
+  announceSignOut();
+  try {
+    await forgetSession();
+  } catch (e) {
+    setBanner('err', e);
+    rerender();
+  }
 }
 
 function splash(text: string): HTMLElement {
@@ -160,7 +168,7 @@ async function loadAnnouncements(): Promise<void> {
   try {
     const res = await fetch('./announcements.json', { cache: 'no-cache' });
     if (!res.ok) return;
-    state.announcements = activeAnnouncements(await res.json(), Date.now(), pkg.version);
+    state.announcements = activeAnnouncements(parseAnnouncementsFile(await res.text()), Date.now(), pkg.version);
     if (state.announcements.length && wasmReady) rerender();
   } catch {
     /* sem avisos: o painel funciona igual */
@@ -174,19 +182,20 @@ export async function restoreRemembered(): Promise<void> {
   if (!state.rememberSupported || !relayUrl) return;
   const saved = await loadRememberedSession();
   if (!saved) return;
-  state.remember = true;
+  const epoch = state.epoch;
   const root = document.getElementById('app');
   if (root) {
     root.innerHTML = '';
     root.appendChild(splash(t('app.restoring')));
   }
   try {
-    state.session = await restorePanelSession(await getWasm(), relayUrl, saved);
+    const session = await restorePanelSession(await getWasm(), relayUrl, saved);
+    if (state.epoch === epoch) state.session = session;
   } catch (e) {
+    if (state.epoch !== epoch) return;
     // Senha trocada em outro lugar (ou conta apagada): o registro não serve mais.
     if (e instanceof Error && e.message === 'auth.invalid_cred') {
-      await forgetSession();
-      state.remember = false;
+      await forgetSession().catch(() => undefined);
       state.banner = { kind: 'err', text: t('auth.session_ended') };
     } else {
       state.banner = { kind: 'err', text: errorText(e) };
@@ -194,7 +203,20 @@ export async function restoreRemembered(): Promise<void> {
   }
 }
 
+/** Outra aba saiu (ou trocou a senha): esta também sai. */
+export function followSignOut(): void {
+  onSignOutElsewhere(() => {
+    resetSession();
+    state.banner = null;
+    rerender();
+  });
+}
+
 async function boot(): Promise<void> {
+  followSignOut();
+  // O registro de "continuar conectado" some ao vencer, mesmo com o painel aberto.
+  setInterval(() => void purgeExpiredSession(), 60000);
+  document.addEventListener('visibilitychange', () => void purgeExpiredSession());
   const live = h('div', { id: 'live', class: 'sr-only', 'aria-live': 'polite', role: 'status' });
   document.body.appendChild(live);
   await render();

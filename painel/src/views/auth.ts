@@ -38,21 +38,17 @@ export function strengthMeter(wasm: WasmCore, pwInput: HTMLInputElement, userInp
   return h('div', { class: 'strength' }, h('div', { class: 'meter', 'aria-hidden': 'true' }, fill), label);
 }
 
-/** Guarda ou apaga a sessão conforme a caixa marcada na entrada. */
-async function applyRemember(session: PanelSession, remember: boolean): Promise<void> {
-  try {
-    if (remember) await rememberSession(session);
-    else await forgetSession();
-  } catch {
-    /* sem espaço ou em modo privado: a sessão segue só na memória */
-  }
-}
-
-async function enter(session: PanelSession, remember: boolean): Promise<void> {
-  await applyRemember(session, remember);
+async function enter(session: PanelSession, remember: boolean, alive: () => boolean): Promise<void> {
+  if (!alive()) return;
+  // Sem marcar a caixa, um registro antigo precisa sumir; se não der, a pessoa entra, mas fica sabendo.
+  let stuck: unknown = null;
+  if (!remember) await forgetSession().catch((e) => (stuck = e));
+  else await rememberSession(session).catch(() => undefined); // sem espaço ou modo privado: fica só na memória
+  if (!alive()) return forgetSession();
   state.session = session;
   state.form = {};
   state.page = 'tvs';
+  if (stuck) throw stuck;
 }
 
 function submit(wasm: WasmCore, relayUrl: string): void {
@@ -72,16 +68,16 @@ function submit(wasm: WasmCore, relayUrl: string): void {
     if (!strength.accepted) return fail('auth.weak');
   }
   const remember = state.rememberSupported && state.remember;
-  void run(t(`auth.working_${tab}`), async () => {
+  void run(t(`auth.working_${tab}`), async (alive) => {
     try {
       if (tab === 'create') {
         const created = await createAccountFromPanel(wasm, relayUrl, username, password);
-        state.pendingRecovery = { code: created.recoveryCode, session: created.session, remember };
+        if (alive()) state.pendingRecovery = { code: created.recoveryCode, session: created.session, remember };
       } else if (tab === 'signin') {
-        await enter(await signInPanel(wasm, relayUrl, username, password), remember);
+        await enter(await signInPanel(wasm, relayUrl, username, password), remember, alive);
       } else {
-        await forgetSession();
-        await enter(await recoverPanelAccount(wasm, relayUrl, code, username, password), remember);
+        await forgetSession().catch(() => undefined); // o registro antigo já não vale depois da recuperação
+        await enter(await recoverPanelAccount(wasm, relayUrl, code, username, password), remember, alive);
       }
     } catch (e) {
       // Na recuperação, "conta não encontrada" significa código errado.
@@ -215,7 +211,7 @@ export function recoveryView(): HTMLElement {
       rerender();
       return;
     }
-    void run(t('common.loading'), () => enter(session, remember));
+    void run(t('common.loading'), (alive) => enter(session, remember, alive));
   }, { kind: 'primary', id: 'rec-continue', disabled: !ack.checked });
   done.className = 'btn primary wide';
   ack.addEventListener('change', () => {

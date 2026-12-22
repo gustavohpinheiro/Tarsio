@@ -106,15 +106,30 @@ export async function loadRememberedSession(now = Date.now()): Promise<Remembere
     const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: record.iv as BufferSource }, record.key, record.data);
     return JSON.parse(new TextDecoder().decode(plain)) as RememberedSession;
   } catch {
-    await forgetSession();
+    await forgetSession().catch(() => undefined);
     return null;
   }
 }
 
+/** Apaga o registro vencido; chamada de tempos em tempos enquanto o painel está aberto. */
+export async function purgeExpiredSession(now = Date.now()): Promise<void> {
+  if (!hasStorage()) return;
+  try {
+    const record = await active().get();
+    if (record && now >= record.expiresAt) await active().clear();
+  } catch {
+    /* tenta de novo na próxima volta */
+  }
+}
+
+const hasStorage = (): boolean => Boolean(store) || typeof indexedDB !== 'undefined';
+
+/** Apaga o registro. Falha é repassada: quem chama não pode afirmar que saiu de vez. */
 export async function forgetSession(): Promise<void> {
+  if (!hasStorage()) return;
   try {
     await active().clear();
   } catch {
-    /* sem IndexedDB não há nada guardado */
+    throw new Error('auth.forget_failed');
   }
 }
