@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 gustavohpinheiro
 
+import { clampPercent } from '../../core/progress';
 import { detectKeyProfile, defaultBindings, keyName, isBackCode, remapKey } from '../../input/keys';
 /** Configurações: fontes, EPG, player, controle parental, idioma/aparência, backup e sobre. */
 
@@ -135,11 +136,11 @@ export function realignRowFocus(prevLabels: string[], prevIdx: number, labels: s
 }
 
 export function imdbProgressLines(st: ImdbState): string[] {
-  const pct = Math.round(st.fraction * 100);
+  const pct = clampPercent(st.fraction * 100);
   if (st.mode !== 'full') return [tr('imdb.running_ratings', pct)];
   const lines = [tr('imdb.running_full_head'), tr('imdb.running_download', pct)];
   if (st.matched !== null && st.needed > 0) {
-    const matchPct = Math.round((st.matched / st.needed) * 100);
+    const matchPct = clampPercent((st.matched / st.needed) * 100);
     lines.push(tr('imdb.running_match', st.matched, st.needed, matchPct));
   }
   return lines;
@@ -714,7 +715,7 @@ export class SettingsScreen extends MainScreen {
         const st = im.state;
         const known = im.known();
         if (st.running) {
-          rows.push({ label: tr('background.progress', Math.round(st.fraction * 100)), note: true });
+          rows.push({ label: tr('background.progress', clampPercent(st.fraction * 100)), note: true });
           imdbProgressLines(st).forEach((label, i) => rows.push({ label, note: true, loading: i === 0 }));
           rows.push({ label: tr('background.continue'), run: () => { this.area = 'sections'; this.paint(); } });
           rows.push({ label: tr('background.stop'), run: () => this.ctx.modal.confirm(tr('background.stop_hint'), () => im.cancel(), tr('background.stop')) });
@@ -769,7 +770,7 @@ export class SettingsScreen extends MainScreen {
         if (!tm.supported) {
           rows.push({ label: tr('tmdb.unsupported'), note: true });
         } else if (st.running) {
-          if (st.total) rows.push({ label: tr('background.progress', Math.round(st.done * 100 / st.total)), note: true });
+          if (st.total) rows.push({ label: tr('background.progress', clampPercent(st.done * 100 / st.total)), note: true });
           rows.push({
             label: st.phase === 'ratings' ? tr('tmdb.running_ratings') : tr('tmdb.running_checking', st.done, st.total),
             note: true, loading: true,

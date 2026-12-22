@@ -3,6 +3,7 @@
 
 /** Detalhes ricos de filme/série: pôster/fundo, elenco, direção, trailer, sinopse expansível, temporadas e episódios. */
 
+import { clampPercent } from '../../core/progress';
 import type { LogicalKey } from '../../input/keys';
 import type { EpisodeMeta, Item, MediaMetadata, SeasonMeta } from '../../types';
 import type { SeriesInfo } from '../../core/engine';
@@ -858,8 +859,8 @@ export class DetailScreen implements Screen {
         const r = this.ctx.resume.episodeEntry ? this.ctx.resume.episodeEntry(this.item.id, epSeason, epNum, e.id) : this.ctx.resume.get(e.id);
         const epWatched = this.ctx.resume.isEpisodeWatched ? this.ctx.resume.isEpisodeWatched(this.item.id, epSeason, epNum, e.id) : this.ctx.resume.isWatched(e.id);
         if (epWatched) el.appendChild(h('span', { class: 'ok-mark', text: '✓' }));
-        else if (r && r.dur) el.appendChild(h('span', { class: 'sub', text: `${Math.round((r.pos / r.dur) * 100)}%` }));
-        else if (e.pos && e.dur) el.appendChild(h('span', { class: 'sub', text: `${Math.round((e.pos / e.dur) * 100)}%` }));
+        else if (r && r.dur) el.appendChild(h('span', { class: 'sub', text: `${clampPercent((r.pos / r.dur) * 100)}%` }));
+        else if (e.pos && e.dur) el.appendChild(h('span', { class: 'sub', text: `${clampPercent((e.pos / e.dur) * 100)}%` }));
       },
       onHover: (i) => {
         this.epFocus = i;

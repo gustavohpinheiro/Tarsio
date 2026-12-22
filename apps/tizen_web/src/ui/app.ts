@@ -70,6 +70,7 @@ import type { ProgramInfo, RecordingEntry } from '../types';
 import { browserDeviceLang, getLang, mapLocaleToLang, readTizenLocale, resolveInitialLangState, setLang, sourceErrorText, sourceFailureText, tr, type Lang } from './strings';
 import { setLight } from './perfstate';
 import { applyTheme, watchSystemTheme } from './theme';
+import { MonotonicPercent } from '../core/progress';
 import { TvRelay, allowRelayMessage, relayAccount, relayKey, relayText } from '../core/relay';
 import { markAccountDirty } from '../core/account';
 import { base64url, randomBytes } from '../../../relay/public/protocol.js';
@@ -145,6 +146,7 @@ export class App implements Ctx {
     this.statusEl.classList.toggle('active', !!stage);
     if (this.statusProgress) this.statusProgress.style.width = stage?.percent === undefined ? '100%' : Math.max(0, Math.min(100, stage.percent)) + '%';
   });
+  private stagePercent = new MonotonicPercent();
   private t0 = Date.now();
   /** Instante da "abertura" para a atualização "ao abrir"; renovado quando o app residente volta depois de oculto. */
   private openedAt = Date.now();
@@ -1021,9 +1023,12 @@ export class App implements Ctx {
   private onStatus(e: StatusEvent): void {
     const src = this.core.snapshot().sources.find((s) => s.id === e.sourceId)?.name ?? e.message;
     let text = '';
+    const taskId = 'source:' + (e.sourceId || 'global');
+    const known = !!e.total && (e.loaded ?? 0) <= e.total;
+    const percent = this.stagePercent.next(taskId, `${e.phase} ${e.message}`, known ? (e.loaded ?? 0) * 100 / e.total! : undefined);
     if (e.phase === 'download') {
-      const pct = e.total ? ` ${Math.round(((e.loaded ?? 0) / e.total) * 100)}%` : e.loaded ? ` ${(e.loaded / 1048576).toFixed(1)} MB` : '';
-      text = tr('status.downloading', src) + pct;
+      const amount = percent !== undefined ? ` ${percent}%` : e.loaded ? ` ${(e.loaded / 1048576).toFixed(1)} MB` : '';
+      text = tr('status.downloading', src) + amount;
     } else if (e.phase === 'parse') text = tr('status.parsing', src);
     else if (e.phase === 'epg') text = tr('status.epg');
     else if (e.phase === 'idle') text = '';
@@ -1065,16 +1070,17 @@ export class App implements Ctx {
         this.refresh();
       }
     }
-    const taskId = 'source:' + (e.sourceId || 'global');
-    if (text) this.backgroundStages.begin(taskId, text, e.total ? Math.round((e.loaded ?? 0) * 100 / e.total) : undefined);
-    else this.backgroundStages.end(taskId);
+    if (text) this.backgroundStages.begin(taskId, text, percent);
+    else { this.backgroundStages.end(taskId); this.stagePercent.end(taskId); }
   }
 
   /** O trabalho de notas do IMDb mudou: redesenha a tela de configurações/listas ao terminar. */
   private onImdbChange(): void {
     const s = this.imdb.state;
-    if (s.running) this.backgroundStages.begin('imdb', tr('loading.imdb', Math.round(s.fraction * 100)), Math.round(s.fraction * 100));
-    else this.backgroundStages.end('imdb');
+    if (s.running) {
+      const percent = this.stagePercent.next('imdb', s.mode, s.fraction * 100)!;
+      this.backgroundStages.begin('imdb', tr('loading.imdb', percent), percent);
+    } else { this.backgroundStages.end('imdb'); this.stagePercent.end('imdb'); }
     const justFinished = this.lastImdbRunning && !s.running;
     if (s.running && !this.lastImdbRunning) {
       this.autoImdbRunning = true;
@@ -1104,8 +1110,8 @@ export class App implements Ctx {
     const s = this.tmdb.state;
     if (s.running) {
       const label = s.phase === 'ratings' ? tr('tmdb.running_ratings') : tr('tmdb.running_checking', s.done, s.total);
-      this.backgroundStages.begin('tmdb', label, s.phase === 'checking' && s.total ? Math.round(s.done * 100 / s.total) : undefined);
-    } else this.backgroundStages.end('tmdb');
+      this.backgroundStages.begin('tmdb', label, this.stagePercent.next('tmdb', s.phase, s.phase === 'checking' && s.total ? s.done * 100 / s.total : undefined));
+    } else { this.backgroundStages.end('tmdb'); this.stagePercent.end('tmdb'); }
     if (!s.running && this.tmdb.meta.auto && this.tmdb.hasResume()) this.autoRefresh(this.store.load<SourceRecord[]>('sources', []));
     if (s.running) (this.screen as unknown as { onTmdb?: () => void } | null)?.onTmdb?.();
     else if (this.lastTmdbRunning) { this.refresh(); this.autoRefresh(this.store.load<SourceRecord[]>('sources', [])); }

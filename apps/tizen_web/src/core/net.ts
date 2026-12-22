@@ -19,6 +19,23 @@ export interface ResponseLike {
   body?: { getReader(): { read(): Promise<{ done: boolean; value?: Uint8Array }>; cancel?(): Promise<void> } } | null;
 }
 
+/** `Content-Encoding` fica escondido em resposta de outra origem (CORS) que não o libera: o corpo pode estar decodificado. */
+export function contentEncodingHidden(res: Pick<ResponseLike, 'type' | 'headers'>): boolean {
+  if (res.type !== 'cors') return false;
+  const exposed = (res.headers.get('access-control-expose-headers') ?? '').toLowerCase().split(',').map(name => name.trim());
+  return exposed.indexOf('content-encoding') < 0 && exposed.indexOf('*') < 0;
+}
+
+/**
+ * Total para o progresso, na mesma unidade dos bytes lidos; 0 = desconhecido. O `fetch` entrega o corpo já
+ * descompactado, mas o `Content-Length` conta os bytes da rede: com codificação (ou sem como saber), não há porcentagem.
+ */
+export function progressTotal(res: Pick<ResponseLike, 'type' | 'headers'>, received: number): number {
+  const total = Number(res.headers.get('content-length') ?? 0) || 0;
+  if (received > total || res.headers.get('content-encoding') || contentEncodingHidden(res)) return 0;
+  return total;
+}
+
 export interface NetOptions {
   /** Implementação de fetch (substituível nos testes). */
   fetchImpl?: FetchLike;
@@ -169,7 +186,7 @@ export class Net {
       if (!reader) {
         const buf = await wait(() => res.arrayBuffer());
         if (buf.byteLength > maxBytes) throw new NetError('resposta maior que o limite permitido', 'network', undefined, true);
-        o.onProgress?.(buf.byteLength, total || buf.byteLength);
+        o.onProgress?.(buf.byteLength, progressTotal(res, buf.byteLength));
         return new Uint8Array(buf);
       }
       let out = total > 0 ? new Uint8Array(total) : null;
@@ -189,7 +206,7 @@ export class Net {
             chunks.push(value);
           }
           received += value.length;
-          o.onProgress?.(received, total);
+          o.onProgress?.(received, progressTotal(res, received));
         }
       }
       if (out) return received === out.length ? out : out.subarray(0, received);
@@ -253,7 +270,7 @@ export class Net {
         if (buf.byteLength > maxBytes) throw new NetError('resposta maior que o limite permitido', 'network', undefined, true);
         const all = new Uint8Array(buf);
         for (let off = 0; off < all.length; off += 1 << 20) await onChunk(all.subarray(off, off + (1 << 20)));
-        o.onProgress?.(all.length, total || all.length);
+        o.onProgress?.(all.length, progressTotal(res, all.length));
         return all.length;
       }
       for (;;) {
@@ -265,7 +282,7 @@ export class Net {
           if (received + value.length > maxBytes) throw new NetError('resposta maior que o limite permitido', 'network', undefined, true);
           await onChunk(value);
           received += value.length;
-          o.onProgress?.(received, total);
+          o.onProgress?.(received, progressTotal(res, received));
         }
       }
       return received;

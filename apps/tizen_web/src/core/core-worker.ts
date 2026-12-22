@@ -267,7 +267,8 @@ serveWorker(self as unknown as HostPort, {
         beforeNetworkRead: waitRefreshReady,
         beforeNetworkChunk: limitRefreshChunk,
         requireNetworkStream: () => refreshAutomatic,
-        onStatus: event => { if (event.diff) lastDiff = event.diff; statusSink?.(event.phase, event.total ? 100 * (event.loaded ?? 0) / event.total : 0); },
+        onStatus: event => { if (event.diff) lastDiff = event.diff; // Sem total conhecido, o percentual negativo leva os bytes lidos.
+          statusSink?.(event.phase, event.total ? 100 * (event.loaded ?? 0) / event.total : -(event.loaded ?? 0)); },
         ...(input.backgroundRefresh ? { onEpgUrls: (urls: string[]) => { refreshEpgUrls.push(...urls); } } : {}),
         ...(input.backgroundRefresh ? { onProviderEpgUrl: (url: string) => { refreshProviderEpgUrl = url; } } : {}),
         onM3uResult: result => { lastM3u = result; },

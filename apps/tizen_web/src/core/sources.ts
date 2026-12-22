@@ -1240,7 +1240,7 @@ export class SourceLoader {
         return allowed;
       });
       worker.subscribeProgress(event => {
-        if (event.stage === 'download' || event.stage === 'parse') this.status({ phase: event.stage, sourceId: source.id, message: source.name, ...(event.percent ? { loaded: event.percent, total: 100 } : {}) });
+        if (event.stage === 'download' || event.stage === 'parse') this.status({ phase: event.stage, sourceId: source.id, message: source.name, ...(event.percent > 0 ? { loaded: event.percent, total: 100 } : event.percent < 0 ? { loaded: -event.percent } : {}) });
       });
       try {
         const restored = await timeAsync('worker.restore', () => worker.call<{ counts: { live: number; vod: number; series: number } }>('restore', [{

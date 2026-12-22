@@ -7,6 +7,7 @@
  * vazio com chamada para adicionar fonte. No Modo leve: sem imagens e sem transições.
  */
 
+import { clampPercent } from '../../core/progress';
 import { yieldToUi } from '../../core/imdb';
 import type { LogicalKey } from '../../input/keys';
 import { episodeTag, type ResumeEntry } from '../../core/resume';
@@ -113,7 +114,7 @@ function railItemOfEntry(c: Ctx, e: ResumeEntry): RailItem {
   const card = cardOfContinue(e, item, c.resume);
   const tag = episodeTag(e);
   const title = card.name;
-  const pct = Math.round((e.pos / Math.max(1, e.dur)) * 100) + '%';
+  const pct = clampPercent((e.pos / Math.max(1, e.dur)) * 100) + '%';
   const meta = item
     ? [metaOf(item), tag, tag ? e.name : '', pct].filter(Boolean).join('  ·  ')
     : [tag, tag ? e.name : '', pct].filter(Boolean).join('  ·  ');
