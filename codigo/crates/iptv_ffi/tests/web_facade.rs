@@ -2985,3 +2985,71 @@ fn fachada_web_conta_tarsio_e_monotonica_para_infantil_e_rotaciona_recuperacao()
     let dst_profs2 = json(&dst_engine, "profiles", "[]");
     assert_eq!(dst_profs2["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "Kids").unwrap()["child"], true);
 }
+
+fn unix_secs() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
+}
+
+#[test]
+fn marcar_filme_como_visto_vale_para_todas_as_versoes_no_continuar_assistindo() {
+    let (_d, e, a, b) = engine_with_two_lists();
+    let versions = json(&e, "versions", &format!(r#"["{}"]"#, id_named(&e, "Filme Bom")));
+    let find = |source: &str, name: &str| versions.as_array().unwrap().iter().find(|v| v["source"] == source && v["name"].as_str().unwrap().contains(name)).unwrap()["id"].as_str().unwrap().to_string();
+    let (hd, dub) = (find(&a, "HD"), find(&b, "DUB"));
+    save(&e, &a, &hd, 40);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    save(&e, &b, &dub, 60);
+    assert_eq!(json(&e, "continue_watching", "[10]").as_array().unwrap().len(), 1);
+    // marcar a versão A esconde também a B (a marca vale para o título)
+    let now = unix_secs();
+    assert_eq!(call(&e, "set_recommendation_watched", &format!(r#"["{hd}",true,{now}]"#)), "u");
+    assert!(json(&e, "continue_watching", "[10]").as_array().unwrap().is_empty());
+    assert!(json(&e, "home_candidates", &format!("[{now},10]"))["continue"].as_array().unwrap().is_empty());
+    // desmarcar partindo da B devolve o título
+    assert_eq!(call(&e, "set_recommendation_watched", &format!(r#"["{dub}",false,{now}]"#)), "u");
+    assert_eq!(json(&e, "continue_watching", "[10]").as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn marcar_serie_ou_episodio_como_visto_esconde_episodios_em_todas_as_versoes() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let list = |host: &str| {
+        format!("#EXTM3U\n#EXTINF:-1 group-title=\"Series\",Serie Boa (2019) S01E01 - Piloto\nhttp://{host}/series/u/p/1.mkv\n#EXTINF:-1 group-title=\"Series\",Serie Boa (2019) S01E02 - Segundo\nhttp://{host}/series/u/p/2.mkv\n").into_bytes()
+    };
+    let a = e.add_source_m3u_bytes("A".into(), list("a.invalid")).unwrap();
+    let b = e.add_source_m3u_bytes("B".into(), list("b.invalid")).unwrap();
+    e.set_active_source(a.clone());
+    assert!(e.wait_idle(20_000));
+    let page = json(&e, "items_page", r#"["series","",0,10]"#);
+    let series = page["items"][0]["id"].as_str().unwrap().to_string();
+    let versions = json(&e, "versions", &format!(r#"["{series}"]"#));
+    let mut first_episode = |source: &str| {
+        let sid = versions.as_array().unwrap().iter().find(|v| v["source"] == source).unwrap()["id"].as_str().unwrap().to_string();
+        json(&e, "series_info", &format!(r#"["{sid}"]"#))["seasons"][0]["episodes"][0]["id"].as_str().unwrap().to_string()
+    };
+    let (ep_a, ep_b) = (first_episode(&a), first_episode(&b));
+    let play = |source: &str, id: &str| e.save_progress(iptv_ffi::MediaKind::Episode, source.into(), id.into(), 30, Some(100)).unwrap();
+    play(&a, &ep_a);
+    assert_eq!(json(&e, "continue_watching", "[10]").as_array().unwrap().len(), 1);
+    // série marcada: o episódio pela metade sai de continuar assistindo e do Watch Next
+    let now = unix_secs();
+    assert_eq!(call(&e, "set_recommendation_watched", &format!(r#"["{series}",true,{now}]"#)), "u");
+    assert!(json(&e, "continue_watching", "[10]").as_array().unwrap().is_empty());
+    assert!(json(&e, "home_candidates", &format!("[{now},10]"))["continue"].as_array().unwrap().is_empty());
+    // voltar a assistir (progresso mais novo que a marca) traz de volta
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    play(&a, &ep_a);
+    assert_eq!(json(&e, "continue_watching", "[10]").as_array().unwrap().len(), 1);
+    // desmarcar a série também traz de volta
+    assert_eq!(call(&e, "set_recommendation_watched", &format!(r#"["{series}",true,{}]"#, unix_secs() + 1)), "u");
+    assert!(json(&e, "continue_watching", "[10]").as_array().unwrap().is_empty());
+    assert_eq!(call(&e, "set_recommendation_watched", &format!(r#"["{series}",false,{now}]"#)), "u");
+    assert_eq!(json(&e, "continue_watching", "[10]").as_array().unwrap().len(), 1);
+    // episódio marcado na versão A: some o progresso do mesmo episódio nas duas versões
+    play(&b, &ep_b);
+    assert_eq!(call(&e, "set_recommendation_watched", &format!(r#"["{ep_a}",true,{}]"#, unix_secs())), "u");
+    assert!(json(&e, "continue_watching", "[10]").as_array().unwrap().is_empty());
+    let (a_has, b_has) = e.progress_updated_at(iptv_ffi::MediaKind::Episode, a.clone(), ep_a.clone()).map(|p| (p.is_some(), e.progress_updated_at(iptv_ffi::MediaKind::Episode, b.clone(), ep_b.clone()).unwrap().is_some())).unwrap();
+    assert!(!a_has && !b_has, "o progresso do episódio some nas duas versões");
+}

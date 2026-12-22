@@ -323,6 +323,38 @@ impl Engine {
 
 impl Engine {
     /// Fonte do item: se `id` for qualificado (`vsrc:...`), busca na fonte indicada; senão, na ativa e nas ligadas.
+    /// Pares `(fonte, id)` em que a marca de "visto" vale: o próprio item e as outras versões visíveis do
+    /// título (filme ou série) ou, no episódio, o episódio de mesma temporada e número nas versões da série.
+    fn web_recommendation_targets(&self, id: &str, m: &MediaItem, rec_kind: &str) -> Vec<(String, String)> {
+        let mut out = vec![(m.source_id.clone(), m.id.clone())];
+        if rec_kind == "episode" {
+            let (Some(series_id), Some(season), Some(number)) = (m.parent_id.clone(), m.season, m.episode) else {
+                return out;
+            };
+            let reference = FavoriteRef { source_id: m.source_id.clone(), kind: MediaKind::Series, item_id: series_id };
+            let versions = self.versions_ex(reference, self.web_session_unlocked()).unwrap_or_default();
+            for version in versions.into_iter().filter(|v| self.web_item_visible(v)) {
+                let episodes = self.rt.read(|st| st.episodes(&version.source_id, &version.id)).unwrap_or_default();
+                for ep in episodes.into_iter().filter(|ep| ep.season == season && ep.number == number) {
+                    let pair = (version.source_id.clone(), ep.id);
+                    if !out.contains(&pair) {
+                        out.push(pair);
+                    }
+                }
+            }
+        } else {
+            for sibling in self.web_version_siblings(id) {
+                if let Some(v) = self.web_lookup(&sibling).filter(|v| self.web_item_visible(v)) {
+                    let pair = (v.source_id, v.id);
+                    if !out.contains(&pair) {
+                        out.push(pair);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     fn web_lookup(&self, id: &str) -> Option<MediaItem> {
         let _guard = self.rt.profile_guard();
         let pid = self.profile_id();
@@ -1763,13 +1795,20 @@ impl Engine {
                     MediaKind::Episode => "episode",
                     MediaKind::Live => return Ok(undef()),
                 };
+                // A marca vale para todas as versões do título (e do episódio), como na interface.
+                let targets = self.web_recommendation_targets(&id, &m, rec_kind);
                 let _guard = self.rt.profile_guard();
                 if !self.rt.access_ticket_valid(ticket) || self.anonymous() {
                     return Ok(undef());
                 }
                 let pid = self.profile_id();
                 self.rt
-                    .write(|st| st.set_recommendation_watched(pid, &m.source_id, rec_kind, &m.id, on, now))
+                    .write(|st| -> Result<(), iptv_store::StoreError> {
+                        for (source_id, target_id) in &targets {
+                            st.set_recommendation_watched(pid, source_id, rec_kind, target_id, on, now)?;
+                        }
+                        Ok(())
+                    })
                     .map_err(|e| e.to_string())?;
                 undef()
             }

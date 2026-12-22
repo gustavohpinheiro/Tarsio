@@ -298,41 +298,64 @@ impl Runtime {
     /// acabar; a UI continua lendo o catálogo antigo (outra conexão) e o novo vale de uma vez.
     fn spawn_upgrades(&self) {
         let me = self.clone();
-        if !lock(&me.inner.writer).has_pending_upgrades() {
-            return;
-        }
+        let pending = lock(&me.inner.writer).has_pending_upgrades();
         let _ = std::thread::Builder::new()
             .name("iptv-upgrade".into())
             .spawn(move || {
-                let ids = lock(&me.inner.writer)
-                    .pending_reclass_sources()
-                    .unwrap_or_default();
-                for id in &ids {
-                    lock(&me.inner.busy).insert(id.clone());
-                    me.inner.emit(RuntimeEvent::SourceRefreshStarted {
-                        source_id: id.clone(),
-                    });
+                if pending {
+                    me.finish_pending_upgrades();
                 }
-                let _ = lock(&me.inner.writer).run_pending_upgrades();
-                for id in ids {
-                    lock(&me.inner.busy).remove(&id);
-                    let (channels, vod, series) = {
-                        let st = lock(&me.inner.reader);
-                        (
-                            st.channel_count(&id, None).unwrap_or(0),
-                            st.vod_count(&id, None).unwrap_or(0),
-                            st.series_count(&id, None).unwrap_or(0),
-                        )
-                    };
-                    me.inner.emit(RuntimeEvent::SourceRefreshed {
-                        source_id: id,
-                        channels: channels as u32,
-                        vod: vod as u32,
-                        series: series as u32,
-                    });
-                }
-                me.inner.emit(RuntimeEvent::StateChanged);
+                me.purge_expired_tmdb_daily();
             });
+    }
+
+    /// Descarta os dados do TMDb com mais de 180 dias (ou datados no futuro) em segundo plano, no
+    /// máximo uma vez por dia, mesmo sem migração pendente: a abertura (`open_deferred`) não o faz.
+    fn purge_expired_tmdb_daily(&self) {
+        const KEY: &str = "tmdb_purge_at";
+        const DAY: i64 = 86_400;
+        let now = unix_now();
+        let mut writer = lock(&self.inner.writer);
+        let last = writer.get_setting(KEY).ok().flatten().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+        // Marca no futuro (relógio errado) não segura a limpeza.
+        if last > 0 && last <= now && now - last < DAY {
+            return;
+        }
+        // Falha na limpeza não grava a marca: a próxima abertura tenta de novo.
+        if writer.purge_expired_tmdb_metadata(now).is_ok() {
+            let _ = writer.set_setting(KEY, &now.to_string());
+        }
+    }
+
+    fn finish_pending_upgrades(&self) {
+        let ids = lock(&self.inner.writer)
+            .pending_reclass_sources()
+            .unwrap_or_default();
+        for id in &ids {
+            lock(&self.inner.busy).insert(id.clone());
+            self.inner.emit(RuntimeEvent::SourceRefreshStarted {
+                source_id: id.clone(),
+            });
+        }
+        let _ = lock(&self.inner.writer).run_pending_upgrades();
+        for id in ids {
+            lock(&self.inner.busy).remove(&id);
+            let (channels, vod, series) = {
+                let st = lock(&self.inner.reader);
+                (
+                    st.channel_count(&id, None).unwrap_or(0),
+                    st.vod_count(&id, None).unwrap_or(0),
+                    st.series_count(&id, None).unwrap_or(0),
+                )
+            };
+            self.inner.emit(RuntimeEvent::SourceRefreshed {
+                source_id: id,
+                channels: channels as u32,
+                vod: vod as u32,
+                series: series as u32,
+            });
+        }
+        self.inner.emit(RuntimeEvent::StateChanged);
     }
 
     fn migrate_refresh_hours(&self) -> Result<()> {

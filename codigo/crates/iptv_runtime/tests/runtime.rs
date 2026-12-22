@@ -1069,3 +1069,47 @@ fn guia_derivado_antigo_ganha_origem_pelo_painel_na_abertura() {
     assert_eq!(rt.read(|st| st.get_setting(&format!("epg_origin:{unico}")).unwrap()).as_deref(), Some("a"));
     assert_eq!(rt.read(|st| st.get_setting(&format!("epg_origin:{ambiguo}")).unwrap()), None);
 }
+
+#[test]
+fn abertura_limpa_dados_do_tmdb_vencidos_ou_no_futuro_uma_vez_por_dia() {
+    use iptv_core::metadata::{MediaMetadata, MetadataKind, MetadataOrigin};
+    let dir = tempfile::tempdir().unwrap();
+    let path = Runtime::db_path_in(dir.path());
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let tmdb_at = |at: i64| {
+        let mut m = MediaMetadata::empty(MetadataKind::Vod, at);
+        m.origin = MetadataOrigin::Merged;
+        m.tmdb_fetched_at = at;
+        m.tmdb_id = Some(7);
+        m
+    };
+    {
+        let mut st = iptv_store::Store::open(&path).unwrap();
+        for (id, at) in [("velho", 1_000), ("futuro", now + 30 * 86_400), ("recente", now - 86_400)] {
+            st.save_media_metadata(MetadataKind::Vod, "src", id, &tmdb_at(at), Some(at)).unwrap();
+        }
+    }
+    let present = |rt: &Runtime, id: &str| {
+        rt.read(|st| st.get_media_metadata(MetadataKind::Vod, "src", id, None).unwrap().is_some())
+    };
+    // Sem migração pendente: a limpeza roda mesmo assim, em segundo plano.
+    let rt = Runtime::open(&path, Arc::new(MemorySecretStore::new()), NetConfig::default()).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while rt.read(|st| st.get_setting("tmdb_purge_at").unwrap()).is_none() && std::time::Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!present(&rt, "velho"), "dado com mais de 180 dias some");
+    assert!(!present(&rt, "futuro"), "data no futuro vale como vencida");
+    assert!(present(&rt, "recente"), "dado recente permanece");
+    let stamp = rt.read(|st| st.get_setting("tmdb_purge_at").unwrap()).expect("marca do dia gravada");
+    drop(rt);
+    // Segunda abertura no mesmo dia: não repete (um vencido plantado agora continua lá).
+    {
+        let mut st = iptv_store::Store::open_deferred(&path).unwrap();
+        st.save_media_metadata(MetadataKind::Vod, "src", "velho2", &tmdb_at(1_000), Some(1_000)).unwrap();
+    }
+    let rt = Runtime::open(&path, Arc::new(MemorySecretStore::new()), NetConfig::default()).unwrap();
+    thread::sleep(Duration::from_millis(500));
+    assert!(present(&rt, "velho2"), "a limpeza roda no máximo uma vez por dia");
+    assert_eq!(rt.read(|st| st.get_setting("tmdb_purge_at").unwrap()), Some(stamp));
+}

@@ -243,7 +243,8 @@ pub fn cache_current(at: i64, tmdb_id: u64, imdb_id: &str, now: i64) -> bool {
     } else {
         7 * 86400
     };
-    at > 0 && now.saturating_sub(at) < ttl
+    // Data no futuro (relógio errado ou dado corrompido) vale como vencida, com folga de 1 dia.
+    at > 0 && at <= now.saturating_add(86_400) && now.saturating_sub(at) < ttl
 }
 
 /// [`TmdbItem`] em JSON (`k` = `m`/`s`), para a casca web.

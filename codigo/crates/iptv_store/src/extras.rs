@@ -607,8 +607,9 @@ impl Store {
     }
 
     /// Itens com progresso salvo, do mais recente ao mais antigo (exclui canais ao vivo e os
-    /// já concluídos: posição acima de 95% quando a duração é conhecida). Também pula o item marcado
-    /// como visto (`recommendation_history`) depois do último progresso; voltar a assistir ou desmarcar o traz de volta).
+    /// já concluídos: posição acima de 95% quando a duração é conhecida). Também pula o item (ou a série
+    /// do episódio) marcado como visto em `recommendation_history` depois do último progresso; voltar a assistir ou
+    /// desmarcar o traz de volta.
     pub fn recent_progress(&self, profile_id: i64, limit: usize) -> Result<Vec<RecentItem>> {
         self.recent_progress_page(profile_id, 0, limit)
     }
@@ -626,6 +627,13 @@ impl Store {
                     WHERE rh.profile_id = progress.profile_id AND rh.source_id = progress.source_id
                       AND rh.kind = CASE progress.kind WHEN 'series' THEN 'episode' ELSE progress.kind END
                       AND rh.item_key = progress.item_key AND rh.updated_at >= progress.updated_at)
+               AND NOT EXISTS (
+                    SELECT 1 FROM episodes e
+                    JOIN recommendation_history rh ON rh.profile_id = progress.profile_id
+                      AND rh.source_id = e.source_id AND rh.kind = 'series' AND rh.item_key = e.series_id
+                    WHERE progress.kind = 'series' AND e.source_id = progress.source_id AND e.id = progress.item_key
+                      AND e.generation = (SELECT generation FROM sources WHERE id = e.source_id)
+                      AND rh.updated_at >= progress.updated_at)
              ORDER BY updated_at DESC, item_key LIMIT ?2 OFFSET ?3",
         )?;
         type Raw = (String, String, String, i64, Option<i64>, i64);

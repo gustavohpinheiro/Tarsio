@@ -155,9 +155,9 @@ impl Store {
         }
         let old_rows: Vec<(String, String, String, String)> = {
             let mut st = tx.prepare(
-                "SELECT kind, source_id, item_id, payload_json FROM media_metadata WHERE fetched_at < ?1",
+                "SELECT kind, source_id, item_id, payload_json FROM media_metadata WHERE fetched_at < ?1 OR fetched_at > ?2",
             )?;
-            let rows = st.query_map(params![cutoff], |r| {
+            let rows = st.query_map(params![cutoff, now.saturating_add(86_400)], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })?;
             rows.collect::<rusqlite::Result<_>>()?
@@ -171,9 +171,9 @@ impl Store {
                 )?;
             }
         }
-        tx.execute("DELETE FROM tmdb_matches WHERE at > 0 AND at <= ?1", params![cutoff])?;
+        tx.execute("DELETE FROM tmdb_matches WHERE at > 0 AND (at <= ?1 OR at > ?2)", params![cutoff, now.saturating_add(86_400)])?;
         // Elenco, direção e gêneros do gosto vêm do TMDb: o mesmo prazo de 180 dias vale para eles.
-        tx.execute("DELETE FROM item_taste WHERE seen_at > 0 AND seen_at <= ?1", params![cutoff])?;
+        tx.execute("DELETE FROM item_taste WHERE seen_at > 0 AND (seen_at <= ?1 OR seen_at > ?2)", params![cutoff, now.saturating_add(86_400)])?;
         Ok(removed)
     }
 

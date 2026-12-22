@@ -219,7 +219,8 @@ impl MediaMetadata {
         } else {
             self.fetched_at
         };
-        ts > 0 && now.saturating_sub(ts) > TMDB_MAX_CACHE_SECS
+        // Data no futuro (além de 1 dia de folga) também vale como vencida.
+        ts > 0 && (now.saturating_sub(ts) > TMDB_MAX_CACHE_SECS || ts > now.saturating_add(86_400))
     }
 
     pub fn has_negative_search(&self, now: i64) -> bool {
