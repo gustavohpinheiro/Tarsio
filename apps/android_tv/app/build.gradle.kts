@@ -265,6 +265,8 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-dash:$media3")
     implementation("androidx.media3:media3-exoplayer-rtsp:$media3")
     implementation("androidx.media3:media3-ui:$media3")
+    // filtro de imagem do player (ExoPlayer.setVideoEffects)
+    implementation("androidx.media3:media3-effect:$media3")
     // Reprodução pela pilha OkHttp: permite DNS próprio (DoH/UDP) e redirecionamentos entre hosts.
     implementation("androidx.media3:media3-datasource-okhttp:$media3")
     // AC-3/E-AC-3/DTS por software. Extensão `decoder_ffmpeg` do AndroidX Media3 1.5.1

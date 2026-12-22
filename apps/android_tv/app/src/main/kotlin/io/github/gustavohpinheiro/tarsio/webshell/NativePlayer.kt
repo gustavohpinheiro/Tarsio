@@ -9,6 +9,7 @@ import android.os.Looper
 import android.view.SurfaceView
 import android.webkit.JavascriptInterface
 import androidx.media3.common.C
+import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -19,6 +20,7 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.text.CueGroup
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.effect.RgbMatrix
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -26,6 +28,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import io.github.gustavohpinheiro.tarsio.player.AudioPlan
 import io.github.gustavohpinheiro.tarsio.player.TarsioAudioProcessor
 import io.github.gustavohpinheiro.tarsio.player.TarsioRenderersFactory
+import io.github.gustavohpinheiro.tarsio.player.VideoFilterMatrix
 import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
@@ -61,6 +64,8 @@ class NativePlayer(
         emitEvent(type, body)
     }
     private var player: ExoPlayer? = null
+    /** O item atual foi aberto com o processamento de vídeo (filtro de imagem) montado. */
+    private var effectsOn = false
     private var generation = 0
     private var captureGeneration = 0
     private var currentStreamUrl = ""
@@ -140,6 +145,13 @@ class NativePlayer(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            // o aparelho não deu conta do filtro: a página o desliga e reabre sem ele
+            if (effectsOn && (error.errorCode == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSOR_INIT_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED)
+            ) {
+                emitEvent("filter_off", "\"broken\":true")
+                return
+            }
             val httpCode = generateSequence<Throwable>(error) { it.cause }
                 .take(8)
                 .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
@@ -266,6 +278,12 @@ class NativePlayer(
                 }
             })
             p.setVideoSurfaceView(surface)
+            // só com filtro ligado: a simples chamada a setVideoEffects já monta o processamento
+            val filter = o.optString("filter", "")
+            if (VideoFilterMatrix.of(filter) != null) {
+                effectsOn = applyFilter(p, filter)
+                if (!effectsOn) emitEvent("filter_off", "\"broken\":false")
+            }
             p.setMediaItem(MediaItem.fromUri(url))
             val start = o.optLong("startMs", 0)
             if (start > 0) p.seekTo(start)
@@ -318,6 +336,27 @@ class NativePlayer(
         val plan = AudioPlan.parse(planJson.take(4096))
         audioPlan = plan
         audioProcessor?.plan = plan
+    }
+
+    /** Troca o filtro de um vídeo aberto com filtro (`normal` = lista de efeitos vazia). */
+    @JavascriptInterface
+    fun playerFilter(name: String) {
+        if (!trusted()) return
+        main.post {
+            val p = player ?: return@post
+            if (effectsOn && !applyFilter(p, name)) emitEvent("filter_off", "\"broken\":false")
+        }
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun applyFilter(p: ExoPlayer, name: String): Boolean = try {
+        val matrix = VideoFilterMatrix.of(name)
+        p.setVideoEffects(if (matrix == null) emptyList<Effect>() else listOf(RgbMatrix { _, _ -> matrix }))
+        true
+    } catch (_: Exception) {
+        false
+    } catch (_: LinkageError) {
+        false
     }
 
     @JavascriptInterface
@@ -459,6 +498,7 @@ class NativePlayer(
             it.release()
         }
         player = null
+        effectsOn = false
         audioProcessor = null
     }
 }

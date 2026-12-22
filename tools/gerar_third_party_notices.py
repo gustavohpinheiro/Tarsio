@@ -309,7 +309,7 @@ resolves them from Google Maven and Maven Central):
 | Component | License |
 | --- | --- |
 | AndroidX (core, activity, lifecycle, profileinstaller, Compose, TV Material) | Apache-2.0 |
-| AndroidX Media3 (ExoPlayer, HLS, DASH, RTSP, UI, OkHttp data source) | Apache-2.0 |
+| AndroidX Media3 (ExoPlayer, HLS, DASH, RTSP, UI, OkHttp data source, video effects) | Apache-2.0 |
 | AndroidX Media3 FFmpeg extension (`:decoder_ffmpeg` {media3_versao}, built from official Media3 source): software audio decoding (AC-3, E-AC-3, DTS, MLP/TrueHD, AAC, MP3, FLAC, ALAC, Opus, Vorbis) | Apache-2.0 |
 | FFmpeg {ffmpeg_versao} (official tarball `{ffmpeg_tarball}`, SHA-256 `{ffmpeg_sha256}`, built with `tools/compilar_ffmpeg_android.py` into `libffmpegJNI.so`; audio decoders only, no GPL/nonfree options) | **LGPL-2.1-or-later** |
 | Kotlin standard library, kotlinx.coroutines | Apache-2.0 |
