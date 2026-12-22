@@ -33,6 +33,15 @@ export function applySmartHubPreviewConfig(configXml, enabled) {
   return configXml.replace('</widget>', `${snippet}\n</widget>`);
 }
 
+/** O `dist` leva o mesmo núcleo gerado por `build:legacy` (o Vite só o embute se ele existir antes do build)? */
+export function hasLegacyCore(root, dist) {
+  const legacy = path.join(root, 'src', 'wasm-legacy', 'iptv_wasm_bg.wasm');
+  if (!fs.existsSync(legacy)) return false;
+  const bytes = fs.readFileSync(legacy);
+  const assets = path.join(dist, 'assets');
+  return fs.readdirSync(assets).some((f) => f.endsWith('.wasm') && fs.readFileSync(path.join(assets, f)).equals(bytes));
+}
+
 function main() {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const dist = path.join(root, 'dist');
@@ -41,6 +50,10 @@ function main() {
 
   if (!fs.existsSync(path.join(dist, 'index.html'))) {
     console.error('dist/ não existe: rode `npm run build` antes.');
+    process.exit(1);
+  }
+  if (!process.argv.includes('--no-legacy') && !hasLegacyCore(root, dist)) {
+    console.error('dist/ sem o núcleo legado atual (TVs anteriores ao Tizen 6.5 não abririam o app): rode `npm run build:legacy` e depois `npm run build`, nesta ordem. Só para TVs novas: `--no-legacy`.');
     process.exit(1);
   }
   // O CSS do Vite pode estar embutido em literais do bundle JS; examine ambos os tipos.

@@ -25,6 +25,8 @@ const S: Record<string, Row> = {
   'relay.title': ['Aparelhos pareados', 'Paired devices', 'Dispositivos vinculados'],
   'relay.pair': ['Parear celular', 'Pair phone', 'Vincular teléfono'],
   'relay.scan': ['Leia o QR com o celular', 'Scan the QR code with your phone', 'Escanea el QR con el teléfono'],
+  'relay.loading': ['Preparando o pareamento…', 'Preparing pairing…', 'Preparando la vinculación…'],
+  'relay.failed': ['Não foi possível conectar ao servidor de pareamento. Confira a internet e tente de novo.', 'Could not connect to the pairing server. Check the internet connection and try again.', 'No se pudo conectar con el servidor de vinculación. Comprueba la conexión a Internet e inténtalo de nuevo.'],
   'relay.device': ['Celular pareado', 'Paired phone', 'Teléfono vinculado'],
   'relay.revoke': ['Revogar pareamento?', 'Revoke pairing?', '¿Revocar vínculo?'],
   'relay.source': ['Fonte enviada pelo celular', 'Source sent from phone', 'Fuente enviada desde el teléfono'],

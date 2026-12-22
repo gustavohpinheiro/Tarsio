@@ -8,7 +8,7 @@
 //
 //   npm run wasm
 //   VITE_RELAY_URL=https://relay.example VITE_DEMO_PLAYLIST_URL=http://127.0.0.1:8765/lista-demo.m3u npm run build
-//   node scripts/package-tizen.mjs
+//   node scripts/package-tizen.mjs --no-legacy
 //   node scripts/capturas-readme.mjs            (CHROME_BIN overrides the Chrome path)
 //
 // The relay address is a reserved name that never resolves: it only makes the account section visible.

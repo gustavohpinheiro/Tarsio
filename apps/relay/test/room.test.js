@@ -133,6 +133,13 @@ describe('room', () => {
     expect((await worker.fetch(request('tv'), env)).status).toBe(200);
     expect((await worker.fetch(request('phone'), env)).status).toBe(403);
   });
+  it('permits the file:// origin that Tizen TVs send on WebSocket only for the TV role', async () => {
+    const limit = { limit: async () => ({ success: true }) };
+    const env = { CONNECTION_LIMIT: limit, CREATION_LIMIT: limit, ROOMS: { idFromName: x => x, get: () => ({ fetch: async () => new Response('room') }) } };
+    const request = role => new Request(`https://relay.example/room/abcdefghijklmnopqrstuv?role=${role}`, { headers: { Origin: 'file://', Upgrade: 'websocket' } });
+    expect((await worker.fetch(request('tv'), env)).status).toBe(200);
+    expect((await worker.fetch(request('phone'), env)).status).toBe(403);
+  });
   it('permits the thin Android WebView origin only for the TV role', async () => {
     const env = { CONNECTION_LIMIT: {limit: async () => ({success: true})}, ROOMS: { idFromName: name => name, get: () => ({ fetch: () => new Response('ok') }) } };
     const request = (role, origin) => new Request(`https://relay.example/room/abcdefghijklmnopqrstuv?role=${role}`, { headers: { Origin: origin, Upgrade: 'websocket' } });

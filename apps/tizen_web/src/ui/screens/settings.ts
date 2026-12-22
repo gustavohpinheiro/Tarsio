@@ -195,7 +195,7 @@ export class SettingsScreen extends MainScreen {
     const relay = this.ctx.relay;
     if (!relay || this.pairing) return;
     this.pairing = true;
-    void relay.create().then(url => {
+    void withLoading(tr('relay.loading'), () => relay.create()).then(url => {
       const state = JSON.parse(this.ctx.core.raw.profiles()) as { active: string; profiles: { id: string; child: boolean }[] };
       if (!state.profiles.some(p => p.id === state.active && !p.child)) { relay.revoke(); throw new Error('Profile changed'); }
       return QRCode.toDataURL(url, { width: 340, margin: 4 });
@@ -205,7 +205,7 @@ export class SettingsScreen extends MainScreen {
       const img = h('img', { attrs: { src, alt: tr('relay.scan') } });
       const el = h('div', { class: 'modal' }, h('h2', { text: tr('relay.scan') }), img);
       this.ctx.modal.show({ el, onKey: key => { if (key === 'back' || key === 'ok') { this.ctx.modal.closeTop(); this.refresh(); } return true; } });
-    }).catch(() => this.ctx.toast(tr('profile.error'))).finally(() => { this.pairing = false; });
+    }).catch(() => this.ctx.toast(tr('relay.failed'))).finally(() => { this.pairing = false; });
   }
   private shortcuts(): void {
     const profile = detectKeyProfile(this.ctx.core.raw, navigator.userAgent);

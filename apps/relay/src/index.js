@@ -15,7 +15,8 @@ const security = {
   'Strict-Transport-Security': 'max-age=31536000',
   'Cache-Control': 'no-store'
 };
-const TV_ORIGINS = ['null', 'https://appassets.androidplatform.net'];
+// Packaged Tizen apps send `null` on fetch but `file://` on WebSocket (seen on Tizen 5.5 and 6.5 TVs).
+const TV_ORIGINS = ['null', 'file://', 'https://appassets.androidplatform.net'];
 const response = (body, status) => new Response(body, { status, headers: security });
 
 export default {

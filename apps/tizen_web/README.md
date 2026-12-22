@@ -40,7 +40,7 @@ carga, página de 100 itens, busca no índice, varredura e filtro por categoria;
 
 ## Empacotar para a TV
 
-1. `npm run build && npm run package:tizen` copia `dist/` + `tizen/config.xml` para `build/wgt/` (troca o
+1. `npm run build:legacy && npm run build && npm run package:tizen` (nesta ordem) copia `dist/` + `tizen/config.xml` para `build/wgt/` (troca o
    `<script type="module">` por script clássico, porque `file://` bloqueia módulos).
 2. Instale o **Tizen Studio** (com *Samsung TV Extensions*). No **Certificate Manager** crie um perfil de certificado
    Samsung (conta Samsung; o certificado de distribuidor precisa incluir o DUID da sua TV).

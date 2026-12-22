@@ -38,7 +38,7 @@ export function canonical(url) {
 
 function reply(body, status, origin) {
   const headers = { 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store', 'Vary': 'Origin' };
-  if (origin === 'null') headers['Access-Control-Allow-Origin'] = 'null';
+  if (origin === 'null' || origin === 'file://') headers['Access-Control-Allow-Origin'] = origin;
   return new Response(body, { status, headers });
 }
 
@@ -68,7 +68,7 @@ export function ipKey(ip) {
 
 export async function tmdb(request, env) {
   const url = new URL(request.url), origin = request.headers.get('Origin');
-  if (origin && origin !== 'null' && origin !== url.origin) return reply('{"error":"forbidden"}', 403, origin);
+  if (origin && origin !== 'null' && origin !== 'file://' && origin !== url.origin) return reply('{"error":"forbidden"}', 403, origin);
   if (request.method !== 'GET') return reply('{"error":"method not allowed"}', 405, origin);
   const classes = url.searchParams.getAll('tarsio_class');
   if (classes.length > 1 || (classes.length && classes[0] !== 'scan')) return reply('{"error":"invalid query"}', 400, origin);

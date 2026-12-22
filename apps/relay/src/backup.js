@@ -30,6 +30,7 @@ import {
 
 const TV_ORIGINS = [
   'null',
+  'file://',
   'https://appassets.androidplatform.net',
 ];
 const BACKUP_ID = /^\/backup\/([23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{10})$/;
