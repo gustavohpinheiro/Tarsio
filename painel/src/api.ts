@@ -435,6 +435,7 @@ export async function recoverPanelAccount(
       new_id: rewrapped.new_account_id,
       new_token: rewrapped.new_write_token,
       envelope: JSON.stringify(rewrapped.envelope),
+      expected_version: remote.version,
     }),
   });
   if (!rotRes.ok) throw mapStatusErr(rotRes.status);
@@ -721,14 +722,17 @@ export async function changePanelPassword(
       new_id: rewrapped.new_account_id,
       new_token: rewrapped.new_write_token,
       envelope: JSON.stringify(rewrapped.envelope),
+      // O índice deste envelope é o que a sessão leu: se uma TV entrou depois, não pode ser trocado por ele.
+      expected_version: session.accountVersion,
     }),
   });
   if (!rotRes.ok) throw mapStatusErr(rotRes.status);
+  const rotVersion = ((await rotRes.json()) as { version: number }).version;
   const oldId = session.accountId;
   session.accountId = rewrapped.new_account_id;
   session.writeToken = rewrapped.new_write_token;
   session.envelope = rewrapped.envelope;
-  session.accountVersion += 1;
+  session.accountVersion = rotVersion;
   clearPersistedClocks(oldId);
   savePersistedClocks(session.accountId, session.maxSeenClocks);
 }
@@ -757,11 +761,12 @@ export async function rotateRecoveryCodePanel(
       new_recovery_id: rotated.new_recovery_id,
       new_recovery_token: rotated.new_recovery_token,
       envelope: JSON.stringify(rotated.envelope),
+      expected_version: session.accountVersion,
     }),
   });
   if (!rotRes.ok) throw mapStatusErr(rotRes.status);
   session.envelope = rotated.envelope;
-  session.accountVersion += 1;
+  session.accountVersion = ((await rotRes.json()) as { version: number }).version;
   return { recoveryCode: rotated.recovery_code };
 }
 

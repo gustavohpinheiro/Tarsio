@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   addTvDevice,
   broadcastSourceToTvs,
+  changePanelPassword,
+  rotateRecoveryCodePanel,
   createAccountFromPanel,
   isUnreadable,
   refreshPanelSession,
@@ -161,6 +163,19 @@ describe('Conflitos', () => {
     srv.faults.drawerDelete.add(ids[0]);
     await expect(removeTvDevice(wasm, session, ids[0])).rejects.toThrow('tv.remove_partial');
     expect(session.index.devices).toEqual([]);
+  });
+
+  it('does not let a password or code change drop a TV that joined meanwhile', async () => {
+    const { wasm, session, ids, tab, tvWrites } = await setup('Sala');
+    const panel = await tab();
+    tvWrites(ids[0], 'Da TV'); // muda o índice por fora
+    await expect(changePanelPassword(wasm, panel, 'montanha vento livro rio')).rejects.toThrow('account.conflict');
+    await expect(rotateRecoveryCodePanel(wasm, panel)).rejects.toThrow('account.conflict');
+    await refreshPanelSession(wasm, panel);
+    await rotateRecoveryCodePanel(wasm, panel);
+    await changePanelPassword(wasm, panel, 'montanha vento livro rio');
+    expect((await signInPanel(wasm, RELAY, 'ana', 'montanha vento livro rio')).index.devices).toHaveLength(1);
+    expect(session.index.devices).toHaveLength(1);
   });
 
   it('does not duplicate a list when the send is retried', async () => {
