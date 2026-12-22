@@ -393,7 +393,7 @@ export async function rotateAccountRemote(
   newId: string,
   newToken: string,
   envelope: AccountEnvelopeDoc,
-  extra?: { new_recovery_id?: string; new_recovery_token?: string }
+  extra?: { new_recovery_id?: string; new_recovery_token?: string; expected_version?: number }
 ): Promise<void> {
   const body: Record<string, unknown> = {
     new_id: newId,
@@ -404,6 +404,8 @@ export async function rotateAccountRemote(
     body.new_recovery_id = extra.new_recovery_id;
     body.new_recovery_token = extra.new_recovery_token;
   }
+  // o envelope foi montado sobre esta versão: se outro aparelho gravou depois, o servidor recusa (409)
+  if (typeof extra?.expected_version === 'number') body.expected_version = extra.expected_version;
   const res = await fetchAccountHttp(relayJoin(relayUrl, `${currentId}/rotate`), {
     method: 'POST',
     headers: {
@@ -413,6 +415,16 @@ export async function rotateAccountRemote(
     body: JSON.stringify(body),
   });
   if (!res.ok) throw new Error(httpErrCode(res.status, 'account.network'));
+}
+
+/** Conta alterada entre a leitura e a gravação: relê e refaz uma vez. */
+async function retryOnConflict<T>(operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation();
+  } catch (e) {
+    if (!(e instanceof Error) || e.message !== 'account.conflict') throw e;
+    return operation();
+  }
 }
 
 export async function fetchDrawerRemote(
@@ -841,11 +853,15 @@ export async function changeTvAccountPassword(
 ): Promise<void> {
   if (!raw.account_tv_rewrap_password) throw new Error('profile.error');
   const s = readAuthForSync(raw, store, pin);
-  const remote = await fetchAccountRemote(relayUrl, s.account_id, s.write_token);
-  const rewrapped = JSON.parse(
-    raw.account_tv_rewrap_password(JSON.stringify(remote.envelope), s.dek_b64, newUsername, newPassword, pin)
-  ) as { new_account_id: string; new_write_token: string; envelope: AccountEnvelopeDoc };
-  await rotateAccountRemote(relayUrl, s.account_id, s.write_token, rewrapped.new_account_id, rewrapped.new_write_token, rewrapped.envelope);
+  const rewrapped = await retryOnConflict(async () => {
+    const remote = await fetchAccountRemote(relayUrl, s.account_id, s.write_token);
+    const next = JSON.parse(
+      raw.account_tv_rewrap_password!(JSON.stringify(remote.envelope), s.dek_b64, newUsername, newPassword, pin)
+    ) as { new_account_id: string; new_write_token: string; envelope: AccountEnvelopeDoc };
+    await rotateAccountRemote(relayUrl, s.account_id, s.write_token, next.new_account_id, next.new_write_token, next.envelope,
+      { expected_version: remote.version });
+    return next;
+  });
   const normUser = raw.account_normalize_username ? raw.account_normalize_username(newUsername) : newUsername.trim().toLowerCase();
   updateStoredMeta(
     raw,
@@ -867,18 +883,22 @@ export async function rotateTvRecoveryCode(
 ): Promise<{ recovery_code: string }> {
   if (!raw.account_tv_rotate_recovery) throw new Error('profile.error');
   const s = readAuthForSync(raw, store, pin);
-  const remote = await fetchAccountRemote(relayUrl, s.account_id, s.write_token);
-  const rotated = JSON.parse(
-    raw.account_tv_rotate_recovery(JSON.stringify(remote.envelope), s.dek_b64, pin)
-  ) as {
-    recovery_code: string;
-    new_recovery_id: string;
-    new_recovery_token: string;
-    envelope: AccountEnvelopeDoc;
-  };
-  await rotateAccountRemote(relayUrl, s.account_id, s.write_token, s.account_id, s.write_token, rotated.envelope, {
-    new_recovery_id: rotated.new_recovery_id,
-    new_recovery_token: rotated.new_recovery_token,
+  const rotated = await retryOnConflict(async () => {
+    const remote = await fetchAccountRemote(relayUrl, s.account_id, s.write_token);
+    const next = JSON.parse(
+      raw.account_tv_rotate_recovery!(JSON.stringify(remote.envelope), s.dek_b64, pin)
+    ) as {
+      recovery_code: string;
+      new_recovery_id: string;
+      new_recovery_token: string;
+      envelope: AccountEnvelopeDoc;
+    };
+    await rotateAccountRemote(relayUrl, s.account_id, s.write_token, s.account_id, s.write_token, next.envelope, {
+      new_recovery_id: next.new_recovery_id,
+      new_recovery_token: next.new_recovery_token,
+      expected_version: remote.version,
+    });
+    return next;
   });
   return { recovery_code: rotated.recovery_code };
 }
@@ -907,27 +927,22 @@ export async function recoverTvAccountByCode(
     recovery_id: string;
     recovery_token: string;
   };
-  const remote = await fetchAccountRemote(relayUrl, recKeys.recovery_id, recKeys.recovery_token);
-  const unlocked = JSON.parse(raw.account_tv_unlock_recovery(recoveryCode, JSON.stringify(remote.envelope), pin)) as {
-    dek_b64?: string;
-    index: AccountIndexDoc;
-    envelope: AccountEnvelopeDoc;
-  };
-  const dekB64 = unlocked.dek_b64 || '';
-  const bound = JSON.parse(
-    raw.account_tv_bind_device(JSON.stringify(remote.envelope), dekB64, '', deviceName, now, pin)
-  ) as { envelope: AccountEnvelopeDoc; index: AccountIndexDoc; device_id: string; device_name: string };
-  const rewrapped = JSON.parse(
-    raw.account_tv_rewrap_password(JSON.stringify(bound.envelope), dekB64, newUsername, newPassword, pin)
-  ) as { new_account_id: string; new_write_token: string; envelope: AccountEnvelopeDoc };
-  await rotateAccountRemote(
-    relayUrl,
-    recKeys.recovery_id,
-    recKeys.recovery_token,
-    rewrapped.new_account_id,
-    rewrapped.new_write_token,
-    rewrapped.envelope
-  );
+  const { dekB64, bound, rewrapped } = await retryOnConflict(async () => {
+    const remote = await fetchAccountRemote(relayUrl, recKeys.recovery_id, recKeys.recovery_token);
+    const unlocked = JSON.parse(raw.account_tv_unlock_recovery!(recoveryCode, JSON.stringify(remote.envelope), pin)) as {
+      dek_b64?: string;
+    };
+    const dekB64 = unlocked.dek_b64 || '';
+    const bound = JSON.parse(
+      raw.account_tv_bind_device!(JSON.stringify(remote.envelope), dekB64, '', deviceName, now, pin)
+    ) as { envelope: AccountEnvelopeDoc; index: AccountIndexDoc; device_id: string; device_name: string };
+    const rewrapped = JSON.parse(
+      raw.account_tv_rewrap_password!(JSON.stringify(bound.envelope), dekB64, newUsername, newPassword, pin)
+    ) as { new_account_id: string; new_write_token: string; envelope: AccountEnvelopeDoc };
+    await rotateAccountRemote(relayUrl, recKeys.recovery_id, recKeys.recovery_token, rewrapped.new_account_id,
+      rewrapped.new_write_token, rewrapped.envelope, { expected_version: remote.version });
+    return { dekB64, bound, rewrapped };
+  });
   const normUser = raw.account_normalize_username ? raw.account_normalize_username(newUsername) : newUsername.trim().toLowerCase();
   if (!nativeVault(raw)) {
     saveLocalSession(
@@ -976,6 +991,42 @@ export async function renameTvAccountDevice(
   ) as { envelope: AccountEnvelopeDoc; device_name: string };
   await putAccountRemote(relayUrl, s.account_id, s.write_token, bound.envelope, { expected_version: remote.version });
   updateStoredMeta(raw, store, { device_name: bound.device_name, dirty: true }, pin);
+  return bound.device_name;
+}
+
+/**
+ * TV que nunca sincronizou e não quer o conteúdo do aparelho escolhido: entra como aparelho novo, sem tocar no
+ * que estava guardado, e passa a enviar o que é dela.
+ */
+export async function registerTvAsNewDevice(
+  raw: EngineApi,
+  store: StoreLike,
+  relayUrl: string,
+  deviceName: string,
+  pin: string
+): Promise<string> {
+  if (!raw.account_tv_bind_device) throw new Error('profile.error');
+  const trimmed = deviceName.trim();
+  if (!trimmed) throw new Error('form.required');
+  const s = readAuthForSync(raw, store, pin);
+  const now = Math.floor(Date.now() / 1000);
+  const bound = await retryOnConflict(async () => {
+    const remote = await fetchAccountRemote(relayUrl, s.account_id, s.write_token);
+    const next = JSON.parse(
+      raw.account_tv_bind_device!(JSON.stringify(remote.envelope), s.dek_b64, '', trimmed, now, pin)
+    ) as { envelope: AccountEnvelopeDoc; device_id: string; device_name: string };
+    await putAccountRemote(relayUrl, s.account_id, s.write_token, next.envelope, { expected_version: remote.version });
+    return next;
+  });
+  updateStoredMeta(raw, store, {
+    device_id: bound.device_id,
+    device_name: bound.device_name,
+    logical_clock: 1,
+    max_seen_clock: 0,
+    last_synced_version: 0,
+    dirty: true,
+    last_sync_at: 0,
+  }, pin);
   return bound.device_name;
 }
 

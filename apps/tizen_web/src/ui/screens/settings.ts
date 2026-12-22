@@ -33,6 +33,7 @@ import {
   createTvAccount,
   evaluateAccountPassword,
   finishTvSignInDevice,
+  registerTvAsNewDevice,
   isFreshTv,
   isNativeAccountVault,
   readAccountInfo,
@@ -2654,6 +2655,13 @@ export class SettingsScreen extends MainScreen {
       };
       yesBtn.addEventListener('click', apply);
       noBtn.addEventListener('click', () => this.ctx.modal.closeTop());
+      const buttons = [yesBtn, noBtn];
+      // Quem nunca sincronizou pode recusar de vez, sem ouvir a mesma pergunta a cada sincronização.
+      if (!readAccountInfo(this.ctx.core.raw, this.ctx.store).last_synced_version) {
+        const newBtn = h('span', { class: 'btn focusable', text: tr('account.register_new') });
+        newBtn.addEventListener('click', () => { this.ctx.modal.closeTop(); this.openRegisterNewDevice(relayUrl, pin); });
+        buttons.push(newBtn);
+      }
       const protectionWarnings: string[] = [];
       if (outcome.summary.child_restrictions_added && outcome.summary.child_restrictions_added.length > 0) {
         protectionWarnings.push(tr('account.child_added', outcome.summary.child_restrictions_added.join(', ')));
@@ -2671,22 +2679,22 @@ export class SettingsScreen extends MainScreen {
         outcome.discardedLocal && !fresh ? h('div', { class: 'warn', text: tr('account.conflict_discarded') }) : null,
         h('div', { class: 'account-diff', text: summary }),
         protectionWarnings.length > 0 ? h('div', { class: 'warn', text: protectionWarnings.join('\n') }) : null,
-        h('div', { class: 'btns', style: { marginTop: '16px' } }, yesBtn, noBtn),
+        h('div', { class: 'btns', style: { marginTop: '16px' } }, ...buttons),
       );
-      let focusYes = true;
+      let focused = 0;
       this.ctx.modal.show({
         el: modalEl,
         onKey: (k) => {
           if (k === 'back') { this.ctx.modal.closeTop(); return true; }
           if (k === 'left' || k === 'right') {
-            focusYes = !focusYes;
-            yesBtn.classList.toggle('focus', focusYes);
-            noBtn.classList.toggle('focus', !focusYes);
+            focused = (focused + (k === 'left' ? buttons.length - 1 : 1)) % buttons.length;
+            buttons.forEach((b, i) => b.classList.toggle('focus', i === focused));
             return true;
           }
           if (k === 'ok') {
-            if (focusYes) apply();
-            else this.ctx.modal.closeTop();
+            if (focused === 0) apply();
+            else if (focused === 1) this.ctx.modal.closeTop();
+            else buttons[2].click();
             return true;
           }
           return true;
@@ -2695,6 +2703,21 @@ export class SettingsScreen extends MainScreen {
     } catch (e) {
       this.ctx.toast(this.accountErrorText(e));
     }
+  }
+
+  private openRegisterNewDevice(relayUrl: string, pin: string): void {
+    this.ctx.modal.form(
+      tr('account.register_new'),
+      [{ key: 'name', label: tr('account.device_name'), value: 'TV' }],
+      tr('common.ok'),
+      (v) => {
+        const name = v.name.trim();
+        if (!name) return tr('form.required');
+        void withLoading(tr('account.loading_sync'), () => registerTvAsNewDevice(this.ctx.core.raw, this.ctx.store, relayUrl, name, pin))
+          .then(() => this.performAccountSync(relayUrl, pin))
+          .catch((e) => this.ctx.toast(this.accountErrorText(e)));
+      }
+    );
   }
 
   private confirmAccountSignOut(): void {

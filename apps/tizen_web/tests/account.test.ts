@@ -12,6 +12,7 @@ import {
   evaluateAccountPassword,
   finishTvSignInDevice,
   isFreshTv,
+  registerTvAsNewDevice,
   hasAccountSession,
   markAccountDirty,
   readAccountInfo,
@@ -496,5 +497,44 @@ describe('TV preparada pelo painel', () => {
     expect(await favoritesAfter({})).toBe(1);
     expect(await favoritesAfter({ favorites: [] })).toBe(1);
     expect(await favoritesAfter({ favorites_cleared: true })).toBe(0);
+  });
+
+  it('quem nunca sincronizou pode recusar o conteúdo e entrar como aparelho novo, sem tocar no preparado', async () => {
+    const t = await prepare();
+    const { tv, store } = await join(t.deviceId);
+    const preparedKey = `${t.created.account_id}:${t.deviceId}`;
+    const before = Buffer.from(t.srv.drawers.get(preparedKey)!.bytes).toString('base64');
+    expect((await syncTvAccountNow(tv, store, RELAY, '{}', '')).kind).toBe('confirm_apply');
+    expect(await registerTvAsNewDevice(tv, store, RELAY, 'Cozinha', '')).toBe('Cozinha');
+    const id = readAccountInfo(tv, store).device_id;
+    expect(id).not.toBe(t.deviceId);
+    expect((await syncTvAccountNow(tv, store, RELAY, '{}', '')).kind).toBe('pushed');
+    expect((await syncTvAccountNow(tv, store, RELAY, '{}', '')).kind).toBe('in_sync');
+    expect(Buffer.from(t.srv.drawers.get(preparedKey)!.bytes).toString('base64')).toBe(before);
+  });
+
+  it('troca de senha e de código mandam a versão lida e refazem quando a conta muda no meio', async () => {
+    const t = await prepare();
+    const { tv, store } = await join(t.deviceId);
+    const account = t.srv.accounts.get(t.created.account_id)!;
+    const sent: (number | undefined)[] = [];
+    let interfere = true;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/rotate')) {
+        const body = JSON.parse(String(init!.body)) as { expected_version?: number };
+        sent.push(body.expected_version);
+        // outro aparelho grava a conta entre a leitura e a rotação: o servidor recusa
+        if (interfere) { interfere = false; account.version += 1; }
+        if (body.expected_version !== account.version) return new Response('{"error":"conflict"}', { status: 409 });
+      }
+      return t.srv.fetchMock(url, init);
+    }));
+    await rotateTvRecoveryCode(tv, store, RELAY, '');
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toBe(sent[0]! + 1);
+    sent.length = 0; interfere = true;
+    await changeTvAccountPassword(tv, store, RELAY, 'ana', 'nuvem barco folha vento', '');
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toBe(sent[0]! + 1);
   });
 });
