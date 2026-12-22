@@ -306,7 +306,7 @@ const S: Record<string, Row> = {
   'news.title': ['Avisos', 'News', 'Avisos'],
   'news.fetch': ['Buscar avisos do projeto', 'Check for project notices', 'Buscar avisos del proyecto'],
   'news.none': ['Nenhum aviso no momento.', 'There are no notices right now.', 'No hay avisos por ahora.'],
-  'news.privacy': ['Os avisos são um arquivo público lido no máximo uma vez por dia. Nenhum dado seu é enviado.', 'Notices are a public file read at most once a day. None of your data is sent.', 'Los avisos son un archivo público que se lee como máximo una vez al día. No se envía ningún dato tuyo.'],
+  'news.privacy': ['Os avisos são um arquivo público lido no máximo uma vez por dia; nenhum dado seu é enviado além do acesso normal ao endereço.', 'Notices are a public file read at most once a day; none of your data is sent beyond the ordinary request for that address.', 'Los avisos son un archivo público que se lee como máximo una vez al día; no se envía ningún dato tuyo más allá del acceso normal a esa dirección.'],
   'set.copyright': ['Copyright (C) 2026 gustavohpinheiro · GPL-3.0-or-later', 'Copyright (C) 2026 gustavohpinheiro · GPL-3.0-or-later', 'Copyright (C) 2026 gustavohpinheiro · GPL-3.0-or-later'],
   'about.disclaimer': [
     'Aviso: o Tarsio é apenas um reprodutor neutro — não fornece, hospeda, vende, indexa nem recomenda conteúdo, não tem vínculo com provedores e não contorna DRM. Use apenas fontes a que você tenha direito. A gravação opcional vem desligada por padrão e é por sua conta e risco (pode ser proibida por lei ou pelos termos do provedor). Sem garantia (GPL-3.0-or-later, seções 15 e 16). Marcas citadas (Samsung, Tizen, Android, Android TV, Google Cast/Chromecast, TMDB, IMDb) pertencem aos titulares, sem endosso.',
