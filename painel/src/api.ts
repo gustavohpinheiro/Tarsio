@@ -117,6 +117,7 @@ export interface WasmCore {
   account_rewrap_password(envelopeJson: string, dekB64: string, newUsername: string, newPassword: string): string;
   account_rotate_recovery(envelopeJson: string, dekB64: string): string;
   account_seal_index(envelopeJson: string, dekB64: string, indexJson: string): string;
+  account_tv_bind_device(envelopeJson: string, dekB64: string, deviceId: string, deviceName: string, nowSecs: number, pin: string): string;
   account_seal_drawer(dekB64: string, drawerId: string, payloadJson: string): string;
   account_open_drawer(dekB64: string, drawerId: string, blobB64: string): string;
   account_transfer_drawer(targetJson: string, sourceJson: string, scopeJson: string, nowSecs: number): string;
@@ -124,7 +125,7 @@ export interface WasmCore {
 }
 
 export function configuredRelayUrl(): string {
-  return String((import.meta as { env?: Record<string, unknown> }).env?.VITE_RELAY_URL || '').trim().replace(/\/+$/, '');
+  return String(import.meta.env.VITE_RELAY_URL || '').trim().replace(/\/+$/, '');
 }
 
 function relayEndpoint(base: string, path: string): string {
@@ -213,6 +214,96 @@ async function fetchWithTimeout(url: string, init: RequestInit): Promise<Respons
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
+}
+
+const INDEX_PROBE_ID = '~probe';
+
+/**
+ * Lê o índice de aparelhos com a chave já aberta. O núcleo só devolve o índice ao vincular um aparelho,
+ * então vincula um aparelho provisório apenas na memória e o descarta: nada é enviado ao servidor.
+ */
+function openIndex(wasm: WasmCore, envelope: AccountEnvelope, dekB64: string): AccountIndex {
+  const bound = JSON.parse(
+    wasm.account_tv_bind_device(JSON.stringify(envelope), dekB64, INDEX_PROBE_ID, INDEX_PROBE_ID, 0, '')
+  ) as { index: AccountIndex };
+  return { v: bound.index.v, devices: bound.index.devices.filter((d) => d.id !== INDEX_PROBE_ID) };
+}
+
+/** Abre a sessão a partir do que foi guardado neste navegador (sem a senha). */
+export async function restorePanelSession(
+  wasm: WasmCore,
+  relayUrl: string,
+  saved: { accountId: string; writeToken: string; dekB64: string; username: string }
+): Promise<PanelSession> {
+  const remote = await fetchAccount(relayUrl, saved.accountId, saved.writeToken);
+  const session: PanelSession = {
+    relayUrl,
+    accountId: saved.accountId,
+    writeToken: saved.writeToken,
+    dekB64: saved.dekB64,
+    username: saved.username,
+    envelope: remote.envelope,
+    accountVersion: remote.version,
+    index: openIndex(wasm, remote.envelope, saved.dekB64),
+    drawers: {},
+    maxSeenClocks: readPersistedClocks(saved.accountId),
+  };
+  await refreshAllDrawers(wasm, session, remote.drawers);
+  return session;
+}
+
+/**
+ * Recarrega o índice (as TVs podem ter entrado desde o login) e o conteúdo de cada aparelho. Índice e conteúdo só
+ * são trocados juntos, no fim: uma falha no meio deixa a sessão como estava.
+ */
+export async function refreshPanelSession(wasm: WasmCore, session: PanelSession): Promise<void> {
+  const remote = await fetchAccount(session.relayUrl, session.accountId, session.writeToken);
+  const index = openIndex(wasm, remote.envelope, session.dekB64);
+  const loaded = await loadDrawers(wasm, session, index, remote.drawers);
+  Object.assign(session, { envelope: remote.envelope, accountVersion: remote.version, index }, loaded);
+  savePersistedClocks(session.accountId, session.maxSeenClocks);
+}
+
+/** Conteúdo que não foi lido não pode ser editado: gravar por cima apagaria o que está na TV. */
+export function isUnreadable(session: PanelSession, drawerId: string): boolean {
+  const drawer = session.drawers[drawerId];
+  return !drawer || (!drawer.payload && drawer.version > 0);
+}
+
+async function putIndex(wasm: WasmCore, session: PanelSession, nextIndex: AccountIndex): Promise<void> {
+  const nextEnvJson = wasm.account_seal_index(JSON.stringify(session.envelope), session.dekB64, JSON.stringify(nextIndex));
+  const res = await fetchWithTimeout(relayEndpoint(session.relayUrl, session.accountId), {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${session.writeToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ envelope: nextEnvJson, expected_version: session.accountVersion }),
+  });
+  if (!res.ok) throw mapStatusErr(res.status);
+  const ok = (await res.json()) as { version: number };
+  session.accountVersion = ok.version;
+  session.envelope = JSON.parse(nextEnvJson) as AccountEnvelope;
+  session.index = nextIndex;
+}
+
+/**
+ * Prepara um aparelho antes de a TV existir. `last_sync_at = 0` marca que nenhuma TV o escolheu ainda;
+ * a TV grava a própria data ao escolher o nome na lista.
+ */
+export async function addTvDevice(wasm: WasmCore, session: PanelSession, name: string): Promise<AccountDevice> {
+  const clean = name.trim();
+  if (!clean) throw new Error('tv.name_required');
+  await refreshPanelSession(wasm, session);
+  if (session.index.devices.some((d) => d.name.trim().toLowerCase() === clean.toLowerCase())) {
+    throw new Error('tv.name_taken');
+  }
+  const now = Math.floor(Date.now() / 1000);
+  // O núcleo gera o identificador no mesmo formato dos aparelhos criados pela TV.
+  const bound = JSON.parse(
+    wasm.account_tv_bind_device(JSON.stringify(session.envelope), session.dekB64, '', clean, now, '')
+  ) as { device_id: string };
+  const device: AccountDevice = { id: bound.device_id, name: clean, created_at: now, last_sync_at: 0 };
+  await putIndex(wasm, session, { v: 1, devices: [...session.index.devices, device] });
+  session.drawers[device.id] = { device, version: 0, logical_clock: 0, updated_at: 0, payload: null };
+  return device;
 }
 
 async function fetchAccount(relayUrl: string, id: string, token: string): Promise<{
@@ -365,68 +456,96 @@ export async function recoverPanelAccount(
   return session;
 }
 
+type DrawerMeta = { drawer_id: string; version: number; logical_clock: number; updated_at: number };
+
+/** Lê o conteúdo de cada aparelho sem mexer na sessão. A falha de um aparelho só o marca como ilegível. */
+async function loadDrawers(
+  wasm: WasmCore,
+  session: PanelSession,
+  index: AccountIndex,
+  drawersMeta: DrawerMeta[]
+): Promise<{ drawers: Record<string, LoadedDrawer>; maxSeenClocks: Record<string, number> }> {
+  const maxSeenClocks = { ...session.maxSeenClocks };
+  for (const [k, v] of Object.entries(readPersistedClocks(session.accountId))) {
+    maxSeenClocks[k] = Math.max(maxSeenClocks[k] || 0, v);
+  }
+  const metaMap = new Map(drawersMeta.map((d) => [d.drawer_id, d]));
+  const drawers: Record<string, LoadedDrawer> = {};
+  for (const dev of index.devices) {
+    const m = metaMap.get(dev.id);
+    if (!m) {
+      drawers[dev.id] = { device: dev, version: 0, logical_clock: 0, updated_at: 0, payload: null };
+      continue;
+    }
+    try {
+      const res = await fetchWithTimeout(relayEndpoint(session.relayUrl, `${session.accountId}/${dev.id}`), {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${session.writeToken}` },
+      });
+      if (!res.ok) throw mapStatusErr(res.status);
+      const blobB64 = bytesToB64(new Uint8Array(await res.arrayBuffer()));
+      const payload = JSON.parse(wasm.account_open_drawer(session.dekB64, dev.id, blobB64)) as DrawerPayload;
+      const remoteClock = Number(res.headers.get('X-Drawer-Clock') || payload.logical_clock);
+      const prevMax = maxSeenClocks[dev.id] || 0;
+      if (remoteClock < prevMax || payload.logical_clock < prevMax) throw new Error('account.rollback');
+      maxSeenClocks[dev.id] = Math.max(prevMax, remoteClock);
+      drawers[dev.id] = {
+        device: dev,
+        version: Number(res.headers.get('X-Drawer-Version') || m.version),
+        logical_clock: remoteClock,
+        updated_at: Number(res.headers.get('X-Drawer-Updated') || payload.updated_at),
+        payload,
+      };
+    } catch (e) {
+      drawers[dev.id] = {
+        device: dev,
+        version: m.version,
+        logical_clock: m.logical_clock,
+        updated_at: m.updated_at,
+        payload: null,
+        error: e instanceof Error ? e.message : String(e),
+      };
+    }
+  }
+  return { drawers, maxSeenClocks };
+}
+
 export async function refreshAllDrawers(
   wasm: WasmCore,
   session: PanelSession,
-  remoteMeta?: { drawer_id: string; version: number; logical_clock: number; updated_at: number }[]
+  remoteMeta?: DrawerMeta[]
 ): Promise<void> {
-  const persisted = readPersistedClocks(session.accountId);
-  for (const [k, v] of Object.entries(persisted)) {
-    session.maxSeenClocks[k] = Math.max(session.maxSeenClocks[k] || 0, v);
-  }
-  let drawersMeta = remoteMeta;
-  if (!drawersMeta) {
-    const acct = await fetchAccount(session.relayUrl, session.accountId, session.writeToken);
-    session.envelope = acct.envelope;
-    session.accountVersion = acct.version;
-    drawersMeta = acct.drawers;
-  }
-  const metaMap = new Map(drawersMeta.map((d) => [d.drawer_id, d]));
-  const next: Record<string, LoadedDrawer> = {};
-  for (const dev of session.index.devices) {
-    const m = metaMap.get(dev.id);
-    if (!m) {
-      next[dev.id] = { device: dev, version: 0, logical_clock: 0, updated_at: 0, payload: null };
-      continue;
-    }
-    const res = await fetchWithTimeout(relayEndpoint(session.relayUrl, `${session.accountId}/${dev.id}`), {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${session.writeToken}` },
-    });
-    if (!res.ok) {
-      next[dev.id] = { device: dev, version: m.version, logical_clock: m.logical_clock, updated_at: m.updated_at, payload: null };
-      continue;
-    }
-    const blobB64 = bytesToB64(new Uint8Array(await res.arrayBuffer()));
-    const payload = JSON.parse(wasm.account_open_drawer(session.dekB64, dev.id, blobB64)) as DrawerPayload;
-    const remoteClock = Number(res.headers.get('X-Drawer-Clock') || payload.logical_clock);
-    const prevMax = session.maxSeenClocks[dev.id] || 0;
-    if (remoteClock < prevMax || payload.logical_clock < prevMax) {
-      throw new Error('account.rollback');
-    }
-    session.maxSeenClocks[dev.id] = Math.max(prevMax, remoteClock);
-    next[dev.id] = {
-      device: dev,
-      version: Number(res.headers.get('X-Drawer-Version') || m.version),
-      logical_clock: remoteClock,
-      updated_at: Number(res.headers.get('X-Drawer-Updated') || payload.updated_at),
-      payload,
-    };
-  }
-  session.drawers = next;
+  if (!remoteMeta) return refreshPanelSession(wasm, session);
+  Object.assign(session, await loadDrawers(wasm, session, session.index, remoteMeta));
   savePersistedClocks(session.accountId, session.maxSeenClocks);
+}
+
+/**
+ * Confere no servidor, logo antes de gravar, que o aparelho continua como foi lido (uma TV pode ter acabado de
+ * entrar, ou outra aba ter gravado). Protege também enquanto o servidor não recusar toda versão velha.
+ */
+async function assertUnchanged(wasm: WasmCore, session: PanelSession, drawerId: string, version: number): Promise<void> {
+  const remote = await fetchAccount(session.relayUrl, session.accountId, session.writeToken);
+  const listed = openIndex(wasm, remote.envelope, session.dekB64).devices.some((d) => d.id === drawerId);
+  const current = remote.drawers.find((d) => d.drawer_id === drawerId)?.version || 0;
+  if (!listed || current !== version) throw new Error('account.conflict');
 }
 
 export async function saveDrawerPayload(
   wasm: WasmCore,
   session: PanelSession,
   drawerId: string,
-  payload: DrawerPayload
+  payload: DrawerPayload,
+  opts: { reread?: boolean; replaceUnreadable?: boolean } = {}
 ): Promise<LoadedDrawer> {
   const cur = session.drawers[drawerId];
-  const baseVersion = cur ? cur.version : 0;
+  if (!cur || (isUnreadable(session, drawerId) && !opts.replaceUnreadable)) throw new Error('tv.unreadable');
+  const waiting = session.index.devices.find((d) => d.id === drawerId)?.last_sync_at === 0;
+  if (waiting || opts.reread) await assertUnchanged(wasm, session, drawerId, cur.version);
+  const baseVersion = cur.version;
   const now = Math.floor(Date.now() / 1000);
-  const nextClock = Math.max((cur?.logical_clock || 0) + 1, (payload.logical_clock || 0) + 1, (session.maxSeenClocks[drawerId] || 0) + 1);
+  // O relógio segue só o do próprio destino: o que veio de outra TV ou de uma versão antiga não conta.
+  const nextClock = Math.max((cur.logical_clock || 0) + 1, (session.maxSeenClocks[drawerId] || 0) + 1);
   const nextPayload: DrawerPayload = {
     ...payload,
     config: {
@@ -457,14 +576,8 @@ export async function saveDrawerPayload(
   });
   if (!res.ok) throw mapStatusErr(res.status);
   const ok = (await res.json()) as { version: number; logical_clock: number; updated_at: number };
-  const dev = cur?.device || session.index.devices.find((d) => d.id === drawerId) || {
-    id: drawerId,
-    name: nextPayload.device_name,
-    created_at: now,
-    last_sync_at: now,
-  };
   const updated: LoadedDrawer = {
-    device: { ...dev, last_sync_at: ok.updated_at },
+    device: cur.device,
     version: ok.version,
     logical_clock: ok.logical_clock,
     updated_at: ok.updated_at,
@@ -474,6 +587,22 @@ export async function saveDrawerPayload(
   session.maxSeenClocks[drawerId] = Math.max(session.maxSeenClocks[drawerId] || 0, ok.logical_clock);
   savePersistedClocks(session.accountId, session.maxSeenClocks);
   return updated;
+}
+
+/**
+ * Conteúdo inicial de um aparelho em que nenhuma TV gravou ainda. O idioma fica vazio de propósito: sem ele a TV
+ * aplicaria o padrão (português) por cima do idioma que a pessoa escolheu nela.
+ */
+export function emptyDrawer(deviceId: string, deviceName: string, now: number): DrawerPayload {
+  return {
+    v: 1,
+    device_id: deviceId,
+    device_name: deviceName,
+    logical_clock: 1,
+    updated_at: now,
+    config: { version: 1, sources: [], preferences: { ui_language: '' } },
+    profiles: [],
+  };
 }
 
 export async function transferBetweenTvs(
@@ -488,50 +617,42 @@ export async function transferBetweenTvs(
     | { mode: 'profile_favorites'; profile_name: string }
 ): Promise<LoadedDrawer> {
   const src = session.drawers[sourceId]?.payload;
-  if (!src) throw new Error('tv.create_drawer_first');
+  if (!src) throw new Error('tv.unreadable');
   const dev = session.index.devices.find((d) => d.id === targetId);
-  const tgt: DrawerPayload = session.drawers[targetId]?.payload || {
-    v: 1,
-    device_id: targetId,
-    device_name: dev?.name || targetId,
-    logical_clock: 1,
-    updated_at: Math.floor(Date.now() / 1000),
-    config: { version: 1, sources: [], preferences: {} },
-    profiles: [],
-  };
+  const tgt = session.drawers[targetId]?.payload || emptyDrawer(targetId, dev?.name || targetId, Math.floor(Date.now() / 1000));
   const now = Math.floor(Date.now() / 1000);
   const merged = JSON.parse(
     wasm.account_transfer_drawer(JSON.stringify(tgt), JSON.stringify(src), JSON.stringify(scope), now)
   ) as DrawerPayload;
-  return await saveDrawerPayload(wasm, session, targetId, merged);
+  return await saveDrawerPayload(wasm, session, targetId, merged, { reread: true });
 }
 
+/** Envia uma lista a várias TVs; a falha de uma não interrompe as outras. Repetir com o mesmo id não duplica. */
 export async function broadcastSourceToTvs(
   wasm: WasmCore,
   session: PanelSession,
   source: ExportedSource,
-  targetIds: string[]
-): Promise<number> {
+  targetIds: string[],
+  keepGoing: () => boolean = () => true
+): Promise<{ sent: string[]; failed: { id: string; error: Error }[] }> {
   const now = Math.floor(Date.now() / 1000);
-  let count = 0;
+  const sent: string[] = [];
+  const failed: { id: string; error: Error }[] = [];
   for (const id of targetIds) {
-    const dev = session.index.devices.find((d) => d.id === id);
-    const tgt: DrawerPayload = session.drawers[id]?.payload || {
-      v: 1,
-      device_id: id,
-      device_name: dev?.name || id,
-      logical_clock: 1,
-      updated_at: now,
-      config: { version: 1, sources: [], preferences: {} },
-      profiles: [],
-    };
-    const next = JSON.parse(
-      wasm.account_send_source_to_drawer(JSON.stringify(tgt), JSON.stringify(source), now)
-    ) as DrawerPayload;
-    await saveDrawerPayload(wasm, session, id, next);
-    count++;
+    if (!keepGoing()) break;
+    try {
+      const dev = session.index.devices.find((d) => d.id === id);
+      const tgt = session.drawers[id]?.payload || emptyDrawer(id, dev?.name || id, now);
+      const next = JSON.parse(
+        wasm.account_send_source_to_drawer(JSON.stringify(tgt), JSON.stringify(source), now)
+      ) as DrawerPayload;
+      await saveDrawerPayload(wasm, session, id, next);
+      sent.push(id);
+    } catch (e) {
+      failed.push({ id, error: e instanceof Error ? e : new Error(String(e)) });
+    }
   }
-  return count;
+  return { sent, failed };
 }
 
 export async function fetchDrawerHistory(
@@ -560,7 +681,8 @@ export async function restoreDrawerHistoryVersion(
   if (!res.ok) throw mapStatusErr(res.status);
   const blobB64 = bytesToB64(new Uint8Array(await res.arrayBuffer()));
   const oldPayload = JSON.parse(wasm.account_open_drawer(session.dekB64, drawerId, blobB64)) as DrawerPayload;
-  return await saveDrawerPayload(wasm, session, drawerId, oldPayload);
+  // Restaurar é pedido explícito e serve justamente para recuperar um conteúdo que não abre.
+  return await saveDrawerPayload(wasm, session, drawerId, oldPayload, { replaceUnreadable: true });
 }
 
 export async function removeTvDevice(
@@ -568,36 +690,16 @@ export async function removeTvDevice(
   session: PanelSession,
   deviceId: string
 ): Promise<void> {
-  const delRes = await fetchWithTimeout(relayEndpoint(session.relayUrl, `${session.accountId}/${deviceId}`), {
-    method: 'DELETE',
-    headers: { Authorization: `Bearer ${session.writeToken}` },
-  });
-  if (!delRes.ok && delRes.status !== 404) throw mapStatusErr(delRes.status);
-
-  const nextIndex: AccountIndex = {
-    v: 1,
-    devices: session.index.devices.filter((d) => d.id !== deviceId),
-  };
-  const nextEnvJson = wasm.account_seal_index(JSON.stringify(session.envelope), session.dekB64, JSON.stringify(nextIndex));
-  const putRes = await fetchWithTimeout(relayEndpoint(session.relayUrl, session.accountId), {
-    method: 'PUT',
-    headers: {
-      Authorization: `Bearer ${session.writeToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      envelope: nextEnvJson,
-      expected_version: session.accountVersion,
-    }),
-  });
-  if (!putRes.ok) throw mapStatusErr(putRes.status);
-  const ok = (await putRes.json()) as { version: number };
-  session.accountVersion = ok.version;
-  session.envelope = JSON.parse(nextEnvJson) as AccountEnvelope;
-  session.index = nextIndex;
+  // Primeiro o índice: se ele não puder ser gravado, o conteúdo da TV continua inteiro.
+  await putIndex(wasm, session, { v: 1, devices: session.index.devices.filter((d) => d.id !== deviceId) });
   delete session.drawers[deviceId];
   delete session.maxSeenClocks[deviceId];
   savePersistedClocks(session.accountId, session.maxSeenClocks);
+  const res = await fetchWithTimeout(relayEndpoint(session.relayUrl, `${session.accountId}/${deviceId}`), {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${session.writeToken}` },
+  }).catch(() => null);
+  if (!res || (!res.ok && res.status !== 404)) throw new Error('tv.remove_partial');
 }
 
 export async function changePanelPassword(

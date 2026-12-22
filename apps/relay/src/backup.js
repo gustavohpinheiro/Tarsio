@@ -693,18 +693,18 @@ async function handleAccountRoutes(request, env, url, origin, ip, now) {
         'SELECT blob, bytes, version, logical_clock, updated_at FROM account_drawers WHERE account_id = ? AND drawer_id = ?'
       ).bind(accountId, drawerId).first();
 
-      if (existing) {
-        const srvVer = Number(existing.version);
-        const srvClock = Number(existing.logical_clock);
-        if (baseVersion !== null && baseVersion !== srvVer && clientClock <= srvClock) {
-          return jsonReply({
-            error: 'conflict',
-            server_version: srvVer,
-            server_clock: srvClock,
-            updated_at: Number(existing.updated_at),
-          }, 409, origin, url, env);
-        }
-      } else {
+      // Concorrência estrita: só grava quem partiu da versão atual (0 = ainda não existe), qualquer que seja o relógio.
+      const currentVersion = existing ? Number(existing.version) : 0;
+      if (baseVersion !== null && baseVersion !== currentVersion) {
+        return jsonReply({
+          error: 'conflict',
+          server_version: currentVersion,
+          server_clock: existing ? Number(existing.logical_clock) : 0,
+          updated_at: existing ? Number(existing.updated_at) : 0,
+        }, 409, origin, url, env);
+      }
+
+      if (!existing) {
         const cntRow = await db.prepare('SELECT COUNT(*) AS cnt FROM account_drawers WHERE account_id = ?').bind(accountId).first();
         if (Number(cntRow?.cnt || 0) >= MAX_ACCOUNT_DRAWERS) {
           return jsonReply({ error: 'drawer limit exceeded' }, 403, origin, url, env);

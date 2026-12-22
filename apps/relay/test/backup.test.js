@@ -975,6 +975,16 @@ describe('Zero-knowledge accounts and multi-TV drawers', () => {
       expect(conflict.status).toBe(409);
       expect(await conflict.json()).toMatchObject({ error: 'conflict', server_version: 2, server_clock: 20 });
 
+      // Um relógio maior não dispensa a versão: base velha (ou 0 para gaveta existente, ou versão de gaveta
+      // inexistente) é sempre conflito, e nada é gravado.
+      for (const base of ['0', '1', '3']) {
+        const high = await backup(req('PUT', `${ACCT_1}/${DRAWER_1}`, { body: blobStale, headers: { 'X-Base-Version': base, 'X-Logical-Clock': '9999999999' } }), env);
+        expect(high.status, base).toBe(409);
+      }
+      const missing = await backup(req('PUT', `${ACCT_1}/3456789ABCDEFGHJ`, { body: blobStale, headers: { 'X-Base-Version': '4', 'X-Logical-Clock': '1' } }), env);
+      expect(missing.status).toBe(409);
+      expect(await missing.json()).toMatchObject({ server_version: 0 });
+
       // History list + download of v1
       const hList = await (await backup(req('GET', `${ACCT_1}/${DRAWER_1}/history`), env)).json();
       expect(hList.items.length).toBe(1);

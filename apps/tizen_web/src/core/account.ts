@@ -632,7 +632,8 @@ export async function syncTvAccountNow(
   store: StoreLike,
   relayUrl: string,
   playerPrefsJson: string,
-  pin: string
+  pin: string,
+  retried = false
 ): Promise<SyncOutcome> {
   if (!raw.account_tv_seal_drawer || !raw.account_tv_preview_drawer || !raw.account_resolve_conflict) {
     throw new Error('profile.error');
@@ -662,6 +663,11 @@ export async function syncTvAccountNow(
       raw.account_tv_seal_drawer(s.dek_b64, s.device_id, s.device_name, nextClock, now, playerPrefsJson, secretsJson, pin)
     ) as { blob_b64: string };
     const putRes = await putDrawerRemote(relayUrl, s.account_id, s.device_id, s.write_token, sealed.blob_b64, 0, nextClock);
+    if (putRes.conflict) {
+      // Alguém (o painel) gravou este aparelho entre a leitura e o envio: nada foi salvo; lê de novo e confirma.
+      if (retried) throw new Error('account.conflict');
+      return syncTvAccountNow(raw, store, relayUrl, playerPrefsJson, pin, true);
+    }
     const committedClock = putRes.logical_clock || nextClock;
     updateStoredMeta(
       raw,
@@ -678,28 +684,33 @@ export async function syncTvAccountNow(
     return { kind: 'pushed', version: putRes.version || 1, logicalClock: committedClock, devices };
   }
 
-  // Proteção contra volta atrás: só conta o que já veio do servidor. O contador local sobe a cada ajuste e ninguém o viu
-  // ainda; versões antigas o copiavam para `max_seen_clock`, então com ajuste pendente um valor igual a ele não serve.
+  // Proteção contra volta atrás: só conta o maior relógio já visto do servidor. O contador local sobe a cada ajuste e
+  // ninguém o viu ainda: ajuste pendente vira conflito com confirmação, nunca erro de versão antiga. Versões anteriores
+  // copiavam o contador para `max_seen_clock`; com ajuste pendente, um valor igual a ele não serve.
+  // Uma TV que nunca sincronizou este aparelho não tem o que proteger e nunca grava por cima sem a pessoa confirmar.
+  const neverSynced = !s.last_synced_version;
   const seen = s.dirty && s.max_seen_clock === s.logical_clock ? 0 : s.max_seen_clock || 0;
-  const lastSeen = Math.max(seen, !s.dirty && s.last_synced_version > 0 ? (s.logical_clock || 0) : 0);
+  const lastSeen = neverSynced ? 0 : Math.max(seen, s.dirty ? 0 : s.logical_clock || 0);
   if (remoteDrawer.logicalClock < lastSeen) {
     throw new Error('account.rollback');
   }
 
-  const res = raw.account_resolve_conflict(
-    s.logical_clock || 1,
-    Boolean(s.dirty),
-    remoteDrawer.version,
-    remoteDrawer.logicalClock,
-    s.last_synced_version || 0
-  );
+  const res = neverSynced
+    ? (s.dirty ? 'remote_wins_local_discarded' : 'remote_changed_needs_confirmation')
+    : raw.account_resolve_conflict(
+        s.logical_clock || 1,
+        Boolean(s.dirty),
+        remoteDrawer.version,
+        remoteDrawer.logicalClock,
+        s.last_synced_version
+      );
 
   if (res === 'in_sync') {
     updateStoredMeta(raw, store, { max_seen_clock: Math.max(lastSeen, remoteDrawer.logicalClock), last_sync_at: now }, pin);
     return { kind: 'in_sync', devices };
   }
 
-  if (res === 'push_local' || res === 'local_wins_push') {
+  if (res === 'push_local') {
     const nextClock = Math.max((s.logical_clock || 0) + 1, remoteDrawer.logicalClock + 1, lastSeen + 1);
     const secretsJson = nativeVault(raw) ? '{}' : JSON.stringify(cleanSecretsForDrawer(store));
     const sealed = JSON.parse(
@@ -804,7 +815,9 @@ export function applyConfirmedDrawer(
     store,
     {
       logical_clock: nextClock,
-      max_seen_clock: Math.max(s.max_seen_clock || 0, nextClock),
+      // O que se viu do servidor é o que foi aplicado (já conferido contra volta atrás); o contador de ajustes locais
+      // adiados ou descartados não pode virar "versão já vista".
+      max_seen_clock: nextClock,
       last_synced_version: remoteVersion,
       dirty: false,
       last_sync_at: now,

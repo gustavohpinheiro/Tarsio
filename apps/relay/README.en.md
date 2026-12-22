@@ -82,7 +82,7 @@ The TMDb proxy forwards queries without caching responses and keeps the key as a
 
 ## Phone page integrity
 
-`public/index.html` pins the SRI hash (sha384) of `protocol.js` and `phone.js`. When you change either file, recompute the hash (for example `openssl dgst -sha384 -binary public/protocol.js | openssl base64 -A`) and update the `integrity` attribute; `npm test` (`test/integrity.test.js`) fails while they differ. Never deploy with that test failing: the browser would refuse the module and the phone page would stop working.
+`public/index.html` pins the SRI hash (sha384) of `protocol.js` and `phone.js`. When you change either file, recompute the hash (for example `openssl dgst -sha384 -binary public/protocol.js | openssl base64 -A`) and update the `integrity` attribute; `npm test` (`test/integrity.test.js`) fails while they differ. Never deploy with that test failing: the browser would refuse the module and the phone page would stop working. `node scripts/integrity.mjs` writes the hashes. The font and mascot are embedded in the HTML because the CSP blocks loading them by URL; `python scripts/embed_assets.py` (fonttools and brotli) regenerates them from the app files.
 
 ## TMDb
 
