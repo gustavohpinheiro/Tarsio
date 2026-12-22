@@ -3,7 +3,7 @@
 
 //! Cache local de metadados ricos (Xtream + TMDb) no SQLite com validade (30 dias) e limite máximo de 180 dias para dados do TMDb.
 
-use iptv_core::metadata::{MediaMetadata, MetadataKind, METADATA_MAX_ENTRIES, TMDB_MAX_CACHE_SECS};
+use iptv_core::metadata::{MediaMetadata, MetadataKind, CLOCK_FLOOR_SECS, METADATA_MAX_ENTRIES, TMDB_MAX_CACHE_SECS};
 use iptv_ratings::tmdb::cache_current;
 use iptv_ratings::{item_key, Kind as RatingKind};
 use rusqlite::{params, OptionalExtension};
@@ -153,11 +153,13 @@ impl Store {
         if cutoff <= 0 {
             return Ok(0);
         }
+        // Relógio atrasado (data de fábrica) não pode tratar o cache inteiro como "do futuro".
+        let future = if now >= CLOCK_FLOOR_SECS { now.saturating_add(86_400) } else { i64::MAX };
         let old_rows: Vec<(String, String, String, String)> = {
             let mut st = tx.prepare(
                 "SELECT kind, source_id, item_id, payload_json FROM media_metadata WHERE fetched_at < ?1 OR fetched_at > ?2",
             )?;
-            let rows = st.query_map(params![cutoff, now.saturating_add(86_400)], |r| {
+            let rows = st.query_map(params![cutoff, future], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })?;
             rows.collect::<rusqlite::Result<_>>()?
@@ -171,9 +173,9 @@ impl Store {
                 )?;
             }
         }
-        tx.execute("DELETE FROM tmdb_matches WHERE at > 0 AND (at <= ?1 OR at > ?2)", params![cutoff, now.saturating_add(86_400)])?;
+        tx.execute("DELETE FROM tmdb_matches WHERE at > 0 AND (at <= ?1 OR at > ?2)", params![cutoff, future])?;
         // Elenco, direção e gêneros do gosto vêm do TMDb: o mesmo prazo de 180 dias vale para eles.
-        tx.execute("DELETE FROM item_taste WHERE seen_at > 0 AND (seen_at <= ?1 OR seen_at > ?2)", params![cutoff, now.saturating_add(86_400)])?;
+        tx.execute("DELETE FROM item_taste WHERE seen_at > 0 AND (seen_at <= ?1 OR seen_at > ?2)", params![cutoff, future])?;
         Ok(removed)
     }
 

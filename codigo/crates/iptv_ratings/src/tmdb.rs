@@ -243,8 +243,11 @@ pub fn cache_current(at: i64, tmdb_id: u64, imdb_id: &str, now: i64) -> bool {
     } else {
         7 * 86400
     };
-    // Data no futuro (relógio errado ou dado corrompido) vale como vencida, com folga de 1 dia.
-    at > 0 && at <= now.saturating_add(86_400) && now.saturating_sub(at) < ttl
+    // Data no futuro (dado corrompido) vale como vencida, com folga de 1 dia; se o relógio do aparelho
+    // está claramente atrasado (antes de 2026-12-01, a primeira versão pública), o dado continua valendo.
+    const CLOCK_FLOOR_SECS: i64 = 1_796_083_200;
+    let future = now >= CLOCK_FLOOR_SECS && at > now.saturating_add(86_400);
+    at > 0 && !future && now.saturating_sub(at) < ttl
 }
 
 /// [`TmdbItem`] em JSON (`k` = `m`/`s`), para a casca web.
@@ -807,6 +810,8 @@ mod tests {
         let other = r#"{"results":[{"id":8,"title":"Outro","release_date":"2020-01-01"}]}"#;
         s.feed(other); s.feed(other);
         assert!(matches!(s.step(), Step::Fetch(ref p) if !p.contains("language=")));
+        assert!(cache_current(1_797_000_000, 2, "tt123", 1_577_836_800), "relógio de fábrica não vence o dado");
+        assert!(!cache_current(1_900_000_000, 2, "tt123", 1_797_000_000), "data no futuro vence");
         assert!(cache_current(100, 0, "", 100 + 29*86400));
         assert!(!cache_current(100, 0, "", 100 + 30*86400));
         assert!(!cache_current(100, 2, "", 100 + 7*86400));

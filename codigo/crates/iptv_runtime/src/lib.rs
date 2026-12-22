@@ -317,7 +317,7 @@ impl Runtime {
         let now = unix_now();
         let mut writer = lock(&self.inner.writer);
         let last = writer.get_setting(KEY).ok().flatten().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
-        // Marca no futuro (relógio errado) não segura a limpeza.
+        // Marca no futuro (relógio errado) não segura a limpeza; quem protege o cache de um relógio atrasado é a própria limpeza.
         if last > 0 && last <= now && now - last < DAY {
             return;
         }

@@ -75,6 +75,15 @@ fn salva_le_expira_em_30_dias_e_limpa_cache() {
         .is_none());
     assert_eq!(st.purge_expired_tmdb_metadata(expired_ts).unwrap(), 1);
 
+    // TV que liga com a data de fábrica (2020) não apaga o que foi gravado em 2026
+    let saved_at = 1_797_000_000;
+    let mut recent = meta.clone();
+    recent.fetched_at = saved_at;
+    recent.tmdb_fetched_at = saved_at;
+    st.save_media_metadata(MetadataKind::Vod, "src1", "vod_2026", &recent, Some(saved_at)).unwrap();
+    assert_eq!(st.purge_expired_tmdb_metadata(1_577_836_800).unwrap(), 0);
+    assert!(st.get_media_metadata(MetadataKind::Vod, "src1", "vod_2026", Some(saved_at)).unwrap().is_some());
+
     // Cache negativo de busca (7 dias) persiste
     let mut missed = MediaMetadata::empty(MetadataKind::Vod, 2_000);
     missed.tmdb_search_missed_at = Some(2_000);

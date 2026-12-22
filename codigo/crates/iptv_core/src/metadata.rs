@@ -18,6 +18,15 @@ use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 pub const METADATA_TTL_SECS: i64 = 30 * 86_400;
 /// Validade máxima do cache local de dados do TMDb: 180 dias (até 6 meses, conforme termos do TMDb).
 pub const TMDB_MAX_CACHE_SECS: i64 = 180 * 86_400;
+
+/// 2026-12-01 UTC, anterior à primeira versão pública: um relógio antes disto está errado (TV que
+/// liga com a data de fábrica) e não serve para dizer que um dado "veio do futuro".
+pub const CLOCK_FLOOR_SECS: i64 = 1_796_083_200;
+
+/// Data adiantada em mais de 1 dia, julgada só por um relógio plausível.
+pub fn is_future_date(at: i64, now: i64) -> bool {
+    now >= CLOCK_FLOOR_SECS && at > now.saturating_add(86_400)
+}
 /// Cache negativo para buscas no TMDb sem resultado: 7 dias em segundos.
 pub const METADATA_NEGATIVE_SEARCH_TTL_SECS: i64 = 7 * 86_400;
 /// Limite padrão de entradas no cache em memória / persistido.
@@ -219,8 +228,8 @@ impl MediaMetadata {
         } else {
             self.fetched_at
         };
-        // Data no futuro (além de 1 dia de folga) também vale como vencida.
-        ts > 0 && (now.saturating_sub(ts) > TMDB_MAX_CACHE_SECS || ts > now.saturating_add(86_400))
+        // Data no futuro também vale como vencida, salvo com o relógio do aparelho claramente atrasado.
+        ts > 0 && (now.saturating_sub(ts) > TMDB_MAX_CACHE_SECS || is_future_date(ts, now))
     }
 
     pub fn has_negative_search(&self, now: i64) -> bool {
@@ -1472,6 +1481,15 @@ mod tests {
         let prov = MediaMetadata::empty(MetadataKind::Vod, 1_000);
         cache.put("t".into(), tmdb, 1_000);
         cache.put("p".into(), prov, 1_000);
+
+        // Relógio de fábrica (2020) não apaga dado de 2026; relógio plausível descarta data do futuro.
+        let factory_clock = 1_577_836_800;
+        let mut recent = MediaMetadata::empty(MetadataKind::Vod, CLOCK_FLOOR_SECS + 86_400);
+        recent.origin = MetadataOrigin::Merged;
+        recent.tmdb_fetched_at = recent.fetched_at;
+        assert!(!recent.is_tmdb_cache_expired(factory_clock));
+        recent.tmdb_fetched_at = CLOCK_FLOOR_SECS + 30 * 86_400;
+        assert!(recent.is_tmdb_cache_expired(CLOCK_FLOOR_SECS));
 
         let before_6m = 1_000 + TMDB_MAX_CACHE_SECS;
         assert!(cache.peek("t", Some(before_6m)).is_some());
