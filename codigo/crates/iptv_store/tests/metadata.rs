@@ -1,4 +1,10 @@
-use iptv_core::metadata::{CastMember, EpisodeMeta, MediaMetadata, MetadataKind, MetadataOrigin, SeasonMeta};
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
+use iptv_core::metadata::{
+    CastMember, EpisodeMeta, MediaMetadata, MetadataKind, MetadataOrigin, SeasonMeta,
+    TMDB_MAX_CACHE_SECS,
+};
 use iptv_store::Store;
 
 #[test]
@@ -9,6 +15,7 @@ fn salva_le_expira_em_30_dias_e_limpa_cache() {
 
     let mut meta = MediaMetadata::empty(MetadataKind::Vod, 1_000);
     meta.origin = MetadataOrigin::Merged;
+    meta.tmdb_fetched_at = 1_000;
     meta.tmdb_id = Some(603);
     meta.title = Some("The Grid".into());
     meta.genres = vec!["Ação".into(), "Ficção científica".into()];
@@ -60,6 +67,14 @@ fn salva_le_expira_em_30_dias_e_limpa_cache() {
     assert!(!stale.is_fresh(stale_ts));
     assert_eq!(stale.tmdb_id, Some(603));
 
+    // Após 180 dias (6 meses), dados do TMDb expiram e não são mais retornados
+    let expired_ts = 1_000 + TMDB_MAX_CACHE_SECS + 1;
+    assert!(st
+        .get_media_metadata(MetadataKind::Vod, "src1", "vod1", Some(expired_ts))
+        .unwrap()
+        .is_none());
+    assert_eq!(st.purge_expired_tmdb_metadata(expired_ts).unwrap(), 1);
+
     // Cache negativo de busca (7 dias) persiste
     let mut missed = MediaMetadata::empty(MetadataKind::Vod, 2_000);
     missed.tmdb_search_missed_at = Some(2_000);
@@ -80,4 +95,29 @@ fn salva_le_expira_em_30_dias_e_limpa_cache() {
         .get_media_metadata(MetadataKind::Vod, "src1", "vod2", Some(2_010))
         .unwrap()
         .is_none());
+}
+
+#[test]
+fn abertura_do_banco_descarta_dados_do_tmdb_com_mais_de_180_dias() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("meta.sqlite");
+    {
+        let mut st = Store::open(&path).unwrap();
+        // gravados em 1970: bem mais velhos que 180 dias na abertura seguinte
+        let mut tmdb = MediaMetadata::empty(MetadataKind::Vod, 1_000);
+        tmdb.origin = MetadataOrigin::Merged;
+        tmdb.tmdb_fetched_at = 1_000;
+        tmdb.tmdb_id = Some(7);
+        tmdb.genre_ids = vec![28];
+        tmdb.directors = vec!["Direção".into()];
+        st.save_media_metadata(MetadataKind::Vod, "src", "velho", &tmdb, Some(1_000)).unwrap();
+        // só do provedor: não é dado do TMDb, permanece
+        let provider = MediaMetadata::empty(MetadataKind::Vod, 1_000);
+        st.save_media_metadata(MetadataKind::Vod, "src", "provedor", &provider, Some(1_000)).unwrap();
+        assert!(st.item_taste(MetadataKind::Vod, "src", "velho").unwrap().is_some());
+    }
+    let st = Store::open(&path).unwrap();
+    assert!(st.get_media_metadata(MetadataKind::Vod, "src", "velho", None).unwrap().is_none());
+    assert!(st.item_taste(MetadataKind::Vod, "src", "velho").unwrap().is_none());
+    assert!(st.get_media_metadata(MetadataKind::Vod, "src", "provedor", None).unwrap().is_some());
 }

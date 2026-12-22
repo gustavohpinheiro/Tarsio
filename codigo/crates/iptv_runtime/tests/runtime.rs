@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Testes do executor nativo com servidor HTTP local (tiny_http) e SQLite em arquivo temporário.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -600,9 +603,9 @@ fn servidor_alternativo_baixa_lista_e_troca_url_de_reproducao() {
     let alt = srv.base.trim_start_matches("http://").to_string();
     let dir = tempfile::tempdir().unwrap();
     let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
-    // domínio "bloqueado": só o servidor alternativo responde
-    let blocked = "http://dominio-bloqueado.invalid:8080/lista.m3u";
-    rt.dispatch(Action::AddSource(m3u_source("s1", blocked)));
+    // domínio principal inacessível: só o servidor alternativo responde
+    let primary = "http://dominio-inacessivel.invalid:8080/lista.m3u";
+    rt.dispatch(Action::AddSource(m3u_source("s1", primary)));
     idle(&rt);
     assert_eq!(rt.read(|st| st.channel_count("s1", None).unwrap()), 0);
 
@@ -613,10 +616,10 @@ fn servidor_alternativo_baixa_lista_e_troca_url_de_reproducao() {
     idle(&rt);
     assert_eq!(rt.read(|st| st.channel_count("s1", None).unwrap()), 3);
     // o banco mantém a URL original da fonte
-    assert_eq!(rt.read(|st| st.source("s1").unwrap().unwrap().url), blocked);
+    assert_eq!(rt.read(|st| st.source("s1").unwrap().unwrap().url), primary);
     // a URL de reprodução usa o host alternativo
     let play = rt
-        .resolve_url("s1", "http://dominio-bloqueado.invalid:8080/live/1.ts")
+        .resolve_url("s1", "http://dominio-inacessivel.invalid:8080/live/1.ts")
         .unwrap();
     assert_eq!(play, format!("http://{alt}/live/1.ts"));
 

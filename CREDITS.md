@@ -18,7 +18,7 @@ lists what is included from others. The full, generated list of libraries is in
   through a relay. The official TMDB logo in `apps/tizen_web/src/assets/brand/tmdb-logo.svg` was downloaded from
   <https://www.themoviedb.org/about/logos-attribution> and remains a trademark of TMDB.
 - **IMDb**: information courtesy of IMDb (<https://www.imdb.com>). Used with permission. Ratings come from the
-  [non-commercial datasets](https://developer.imdb.com/non-commercial-datasets/), downloaded by each user for
+  [non-commercial datasets](https://data.imdb.com/non-commercial-datasets/), downloaded by each user for
   personal, non-commercial use; this project does not redistribute them.
 
 ## Brand and artwork
@@ -36,9 +36,10 @@ lists what is included from others. The full, generated list of libraries is in
 
 - **`foss`** builds with open-source, GPL-3.0-compatible dependencies only (Chromecast disabled).
 - **`gms`** optionally adds Chromecast support using `androidx.media3:media3-cast` (Apache-2.0) and Google's
-  proprietary `com.google.android.gms:play-services-cast-framework` (Android Software Development Kit License).
+  proprietary `com.google.android.gms:play-services-cast-framework` (Android Software Development Kit License),
+  enabled for project code via the GPLv3 section 7 additional permission in [`LICENSE-EXCEPTION`](LICENSE-EXCEPTION).
 
 ## Trademarks
 
-Samsung, Tizen, Android, Android TV, Google Play, TMDB and IMDb are trademarks of their respective owners. Tarsio is
+Samsung, Tizen, Android, Android TV, Google Play, Google Cast/Chromecast, TMDB and IMDb are trademarks of their respective owners. Tarsio is
 not affiliated with, endorsed or sponsored by them or by any IPTV provider.

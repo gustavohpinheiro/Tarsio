@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Blobs compactos no IndexedDB. Playlists de ~80 MB comprimem ~12x (gzip nível 1 no núcleo Rust),
  * o que poupa a cota de armazenamento da TV e acelera a leitura do disco lento; o custo de

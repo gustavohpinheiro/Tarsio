@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Carga de fontes (M3U/Xtream) e EPG: rede/arquivo -> IndexedDB -> núcleo Rust. */
 
 import type { Core } from './engine';

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 // Compara compilação e restauração do mesmo cache no Chromium com CPU 6x.
 // TN_WASM_Z, TN_WASM_S e TN_WASM_3 apontam para binários MVP de cada perfil.
 import { createServer } from 'node:http';

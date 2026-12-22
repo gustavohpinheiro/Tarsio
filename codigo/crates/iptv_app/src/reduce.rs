@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Redutor puro: `reduce(&mut AppState, Action) -> Vec<Effect>`.
 //!
 //! Regras: nenhum I/O, relógio ou aleatoriedade aqui. Efeitos de rede (`FetchSource`) só

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Gzip com vários membros que tolera lixo depois do último membro completo.
 //!
 //! Servidores e CDNs às vezes acrescentam bytes depois do fim do `.xml.gz` (preenchimento de zeros, rodapé de

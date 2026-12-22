@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Guia: grade tempo x canais virtualizada e "Agora no ar por tema" (janela de 6 h, sem servidor). */
 
 import { verticalElement } from '../spatial';

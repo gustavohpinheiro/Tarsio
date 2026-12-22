@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Reconhecimento puro de selos de qualidade e idioma em títulos/grupos IPTV.
 //!
 //! Usado pelo núcleo WebAssembly (Tizen/web) e compartilhável com a casca Android.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 // Instalação limpa real: IndexedDB vazio, importação pelo Worker e reabertura.
 import { createServer } from 'vite';
 import { spawn } from 'node:child_process';

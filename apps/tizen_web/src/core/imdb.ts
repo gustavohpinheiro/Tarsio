@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Notas do IMDb: baixa em fluxo as bases públicas não comerciais (https://datasets.imdbws.com/),
  * entrega os bytes ao núcleo wasm (que descompacta o gzip e casa com o catálogo) e guarda só o

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 // Medição local do guia em fluxo: XMLTV sintético de ~50 MB, sem rede externa nem dados reais.
 // Uso: node tests/epg-stream-bench.mjs [--throttle=6] [--serve-only]
 import { createServer } from 'vite';

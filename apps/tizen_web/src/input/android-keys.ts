@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Teclas do controle no casco Android (WebView). O D-pad, o OK e os dígitos o WebView já entrega como
  * `keydown` normal; as demais (Voltar, mídia, cores, canal, info, guia, menu) o Android não passa

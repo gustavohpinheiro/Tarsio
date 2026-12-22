@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Cliente nativo do TMDb para a confirmação pela capa (`iptv_ratings::tmdb`): HTTPS pelo mesmo
 //! DNS/política de rede do app, no máximo 20 requisições por segundo (balde de fichas), nova
 //! tentativa em 429 respeitando `Retry-After` e vários trabalhadores para esconder a latência.

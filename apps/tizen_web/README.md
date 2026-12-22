@@ -1,7 +1,6 @@
 # Tarsio para Samsung Tizen (web app)
 
 UI em TypeScript (sem framework) sobre o núcleo Rust compilado para WebAssembly (`crates/iptv_wasm`).
-Plano de referência: `referência interna_plataformas_tv.md`.
 
 ## Pré-requisitos
 
@@ -65,7 +64,7 @@ Os scripts em `devtools/tv/*.mjs` (Node 24+, sem dependências) automatizam o ci
 Crie `<raiz do repositório>/.tarsio-local/tv.env` (ou passe por variáveis de ambiente):
 
 - `TV_TARGET`: endereço IP e porta do SDB da TV (ex.: `192.168.1.100:26101`).
-- `TV_CERT_PROFILE`: nome do perfil de certificado criado no *Certificate Manager* (ex.: `TV_QUARTO`).
+- `TV_CERT_PROFILE`: nome do perfil de certificado criado no *Certificate Manager* (ex.: `TV_1`).
 - `TIZEN_HOME`: pasta do Tizen Studio (padrão no Windows: `C:\tizen-studio`).
 - `JAVA_HOME`: JDK usado pelo `tizen.bat` (padrão: `<TIZEN_HOME>\jdk`).
 - `PC_IP`: IP do PC na rede local (opcional; detectado automaticamente para montar `TN_TEST_PLAYLIST_URL`).
@@ -107,14 +106,13 @@ Regra de negócio fica no Rust: catálogo, busca, EPG, catch-up, favoritos/progr
 
 ## DNS próprio
 
-Se o provedor da lista estiver indisponível do provedor de internet/roteador, o vídeo falha com
-"erro de mídia 4" (o proxy de DEV recebe `getaddrinfo ENOTFOUND`). Em **Configurações > Rede e DNS**:
+Para usar DNS sobre HTTPS (privacidade e confiabilidade na resolução de nomes) ou tratar falhas de DNS do roteador/rede (em DEV o proxy recebe `getaddrinfo ENOTFOUND`), consulte **Configurações > Rede e DNS**:
 
 | Opção | O que faz (DEV no navegador) |
 | --- | --- |
 | Sistema (padrão) | resolvedor do computador |
 | Google (DoH) | DNS sobre HTTPS em `dns.google` (API JSON); conecta em 8.8.8.8/8.8.4.4 com `servername` |
-| Cloudflare (DoH) | `cloudflare-dns.com` por 1.1.1.1/1.0.0.1 (testa o segundo IP se o primeiro estiver bloqueado) |
+| Cloudflare (DoH) | `cloudflare-dns.com` por 1.1.1.1/1.0.0.1 (tenta o segundo IP se o primeiro não responder) |
 | Personalizado | um IPv4 de resolvedor (`dns.Resolver#setServers`) ou uma URL DoH `https://...` |
 
 - O proxy aceita `dns=google|cloudflare|ip:8.8.8.8|doh:<url>` e usa o resolvedor no primeiro pedido **e em todos os
@@ -244,4 +242,4 @@ Endereço do Worker nos builds: se `VITE_RELAY_URL` (Tizen) ou `TARSIO_RELAY_URL
 
 ### Posição do vídeo AVPlay
 
-No Tizen 5.x, o modo automático divide x e y por dois antes de `setDisplayRect`, preservando largura e altura. Na QN50Q60T (Tizen 5.5, tela 1920×1080), a prévia (1313, 53, 546, 307) só tocava áudio; (657, 27, 546, 307) encaixou na TV, enquanto tela cheia permaneceu normal. Em Configurações > Player é possível escolher Automático, Normal ou Compatível (TV 2020).
+No Tizen 5.x, o modo automático divide x e y por dois antes de `setDisplayRect`, preservando largura e altura. Em uma TV Samsung de 2020 (Tizen 5.5, tela 1920×1080), a prévia (1313, 53, 546, 307) só tocava áudio; (657, 27, 546, 307) encaixou na TV, enquanto tela cheia permaneceu normal. Em Configurações > Player é possível escolher Automático, Normal ou Compatível (TV 2020).

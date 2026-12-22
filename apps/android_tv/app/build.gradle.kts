@@ -109,7 +109,7 @@ android {
             ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64") }
         }
         release {
-            // R8 só com `-Pminificar` (medição do ; ainda sem a bateria completa de testes em release).
+            // R8 só com `-Pminificar` (ainda sem a bateria completa de testes em release).
             isMinifyEnabled = project.hasProperty("minificar")
             isShrinkResources = project.hasProperty("minificar")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

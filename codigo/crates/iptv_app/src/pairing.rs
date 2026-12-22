@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Pareamento local de configuração: só o estado e a validação.
 //! A página/servidor local efêmero pertence à plataforma; ela entrega aqui o token digitado
 //! e o JSON recebido.

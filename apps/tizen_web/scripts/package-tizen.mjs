@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 // Prepara build/wgt/ (conteúdo do widget Tizen). NÃO gera o .wgt: isso exige o certificado do usuário.
 import fs from 'node:fs';
 import path from 'node:path';

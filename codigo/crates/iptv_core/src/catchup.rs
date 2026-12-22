@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! A5 — Construção de URLs de catch-up/timeshift (`default`, `append`, `shift`, `flussonic`, `xc`).
 
 use thiserror::Error;

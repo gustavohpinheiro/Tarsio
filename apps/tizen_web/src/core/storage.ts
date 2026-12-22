@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Persistência: `localStorage` versionado (config, fontes, favoritos) e IndexedDB (bytes de
  * playlist/EPG para uso offline). Tudo atrás de interfaces para permitir testes sem navegador.

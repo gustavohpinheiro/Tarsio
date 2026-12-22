@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Erros de rede e ligação com `iptv_core::diagnostics`.
 
 use iptv_core::diagnostics::{classify, classify_message, Diagnosis, Fault, PlaybackError};

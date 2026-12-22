@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Filmes e Séries: categorias à esquerda; à direita barra de busca (filtra a categoria atual ou
  * todas) e grade de pôsteres (2:3) virtualizada, com título e barra de progresso.

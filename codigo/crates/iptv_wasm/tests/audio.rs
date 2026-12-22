@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Áudio por perfil no `Engine` wasm: ida e volta, perfil, remoção, exportação e migração.
 
 use iptv_wasm::engine::Engine;

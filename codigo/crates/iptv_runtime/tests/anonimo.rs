@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! O modo anônimo chega até o escritor do SQLite: detalhes abertos nele não viram gosto guardado.
 use std::sync::Arc;
 

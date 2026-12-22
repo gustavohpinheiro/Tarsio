@@ -1,6 +1,8 @@
 # Contributing to Tarsio
 
-Thanks for your interest! Tarsio is a free, non-commercial IPTV player (GPL-3.0-or-later). Bug reports, small fixes,
+Thanks for your interest! Tarsio is a free, open-source IPTV player developed as a non-commercial project under
+`GPL-3.0-or-later` (the GPL permits any use; optional IMDb datasets and TMDb API services have their own limits).
+Bug reports, small fixes,
 translations, tests and new features are all welcome. If you are not sure where to start, look for issues labeled
 `good first issue` or the roadmap in the [README](README.md#roadmap-and-good-first-issues). For anything big,
 please open an issue first so we can agree on the approach.
@@ -127,8 +129,12 @@ These are not negotiable, because they protect users and providers:
 - In the PR description say what changed and why, how you tested it (device, emulator or browser), and attach a
   screenshot or short recording for UI changes (use the demo playlist).
 - Be ready for review feedback; small follow-up commits are fine, we squash when merging.
-- By contributing you agree that your work is licensed under GPL-3.0-or-later and that you have the right to submit
-  it. Do not copy code from projects with incompatible licenses.
+- By contributing you must certify the **Developer Certificate of Origin (DCO 1.1)** by signing off every commit
+  (`git commit -s`, adding `Signed-off-by: Your Name <you@example.org>`).
+- By submitting a contribution, you agree that your work enters the project under **`GPL-3.0-or-later`** together with
+  the **GPLv3 section 7 additional permission** in [`LICENSE-EXCEPTION`](LICENSE-EXCEPTION) (allowing linking with
+  Google Play Services / Google Cast SDK in the `gms` Android flavor for project code), and that you have the right
+  to submit it under those terms. Do not copy code from projects with incompatible licenses.
 
 ## Reporting bugs and security issues
 

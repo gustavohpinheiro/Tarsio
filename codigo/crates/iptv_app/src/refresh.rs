@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Regras puras para decidir quando uma fonte precisa ser atualizada.
 
 /// Fontes sem intervalo usam 24 horas; valores explícitos são preservados e zero é manual.

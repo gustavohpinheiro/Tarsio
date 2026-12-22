@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 // Medição local: não registra a playlist nem seus endereços internos.
 import { createServer } from 'vite';
 import { spawn } from 'node:child_process';

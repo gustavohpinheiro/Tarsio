@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Reconhecimento de episódios de série em playlists M3U (títulos "Nome S01E02 - Título",
 //! "Nome T01 E02", "Nome 1x02") e classificação do tipo de item pela URL.
 //!

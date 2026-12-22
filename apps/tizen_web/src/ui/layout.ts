@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Escala do palco 1920x1080 para o viewport e conversão de coordenadas para o vídeo nativo. */
 
 import { isNativeVideo, type Rect } from '../player/adapter';

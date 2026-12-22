@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Mede o banco SQLite do catálogo: importa uma playlist M3U local para um arquivo de banco e
 //! imprime tempos e tamanhos (arquivo, tabelas, bytes de texto por coluna).
 //!

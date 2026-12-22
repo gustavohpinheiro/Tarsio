@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 // Gera o núcleo wasm "legado" (WebAssembly MVP) para TVs Tizen sem reference-types/bulk-memory/
 // sign-ext/multivalue (Chromium < 96). Saída: src/wasm-legacy/. O app escolhe o build em tempo de
 // execução (src/core/wasmfeatures.ts).

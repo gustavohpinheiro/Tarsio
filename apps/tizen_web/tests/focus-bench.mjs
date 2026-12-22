@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 // Tecla até o próximo requestAnimationFrame, com CPU 6x e wasm MVP real.
 import { createServer } from 'vite';
 import { spawn } from 'node:child_process';

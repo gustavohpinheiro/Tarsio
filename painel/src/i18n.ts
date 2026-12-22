@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 export type Lang = 'pt' | 'en' | 'es';
 
 const TEXTS: Record<string, [string, string, string]> = {

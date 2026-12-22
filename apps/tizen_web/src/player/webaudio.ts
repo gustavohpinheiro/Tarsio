@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Cadeia Web Audio do player HTML5 (só navegador de PC; ver `desktopBrowser`):
  * `MediaElementSource → DynamicsCompressor → BiquadFilter×5 → Gain → DynamicsCompressor (limitador) → destino`.

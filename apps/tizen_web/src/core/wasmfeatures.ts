@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Detecção de recursos de WebAssembly para escolher o build do núcleo:
  *  - `modern`: wasm do wasm-bindgen/Rust atuais (reference types, bulk memory, sign-ext,

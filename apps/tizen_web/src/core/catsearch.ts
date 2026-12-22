@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Busca dentro de uma categoria. O índice do núcleo devolve no máximo 200 acertos globais, então
  * para uma categoria varremos os itens dela (páginas do núcleo) uma vez, guardamos os nomes

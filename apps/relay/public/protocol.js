@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 // Protocol v1: HKDF-SHA256 and independently keyed AES-GCM sender sessions.
 // A session gets 128 random bits; its monotonically increasing nonce cannot repeat.
 const enc = new TextEncoder();

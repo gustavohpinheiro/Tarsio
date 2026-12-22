@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Faixa horizontal virtualizada (Início): só os cartões visíveis existem no DOM; ao mover o foco a
  * faixa desliza por `transform` (sem reflow). Células reaproveitadas.

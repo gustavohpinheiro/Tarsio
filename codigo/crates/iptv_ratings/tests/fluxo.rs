@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Três passagens sobre bases sintéticas (gzip pequeno): casamento, fluxo em pedaços e erros.
 
 use std::io::Write;

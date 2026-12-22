@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Identificação portátil dos avatares dos perfis.
 
 use serde::{Deserialize, Serialize};

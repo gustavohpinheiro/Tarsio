@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import type { TvConfig } from './common.mjs';
 
 export interface DeployStep {

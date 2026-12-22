@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Perfil de desempenho: decide o "Modo leve" automático e os tamanhos de página para TVs antigas. */
 
 export interface PerfEnv {

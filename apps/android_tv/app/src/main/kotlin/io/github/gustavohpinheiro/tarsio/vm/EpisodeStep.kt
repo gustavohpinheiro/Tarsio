@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 package io.github.gustavohpinheiro.tarsio.vm
 
 /** Resultado de CH+/CH− num player de série: o índice vizinho, ou a borda alcançada (sem troca). */

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Mapa de teclas lógicas (espelho de `src/input/keys.ts`) e gerador de evento JS para Tizen. */
 
 export const TV_KEY_CODES = {

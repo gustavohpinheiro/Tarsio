@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Atualização diferencial (só `title.ratings`), índice local compacto e fila de itens novos.
 
 use std::io::Write;

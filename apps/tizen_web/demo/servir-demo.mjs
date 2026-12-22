@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 // Serves the free demo playlist locally so the app can load it (no dependencies, Node 20+).
 //   npm run demo                 -> http://127.0.0.1:8765/lista-demo.m3u
 //   npm run demo -- --port 9000

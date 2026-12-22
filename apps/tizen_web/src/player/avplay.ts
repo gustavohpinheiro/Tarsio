@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Reprodutor nativo da TV Samsung (`webapis.avplay`). O vídeo é desenhado numa camada atrás da página. */
 
 import {

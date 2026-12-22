@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Player em tela cheia: OSD (canal, programa, progresso), controles clicáveis (play/pause, ±10 s,
  * barra de progresso, faixas, voltar), indicador "Reconectando…", pergunta de retomada e oferta do

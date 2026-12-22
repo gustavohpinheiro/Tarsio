@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Áudio do player: normalização de volume ("modo noturno"), equalizador com perfis e amplificador.
  *
@@ -115,7 +118,7 @@ export function audioPlanJson(a: AudioPrefs): string {
 export type AudioSupport = 'web' | 'native' | 'tv' | 'none';
 
 /**
- * Preferência de um perfil, lida do NÚCLEO (`audio_prefs`, ). Sem registro, núcleo antigo ou
+ * Preferência de um perfil, lida do NÚCLEO (`audio_prefs`). Sem registro, núcleo antigo ou
  * resposta ilegível = padrão desligado. O núcleo guarda por perfil, apaga com o perfil e leva a
  * preferência na exportação/importação de configuração.
  */

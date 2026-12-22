@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Copyright (C) 2026 gustavohpinheiro */
+
 /* Tarsio — resolução base 1920x1080. */
 @font-face {
   font-family: 'Tarsio Rounded';
@@ -1819,7 +1822,7 @@ body.light .hrail-thumb {
   will-change: auto;
 }
 
-/* ===================== correções de auditoria: native-video, Ao vivo e ação de cartões ===================== */
+/* ===================== correções de revisão: native-video, Ao vivo e ação de cartões ===================== */
 /* O palco é transparente para AVPlay; o degradê fica numa camada separada quando não há vídeo. */
 .splash {
   background: var(--bg);
@@ -1979,7 +1982,7 @@ body.theme-light .hero-category { color: var(--badge-text); }
 
 .intro-skip-hint { position: absolute; right: 4%; bottom: 26%; z-index: 25; padding: 12px 18px; color: white; background: var(--overlay-bg); border: 2px solid white; border-radius: 6px; cursor: pointer; }
 
-/* Auditoria: controles acima das legendas e contraste no modo leve. */
+/* Revisão: controles acima das legendas e contraste no modo leve. */
 .player .osd { z-index: 10; }
 body.light .subtitle-layer.subtitle-shadow { text-shadow: 2px 2px 4px #000, -1px -1px 3px #000 !important; }
 

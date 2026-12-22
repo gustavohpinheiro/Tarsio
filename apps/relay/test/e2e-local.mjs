@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 // Run with `wrangler dev --local --port 18987` already listening.
 import { SecureChannel, derivePairSecret, deriveEntryToken, randomBytes, base64url } from '../public/protocol.js';
 const base = 'ws://127.0.0.1:18987/room/' + base64url(randomBytes(24));

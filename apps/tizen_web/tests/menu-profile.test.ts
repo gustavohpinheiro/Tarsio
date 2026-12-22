@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { afterEach, expect, it, vi } from 'vitest';
 import { MainScreen, MENU } from '../src/ui/shell';
 import type { Ctx } from '../src/ui/ctx';

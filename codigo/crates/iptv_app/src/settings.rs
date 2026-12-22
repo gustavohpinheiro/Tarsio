@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Configurações do app, incluindo o modo leve.
 
 use iptv_core::config_export::Preferences;

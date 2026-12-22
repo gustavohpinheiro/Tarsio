@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import type { EpgManager } from '../core/epg';
 import type { WishlistMatch } from '../types';
 import type { ModalHost } from './modal';

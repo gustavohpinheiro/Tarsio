@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 // Generates the README screenshots (1920x1080, WebP) with the free demo playlist.
 //
 // Needs the web app packaged with the demo URL and Google Chrome (headless, driven through the DevTools

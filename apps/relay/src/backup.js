@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import {
   ACCOUNT_AUTH_FLOOR_MS,
   ACCOUNT_FAIL_MAX_DELAY_MS,

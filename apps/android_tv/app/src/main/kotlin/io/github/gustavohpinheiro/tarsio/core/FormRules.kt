@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 package io.github.gustavohpinheiro.tarsio.core
 
 /** Aceita só endereços `http://` ou `https://` com host (sem espaços), como o núcleo exige. */

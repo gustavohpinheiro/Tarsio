@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Resumo incremental da resposta para detectar conteúdo repetido sem guardar a playlist. */
 export class SourceFingerprint {
   private first = 2166136261;

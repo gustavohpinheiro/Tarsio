@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 package io.github.gustavohpinheiro.tarsio.nav
 
 /** Destinos do app. As telas "raiz" mostram o menu lateral; as demais ocupam a tela toda. */

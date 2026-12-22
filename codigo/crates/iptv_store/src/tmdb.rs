@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Confirmação pela capa (TMDb): a fila de itens a conferir, o cache por chave de item (positivo
 //! e negativo) e a aplicação do `imdb_id` confirmado sobre as notas (`imdb_ratings`).
 //!

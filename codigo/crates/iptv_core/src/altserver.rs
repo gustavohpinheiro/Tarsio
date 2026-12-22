@@ -1,8 +1,11 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! "Servidor alternativo" por fonte: troca esquema, host e porta das URLs de uma fonte
 //! (lista e streams) por outro endereço, mantendo credenciais, caminho e consulta.
 //!
-//! Serve para provedores cujo indisponívelo na rede do usuário mas que
-//! respondem por outro host/IP. Função pura (sem rede), usada por todas as cascas.
+//! Útil quando o provedor disponibiliza um endereço alternativo para confiabilidade.
+//! Função pura (sem rede), usada por todas as cascas.
 //!
 //! Formatos aceitos para o servidor alternativo:
 //! - `host`, `host:porta`, `[::1]:porta`

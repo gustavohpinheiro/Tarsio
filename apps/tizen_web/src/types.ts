@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Tipos compartilhados entre o núcleo (ponte Rust/wasm) e a UI. */
 
 export type Kind = 'live' | 'vod' | 'series';

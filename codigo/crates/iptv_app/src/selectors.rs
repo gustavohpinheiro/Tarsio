@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Seletores: funções puras do estado para a UI (e para o redutor).
 
 use iptv_core::model::Channel;

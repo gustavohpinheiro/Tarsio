@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Leitor gzip incremental que entrega linhas: recebe bytes à medida que chegam (rede) e nunca
 //! guarda mais que um bloco de saída e uma linha parcial. Rust puro (compila para wasm32).
 

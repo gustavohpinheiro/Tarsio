@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 package io.github.gustavohpinheiro.tarsio.webshell
 
 import android.util.Log
@@ -5,7 +8,7 @@ import android.webkit.JavascriptInterface
 import uniffi.iptv_ffi.Engine
 
 /**
- * Ponte síncrona `window.TarsioCore` do casco web FINO.
+ * Ponte síncrona `window.TarsioCore` do casco web fino.
  *
  * A página não carrega o wasm nem o catálogo: cada chamada da superfície `EngineApi` vem para cá
  * e é respondida pelo núcleo Rust nativo (SQLite em disco), o mesmo do app Compose. O formato do

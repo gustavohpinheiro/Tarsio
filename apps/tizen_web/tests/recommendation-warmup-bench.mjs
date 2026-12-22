@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 // Mede a primeira chamada de `recommendations_begin` em catálogo grande, com e sem o
 // pré-aquecimento. Roda em processo separado (cada processo tem o wasm "frio"):
 //   node tests/recommendation-warmup-bench.mjs cold|warm

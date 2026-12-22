@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Atraso monotônico até o refresh; CPU ocupada ou boot incompleto são reagendados. */
 export function autoRefreshDelay(start: number, now: number, ready: boolean, busy: boolean, graceMs = 60_000): number {
   const remaining = graceMs - (now - start);

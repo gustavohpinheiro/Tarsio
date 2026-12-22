@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Métodos que a casca chama de forma opcional (`raw().metodo?.()`) precisam existir no binding real:
  * se faltarem, o código sai sem aviso e o recurso some na TV. Requer `npm run wasm:node`.

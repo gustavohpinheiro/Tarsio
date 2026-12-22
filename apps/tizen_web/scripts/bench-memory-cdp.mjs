@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 // Perfis independentes de pico de heap JS e capacidade da memória linear Wasm.
 // BENCH_PLAYLIST aponta para o arquivo local; não imprime conteúdo ou caminho.
 import { createReadStream } from 'node:fs';

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import mascotUrl from '../assets/brand/mascot.png';
 
 /** Utilitários mínimos de DOM (sem framework) e ícones SVG próprios. */

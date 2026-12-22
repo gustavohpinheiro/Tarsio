@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Smart Hub Preview (Samsung Tizen, modelos 2016–2021 / Tizen 2.4–6.0).
  *

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Tema visual da interface (escuro padrão, claro com contraste AA ou automático pelo sistema). */
 
 export type ThemePref = 'dark' | 'light' | 'auto';

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Modais navegáveis por D-pad: formulário (campos de texto), confirmação, menu de opções e PIN. */
 
 import type { LogicalKey } from '../input/keys';

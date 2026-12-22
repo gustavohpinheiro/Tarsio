@@ -1,7 +1,11 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! DNS configurável para as requisições do núcleo (listas, EPG, API Xtream).
 //!
-//! Alguns provedores de internet indisponível do provedor de IPTV no DNS (o sistema
-//! responde "host não encontrado"). Aqui o usuário escolhe outro resolvedor:
+//! O usuário pode escolher o resolvedor de nomes por privacidade (DNS sobre HTTPS, que não expõe as
+//! consultas à rede local) e por confiabilidade (quando o resolvedor do sistema falha ou responde
+//! "host não encontrado"). Aqui o usuário escolhe outro resolvedor:
 //!
 //! - `Sistema`: `getaddrinfo` (padrão);
 //! - `Google (DoH)` e `Cloudflare (DoH)`: DNS sobre HTTPS (JSON), conectando ao resolvedor

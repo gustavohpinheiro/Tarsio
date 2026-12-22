@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Testes do armazenamento SQLite (arquivos temporários; sem rede).
 
 use std::sync::atomic::{AtomicBool, Ordering};

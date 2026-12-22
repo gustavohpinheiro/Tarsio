@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import type { PreparedCatalog } from './sources';
 import coreWorkerUrl from './core-worker.ts?worker&url';
 /** Transporte de mensagens para chamadas ao núcleo fora da interface. */

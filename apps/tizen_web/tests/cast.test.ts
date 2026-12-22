@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { CastClient, castButtonMode, castItemEligible, nativeCast, parseCastState, NO_CAST, CAST_PENDING_MS, type CastHost, type CastNotice, type NativeCast } from '../src/core/cast';
 import { withCastNotice } from '../src/ui/voice-notice';

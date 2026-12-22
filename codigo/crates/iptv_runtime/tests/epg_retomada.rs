@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Retomada do download do guia (Range/If-Range) depois de interrompido pela reprodução.
 
 use std::io::{Read, Write};

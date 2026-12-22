@@ -7,11 +7,18 @@
 [![Licencia: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3--0--or--later-blue.svg)](LICENSE)
 ![Núcleo](https://img.shields.io/badge/core-Rust-orange.svg)
 ![Plataformas](https://img.shields.io/badge/platforms-Tizen%20%7C%20Android%20TV%20%7C%20Android-lightgrey.svg)
-![Uso](https://img.shields.io/badge/use-non--commercial-green.svg)
+![Proyecto](https://img.shields.io/badge/proyecto-no%20comercial%20(GPL%20permite%20cualquier%20uso)-green.svg)
 
 Tarsio reproduce las listas M3U / Xtream y guías XMLTV **que ya tienes**. Por defecto todo permanece en tu dispositivo, rápido incluso en televisores antiguos de 1 GB, compartiendo la lógica en un único núcleo Rust (WebAssembly en web/Tizen/panel y UniFFI en Android).
 
-> Tarsio es solo un reproductor. No proporciona canales, listas ni contenido. Consulta el [aviso legal](#aviso-legal).
+> **Aviso legal — Reproductor neutro:**
+> - Tarsio es solo un reproductor: **no** proporciona, aloja, vende, indexa ni recomienda canales, listas ni contenido.
+> - **No** tiene vínculo con ningún proveedor de IPTV.
+> - Utiliza únicamente fuentes y listas a las que tengas derecho legal de acceso.
+> - **No** elude DRM ni mecanismos de protección contra copia.
+> - La grabación opcional está **desactivada por defecto** y se usa **bajo tu propia cuenta y riesgo**; grabar emisiones puede estar prohibido por las leyes de tu país y por los términos de tu proveedor.
+> - Se distribuye **SIN GARANTÍA**, según las secciones 15 y 16 de la [GNU GPL v3.0 o posterior](LICENSE).
+> - Todas las marcas citadas (Samsung, Tizen, Android, Android TV, Google Cast/Chromecast, TMDB, IMDb) pertenecen a sus respectivos titulares, sin respaldo ni afiliación.
 
 ## Por qué el servidor no guarda contraseñas ni datos legibles
 
@@ -31,4 +38,4 @@ Consulta [`README.en.md`](README.md) y [`CONTRIBUTING.md`](CONTRIBUTING.md) para
 
 ## Licencia y aviso legal {#aviso-legal}
 
-Copyright (C) 2026 gustavohpinheiro — software libre bajo [GNU General Public License v3.0 or later](LICENSE). Tarsio no provee, aloja ni recomienda canales o listas; utilízalo únicamente con fuentes legítimas.
+Copyright (C) 2026 gustavohpinheiro — software libre bajo [GNU General Public License v3.0 or later](LICENSE), con permiso adicional según la sección 7 de la GPLv3 en [`LICENSE-EXCEPTION`](LICENSE-EXCEPTION) para enlazar con Google Play Services / Google Cast SDK en la variante Android `gms` (válido solo para el código del proyecto). Tarsio es un proyecto no comercial, pero la licencia GPL permite cualquier uso (incluido el comercial); los datos de IMDb (uso personal y no comercial) y los términos de la API de TMDb tienen sus propios límites. Tarsio no provee, aloja, vende, indexa ni recomienda contenido, no tiene relación con proveedores, no elude DRM y no ofrece garantía (GPL-3.0-or-later, secciones 15 y 16); utilízalo únicamente con fuentes a las que tengas derecho. La grabación opcional está desactivada por defecto y es bajo tu propia cuenta y riesgo, pudiendo estar prohibida por ley o por los términos del proveedor. Samsung, Tizen, Android, Android TV, Google Cast/Chromecast, TMDB e IMDb son marcas de sus titulares, sin respaldo.

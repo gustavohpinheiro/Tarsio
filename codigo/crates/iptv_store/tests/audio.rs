@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Áudio por perfil no armazenamento: ida e volta, isolamento, remoção e migração.
 
 use iptv_core::audio::{AudioPrefs, EqPreset, Normalization};

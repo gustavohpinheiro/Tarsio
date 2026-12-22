@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Modelo de foco: cada tela é uma sequência horizontal de zonas, cada zona uma grade
 //! `linhas × colunas`. Funções puras e determinísticas, testáveis sem UI.
 

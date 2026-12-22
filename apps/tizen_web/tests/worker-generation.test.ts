@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { expect, it, vi } from 'vitest';
 import type { HostHandler } from '../src/core/worker-host';
 const state = vi.hoisted(() => ({ handlers: {} as Record<string, HostHandler>, steps: [] as string[], abort: false, epg: [] as string[], provider: '', m3u: false }));

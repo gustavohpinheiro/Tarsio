@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! `Core`: guarda o estado atual, aplica `reduce` e publica *snapshots* `Arc<AppState>`
 //! aos assinantes via `std::sync::mpsc` (sem runtime assíncrono nesta fase).
 

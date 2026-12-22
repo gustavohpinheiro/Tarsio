@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Lista HLS: uma URL `.m3u8` que é playlist mestre (variantes) ou de mídia (segmentos) de UM
 //! stream vira um único canal. Detecta pelo conteúdo, nunca pela extensão, para não confundir
 //! com M3U de canais (`#EXTINF` seguido de URL de canal).

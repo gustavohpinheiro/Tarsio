@@ -1,4 +1,7 @@
-//! Versões do mesmo título no casco web fino (; espelha o `Engine` wasm, ).
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
+//! Versões do mesmo título no casco web fino (espelha o `Engine` wasm).
 //!
 //! O catálogo nativo fica no SQLite com a coluna `tkey` (hash FNV-1a 64 bits do título+ano) persistida
 //! por geração na importação e indexada em `(source_id, generation, tkey, position)`:

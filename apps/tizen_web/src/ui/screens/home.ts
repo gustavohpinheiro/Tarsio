@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Início: área de destaque (hero) com a arte do item focado e faixas horizontais — Continuar
  * assistindo, Favoritos, Canais recentes, Filmes e Séries. Esqueletos enquanto carrega e estado

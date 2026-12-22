@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Medição determinística de pico de memória (antes vs depois) para M3U e JSON Xtream em fluxo.
 //!
 //! Usa um alocador global próprio apenas neste binário de integração para medir exatamente o pico

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Estado legível de cada lista (fonte): funcionando, com erro, desatualizada ou desligada.
 //!
 //! Regra pura e compartilhada por Tizen e Android: quem chama informa o que sabe (ligada?, última

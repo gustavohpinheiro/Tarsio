@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Áudio por perfil no núcleo: migração única do localStorage antigo, leitura/escrita pela
  * casca (App) e, se o wasm de nodejs estiver construído (`npm run wasm:node`), o binding real.

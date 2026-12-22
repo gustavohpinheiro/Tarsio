@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Testes de integração do binário `iptv` sobre fixtures sintéticas (hosts `.invalid`).
 
 use std::path::PathBuf;

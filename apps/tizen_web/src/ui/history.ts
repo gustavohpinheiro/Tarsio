@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import type { ResumeEntry } from '../core/resume';
 import type { Ctx } from './ctx';
 import { tr } from './strings';

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Dados do usuário: perfis, favoritos, progresso e controle parental (PIN).
 
 use iptv_core::model::{CategoryKind, Channel};

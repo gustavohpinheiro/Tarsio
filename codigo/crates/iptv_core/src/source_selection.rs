@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Seleção persistente das fontes, sem excluir seu catálogo.
 use serde::{Deserialize, Serialize};
 

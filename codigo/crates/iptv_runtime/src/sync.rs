@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Download e conversão do catálogo de uma fonte (M3U ou Xtream) em [`Catalog`].
 //!
 //! Nada aqui toca o banco: o resultado é gravado pelo chamador em uma única transação

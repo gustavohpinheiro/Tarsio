@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Intervalos crescentes entre tentativas de PIN, persistíveis pelas plataformas.
 use serde::{Deserialize, Serialize};
 

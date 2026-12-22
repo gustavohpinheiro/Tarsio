@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Confirmação pela capa (TMDb) no armazenamento: fila, cache positivo/negativo e aplicação.
 
 use iptv_core::model::{Category, CategoryKind, Source, SourceKind, Vod};

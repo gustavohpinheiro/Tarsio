@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Diagnóstico de transferências: contagem de bytes lidos e tempo, sem URL nem credenciais.
 
 use std::io::Read;

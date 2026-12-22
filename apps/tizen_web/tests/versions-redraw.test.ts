@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 function makeEl(tag = 'div'): any {

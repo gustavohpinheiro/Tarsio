@@ -49,7 +49,7 @@
             </intent-filter>
         </activity>
 
-        <!-- WebView fino: interface web com o núcleo nativo atrás de uma ponte (veja referência interna_webview_fino.md). -->
+        <!-- WebView fino: interface web com o núcleo nativo atrás de uma ponte. -->
         <activity
             android:name=".webshell.ThinWebShellActivity"
             android:label="Tarsio Web"

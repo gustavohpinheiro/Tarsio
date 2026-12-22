@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Virtualização: só os itens visíveis (mais uma folga) existem no DOM, mesmo com 100k+ itens.
  * A matemática é pura (testável sem navegador); `VirtualView` apenas a aplica ao DOM.

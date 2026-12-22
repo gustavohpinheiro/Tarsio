@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Contexto compartilhado pelas telas e contrato de tela. */
 
 import type { Core } from '../core/engine';

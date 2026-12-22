@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 export const APP_ROOT: string;
 export const REPO_ROOT: string;
 export const TV_ENV_PATH: string;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 // Mostra eventos do rastreamento que se sobrepõem às tarefas longas, sem imprimir dados da playlist.
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

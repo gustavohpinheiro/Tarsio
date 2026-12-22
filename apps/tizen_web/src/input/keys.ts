@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Mapa de teclas: códigos do controle Samsung (Tizen) e do teclado do PC -> teclas lógicas.
  * A UI nunca olha `keyCode` diretamente.

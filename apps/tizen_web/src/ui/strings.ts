@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Textos da interface (pt-BR, en, es). Avisos e assistente vêm do núcleo Rust (`engine.t`). */
 
 import { diagnosticKey } from '../core/errors';
@@ -287,6 +290,11 @@ const S: Record<string, Row> = {
   'set.backup': ['Exportar / importar', 'Export / import', 'Exportar / importar'],
   'set.about': ['Sobre', 'About', 'Acerca de'],
   'set.copyright': ['Copyright (C) 2026 gustavohpinheiro · GPL-3.0-or-later', 'Copyright (C) 2026 gustavohpinheiro · GPL-3.0-or-later', 'Copyright (C) 2026 gustavohpinheiro · GPL-3.0-or-later'],
+  'about.disclaimer': [
+    'Aviso: o Tarsio é apenas um reprodutor neutro — não fornece, hospeda, vende, indexa nem recomenda conteúdo, não tem vínculo com provedores e não contorna DRM. Use apenas fontes a que você tenha direito. A gravação opcional vem desligada por padrão e é por sua conta e risco (pode ser proibida por lei ou pelos termos do provedor). Sem garantia (GPL-3.0-or-later, seções 15 e 16). Marcas citadas (Samsung, Tizen, Android, Android TV, Google Cast/Chromecast, TMDB, IMDb) pertencem aos titulares, sem endosso.',
+    'Notice: Tarsio is a neutral media player only — it does not provide, host, sell, index or recommend content, has no affiliation with providers, and does not circumvent DRM. Use only sources you have the right to access. Optional recording is disabled by default and used at your own risk (it may be prohibited by law or provider terms). No warranty (GPL-3.0-or-later, sections 15 and 16). Trademarks cited (Samsung, Tizen, Android, Android TV, Google Cast/Chromecast, TMDB, IMDb) belong to their owners, with no endorsement.',
+    'Aviso: Tarsio es solo un reproductor neutro — no proporciona, aloja, vende, indexa ni recomienda contenido, no tiene vínculo con proveedores y no elude DRM. Usa solo fuentes a las que tengas derecho. La grabación opcional está desactivada por defecto y es bajo tu cuenta y riesgo (puede estar prohibida por ley o por los términos del proveedor). Sin garantía (GPL-3.0-or-later, secciones 15 y 16). Las marcas citadas (Samsung, Tizen, Android, Android TV, Google Cast/Chromecast, TMDB, IMDb) pertenecen a sus titulares, sin respaldo.',
+  ],
   'ffmpeg.about': [
     'FFmpeg 6.0.1 (LGPL-2.1-or-later) e Media3 decoder_ffmpeg (Apache-2.0): decodificação de áudio por software em biblioteca dinâmica (libffmpegJNI.so). Código-fonte, script e instruções: https://github.com/gustavohpinheiro/Tarsio (repositório e releases). Texto da LGPL-2.1: COPYING.LGPLv2.1 nos pacotes de release ou https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html.',
     'FFmpeg 6.0.1 (LGPL-2.1-or-later) and Media3 decoder_ffmpeg (Apache-2.0): software audio decoding via dynamically linked library (libffmpegJNI.so). Source code, build script, and instructions: https://github.com/gustavohpinheiro/Tarsio (repository and releases). LGPL-2.1 text: COPYING.LGPLv2.1 in release packages or https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html.',
@@ -660,7 +668,7 @@ const S: Record<string, Row> = {
   'set.edit_source': ['Editar lista…', 'Edit list…', 'Editar lista…'],
   'set.source_saved': ['Lista salva.', 'List saved.', 'Lista guardada.'],
   'form.pass_keep': ['Senha (já guardada: deixe em branco para manter)', 'Password (already saved: leave blank to keep)', 'Contraseña (ya guardada: deje en blanco para mantener)'],
-  'altoffer.none': ['Não foi possível atualizar a lista "{0}" ({1}). Se o endereço do indisponível, cadastre um servidor alternativo.', 'Could not update the list "{0}" ({1}). If the indisponível, add an alternative server.', 'No se pudo actualizar la lista "{0}" ({1}). Si la dirección del proveedor está bloqueada, añada un servidor alternativo.'],
+  'altoffer.none': ['Não foi possível atualizar a lista "{0}" ({1}). Se o seu provedor informou um servidor alternativo, cadastre-o.', 'Could not update the list "{0}" ({1}). If your provider gave you an alternative server, add it.', 'No se pudo actualizar la lista "{0}" ({1}). Si tu proveedor te dio un servidor alternativo, añádelo.'],
   'altoffer.have': ['Não foi possível atualizar a lista "{0}" ({1}), nem pelo servidor alternativo cadastrado. Confira o endereço dele ou remova o alternativo.', 'Could not update the list "{0}" ({1}), not even through the saved alternative server. Check its address or remove the alternative.', 'No se pudo actualizar la lista "{0}" ({1}), ni por el servidor alternativo guardado. Revise su dirección o quite el alternativo.'],
   'altoffer.later': ['Agora não', 'Not now', 'Ahora no'],
   'set.alt_edit': ['Servidor alternativo…', 'Alternative server…', 'Servidor alternativo…'],

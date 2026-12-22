@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Paridade da classificação M3U: o motor wasm (web/Tizen) e o catálogo nativo (SQLite do
 //! Android) usam o mesmo classificador de `iptv_core::episode`; este teste garante que uma
 //! lista sintética vira os mesmos filmes, séries e episódios nos dois caminhos.

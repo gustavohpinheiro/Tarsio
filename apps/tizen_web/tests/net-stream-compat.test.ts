@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { expect, it } from 'vitest';
 import { Net, type FetchLike } from '../src/core/net';
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Cartões de pôster/canal compartilhados (Início, Continuar assistindo, catálogo, busca). */
 
 import type { Core } from '../core/engine';

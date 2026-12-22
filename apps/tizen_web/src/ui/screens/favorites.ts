@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Favoritos de todos os tipos em grade única de cartões; OK abre detalhes/canal e Vermelho remove. */
 
 import type { LogicalKey } from '../../input/keys';

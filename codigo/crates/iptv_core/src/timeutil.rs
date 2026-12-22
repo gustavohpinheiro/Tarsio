@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Aritmética de calendário civil (proléptico gregoriano) sobre instantes Unix em UTC.
 //!
 //! Implementação própria e pequena (algoritmo de datas civis de Howard Hinnant) para

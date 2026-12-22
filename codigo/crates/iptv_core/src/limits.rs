@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Tetos para o fluxo DESCOMPRIMIDO de recursos baixados (defesa contra bomba de descompressão).
 //!
 //! O teto de corpo da rede vale para os bytes comprimidos que chegam; um `.gz` de poucos MB pode virar GB. Cada

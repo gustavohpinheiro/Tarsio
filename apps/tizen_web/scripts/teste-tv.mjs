@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 // Teste na TV do desenvolvedor: serve SÓ a playlist de `.tarsio-local/teste.env` na rede local e gera o
 // build de teste que já abre com ela. Uso: `node scripts/teste-tv.mjs [ip-do-pc] [porta]`.
 // Fica rodando (o servidor precisa estar no ar enquanto a TV baixa a lista). Nunca imprime a chave.

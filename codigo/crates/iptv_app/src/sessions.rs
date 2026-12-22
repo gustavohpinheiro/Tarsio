@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Sessões de reprodução simultâneas para multiview/PiP. A plataforma decodifica;
 //! o núcleo só modela até [`MAX_SESSIONS`] sessões.
 

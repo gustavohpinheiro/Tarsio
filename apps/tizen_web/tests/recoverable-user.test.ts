@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { describe, expect, it, vi } from 'vitest';
 import { RecoverableUser, type UserBackend, type UserCheckpoint, type UserJournal, type UserMutation } from '../src/core/recoverable-user';
 import { WorkerUnavailableError } from '../src/core/worker-rpc';

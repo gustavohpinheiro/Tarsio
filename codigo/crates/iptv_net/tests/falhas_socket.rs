@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Falhas de transporte reproduzidas sem servidor ou dependência externa.
 use std::io::{Read, Write};
 use std::net::TcpListener;

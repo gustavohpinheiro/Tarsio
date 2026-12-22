@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Primeira execução: boas-vindas, idioma, primeira fonte e conclusão (textos vêm do núcleo Rust). */
 
 import type { LogicalKey } from '../../input/keys';

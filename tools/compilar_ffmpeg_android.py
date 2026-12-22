@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 gustavohpinheiro
 """Baixa e compila o FFmpeg (LGPL-2.1-or-later) e a ponte JNI do Media3 para Android.
 
 Uso:

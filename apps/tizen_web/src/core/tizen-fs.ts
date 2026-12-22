@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Envoltório sobre `tizen.filesystem` (TV Samsung) para listar armazenamento interno/USB,
  * checar espaço livre, gravar fluxos em blocos e apagar arquivos locais (Chromium 69 compatível).

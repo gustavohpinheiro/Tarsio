@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { afterEach, expect, it, vi } from 'vitest';
 import { webcrypto } from 'node:crypto';
 import { SecureChannel, base64url, randomBytes, derivePairSecret, deriveEntryToken } from '../public/protocol.js';

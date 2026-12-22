@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Metadados ricos de filmes e séries (Xtream e TMDb), cache com validade e limite de tamanho.
 //!
 //! Este módulo é puro (sem E/S): interpreta JSONs do painel Xtream (`get_vod_info`,
@@ -13,6 +16,8 @@ use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 /// Validade padrão do cache de metadados: 30 dias em segundos.
 pub const METADATA_TTL_SECS: i64 = 30 * 86_400;
+/// Validade máxima do cache local de dados do TMDb: 180 dias (até 6 meses, conforme termos do TMDb).
+pub const TMDB_MAX_CACHE_SECS: i64 = 180 * 86_400;
 /// Cache negativo para buscas no TMDb sem resultado: 7 dias em segundos.
 pub const METADATA_NEGATIVE_SEARCH_TTL_SECS: i64 = 7 * 86_400;
 /// Limite padrão de entradas no cache em memória / persistido.
@@ -202,6 +207,19 @@ impl MediaMetadata {
 
     pub fn is_fresh(&self, now: i64) -> bool {
         self.fetched_at > 0 && now.saturating_sub(self.fetched_at) <= METADATA_TTL_SECS
+    }
+
+    /// Verdadeiro quando o item contém dados vindos do TMDb com idade superior a 180 dias (6 meses).
+    pub fn is_tmdb_cache_expired(&self, now: i64) -> bool {
+        if !self.origin.uses_tmdb() || now <= 0 {
+            return false;
+        }
+        let ts = if self.tmdb_fetched_at > 0 {
+            self.tmdb_fetched_at
+        } else {
+            self.fetched_at
+        };
+        ts > 0 && now.saturating_sub(ts) > TMDB_MAX_CACHE_SECS
     }
 
     pub fn has_negative_search(&self, now: i64) -> bool {
@@ -1054,6 +1072,9 @@ pub fn apply_season_metadata(meta: &mut MediaMetadata, season: SeasonMeta, now: 
         other => other,
     };
     meta.fetched_at = meta.fetched_at.max(now);
+    if meta.tmdb_fetched_at == 0 {
+        meta.tmdb_fetched_at = now;
+    }
     meta.last_accessed = meta.last_accessed.max(now);
     if let Some(ex) = meta.seasons.iter_mut().find(|s| s.season == season.season) {
         merge_season(ex, season, true);
@@ -1112,8 +1133,30 @@ impl MetadataCache {
         m.fetched_at > 0 && now.saturating_sub(m.fetched_at) > self.ttl_secs
     }
 
-    /// Lê do cache atualizando LRU (`last_accessed`). Entradas vencidas continuam disponíveis para uso offline.
+    /// Remove entradas cujo cache do TMDb passou do limite máximo de 180 dias (6 meses).
+    pub fn purge_expired(&mut self, now: i64) -> Vec<String> {
+        if now <= 0 {
+            return Vec::new();
+        }
+        let expired: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|(_, m)| m.is_tmdb_cache_expired(now))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in &expired {
+            self.entries.remove(k);
+        }
+        expired
+    }
+
+    /// Lê do cache atualizando LRU (`last_accessed`). Entradas vencidas (30d) seguem disponíveis
+    /// offline até o limite máximo de 180 dias (6 meses) para dados do TMDb; depois são descartadas.
     pub fn get(&mut self, id: &str, now: i64) -> Option<&MediaMetadata> {
+        if self.entries.get(id).is_some_and(|m| m.is_tmdb_cache_expired(now)) {
+            self.entries.remove(id);
+            return None;
+        }
         if let Some(m) = self.entries.get_mut(id) {
             m.last_accessed = now;
         }
@@ -1121,8 +1164,10 @@ impl MetadataCache {
     }
 
     /// Leitura imutável (não atualiza LRU; usada em páginas/resumos e recomendações).
-    pub fn peek(&self, id: &str, _now: Option<i64>) -> Option<&MediaMetadata> {
-        self.entries.get(id)
+    pub fn peek(&self, id: &str, now: Option<i64>) -> Option<&MediaMetadata> {
+        self.entries
+            .get(id)
+            .filter(|m| !now.is_some_and(|t| m.is_tmdb_cache_expired(t)))
     }
 
     pub fn put(&mut self, id: String, meta: MediaMetadata, now: i64) {
@@ -1190,9 +1235,12 @@ impl MetadataCache {
         serde_json::to_string(&kept).unwrap_or_else(|_| "{}".to_string())
     }
 
-    pub fn import_json(&mut self, json: &str, _now: i64) -> Result<usize, String> {
-        let map: HashMap<String, MediaMetadata> =
+    pub fn import_json(&mut self, json: &str, now: i64) -> Result<usize, String> {
+        let mut map: HashMap<String, MediaMetadata> =
             serde_json::from_str(json).map_err(|e| format!("cache de metadados inválido: {e}"))?;
+        if now > 0 {
+            map.retain(|_, m| !m.is_tmdb_cache_expired(now));
+        }
         self.entries = map;
         self.prune();
         Ok(self.entries.len())
@@ -1411,6 +1459,38 @@ mod tests {
         assert!(cache.is_expired(&stale_a, after_30d));
         assert!(!stale_a.is_fresh(after_30d));
         assert_eq!(cache.len(), 2);
+    }
+
+    #[test]
+    fn cache_tmdb_expira_apos_180_dias() {
+        let mut cache = MetadataCache::new(METADATA_TTL_SECS, 10, 10_000);
+        let mut tmdb = MediaMetadata::empty(MetadataKind::Vod, 1_000);
+        tmdb.origin = MetadataOrigin::Tmdb;
+        tmdb.tmdb_fetched_at = 1_000;
+        tmdb.tmdb_id = Some(42);
+        let prov = MediaMetadata::empty(MetadataKind::Vod, 1_000);
+        cache.put("t".into(), tmdb, 1_000);
+        cache.put("p".into(), prov, 1_000);
+
+        let before_6m = 1_000 + TMDB_MAX_CACHE_SECS;
+        assert!(cache.peek("t", Some(before_6m)).is_some());
+        assert!(cache.get("t", before_6m).is_some());
+
+        let after_6m = 1_000 + TMDB_MAX_CACHE_SECS + 1;
+        assert!(cache.peek("t", Some(after_6m)).is_none());
+        assert!(cache.get("t", after_6m).is_none());
+        assert_eq!(cache.len(), 1, "entrada TMDb vencida >180d foi removida");
+        assert!(cache.get("p", after_6m).is_some(), "entrada só do provedor permanece");
+
+        let mut tmdb2 = MediaMetadata::empty(MetadataKind::Vod, 1_000);
+        tmdb2.origin = MetadataOrigin::Merged;
+        tmdb2.tmdb_fetched_at = 1_000;
+        cache.put("m".into(), tmdb2, 1_000);
+        let exported = cache.export_json();
+        let mut restored = MetadataCache::new(METADATA_TTL_SECS, 10, 10_000);
+        assert_eq!(restored.import_json(&exported, after_6m).unwrap(), 1);
+        assert!(restored.peek("m", None).is_none());
+        assert!(restored.peek("p", None).is_some());
     }
 
     #[test]

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 use iptv_core::m3u::parse_catalog;
 use iptv_core::metadata::{MediaMetadata, MetadataKind};
 use iptv_core::model::{CategoryKind, Source, SourceKind};

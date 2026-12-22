@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 // Generates a demo XMLTV guide for the fictional channels of lista-demo.m3u.
 // The schedule is built around "now", so the guide always has a programme airing at the moment.
 // Programme titles are invented and generic: no real broadcaster, show or person is referenced.

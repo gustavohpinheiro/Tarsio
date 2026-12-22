@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * SOMENTE `npm run dev` (nunca no build de produção: quem importa isto fica atrás de
  * `import.meta.env.DEV`, que o Vite troca por `false`). Na primeira execução sem fontes, pede ao

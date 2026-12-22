@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Contrato entre geradores reais de caminhos e a lista fechada do relay.
 use iptv_core::metadata::{tmdb_details_path, tmdb_search_path, tmdb_season_path, MetadataKind};
 use iptv_ratings::{tmdb, Kind};

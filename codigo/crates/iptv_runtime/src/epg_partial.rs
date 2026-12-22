@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Parcial do download do guia XMLTV, guardado em arquivo para a retomada por `Range`/`If-Range`.
 //!
 //! Os bytes crus (gzip continua gzip) vão para `epg_partial_<fonte>.bin` enquanto o parser lê o fluxo; um

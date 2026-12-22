@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Persistência SQLite e consultas da v2 de EPG robusto: múltiplas fontes com prioridade,
 //! ajuste de fuso por fonte, vínculos manuais, cache persistido de vínculos, guia por tema e
 //! lista de desejos agrupada com histórico de alertas vistos.

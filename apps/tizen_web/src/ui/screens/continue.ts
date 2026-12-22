@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Continuar assistindo: filmes e episódios em andamento (>= 30 s e < 95 %), mais recentes primeiro. */
 
 import type { LogicalKey } from '../../input/keys';

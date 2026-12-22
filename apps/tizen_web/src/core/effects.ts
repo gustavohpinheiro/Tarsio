@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Executor de efeitos: realiza no mundo real o que o núcleo Rust pediu e devolve o resultado como ação. */
 
 import type { Core } from './engine';

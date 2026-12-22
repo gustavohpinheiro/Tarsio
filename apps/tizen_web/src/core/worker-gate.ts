@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Um core worker de cada vez (TV de 1 GB): atualização da playlist, notas e guia pedem a vaga aqui.
  * Quem está parado (ex.: worker do guia ocioso) libera a vaga assim que outro precisa dela.

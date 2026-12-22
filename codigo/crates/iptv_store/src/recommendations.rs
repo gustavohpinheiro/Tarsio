@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Recomendações do perfil a partir dos índices e sinais persistidos no SQLite.
 
 use std::collections::{HashMap, HashSet};

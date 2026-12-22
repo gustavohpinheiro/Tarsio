@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 export interface Avatar { gallery: number; tmdb_path?: string | null }
 
 export function moveAvatarFocus(index: number, key: string): number {

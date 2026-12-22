@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Tipos expostos ao Kotlin (registros, enums, erros e interfaces de retorno de chamada).
 
 use iptv_core::model::{CategoryKind, Channel, Episode, Programme, Series, SourceKind, Vod};

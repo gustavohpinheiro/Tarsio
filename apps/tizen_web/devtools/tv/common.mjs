@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Utilitários compartilhados do kit de TV (Node 24+, sem dependências externas). */
 import fs from 'node:fs';
 import os from 'node:os';

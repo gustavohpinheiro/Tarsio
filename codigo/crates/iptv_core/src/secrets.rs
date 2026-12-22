@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Cofre de segredos (senhas Xtream). Invariante I4: nunca em texto claro fora do cofre.
 //!
 //! O núcleo só define o contrato; Android Keystore / chaveiro do SO implementam o trait

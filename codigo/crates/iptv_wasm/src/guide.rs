@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Armazenamento de EPG em memória multi-fonte, casamento indexado/em fatias,
 //! classificação por tema (janela de 6 h) e alertas agrupados da lista de desejos.
 

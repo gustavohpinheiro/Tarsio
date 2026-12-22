@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Exportação/importação de configuração em JSON versionado.
 //!
 //! O arquivo contém fontes **sem senhas** (nem referências ao cofre) e as preferências.

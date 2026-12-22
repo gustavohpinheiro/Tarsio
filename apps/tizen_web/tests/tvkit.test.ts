@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import path from 'node:path';

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /*
  * Serviço em segundo plano do Samsung Tizen Smart Hub Preview (Personal Preview).
  *

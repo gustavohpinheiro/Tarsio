@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Reconhecimento de selos de qualidade/idioma (delegado ao núcleo Rust/wasm e memoizado). */
 
 export type BadgeKind = 'res4k' | 'res_fhd' | 'res_hd' | 'res_sd' | 'hdr' | 'codec' | 'lang';

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Catálogo (categorias, canais, filmes, séries, episódios) com troca atômica por geração.
 
 use std::collections::{HashMap, HashSet};

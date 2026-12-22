@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Catálogo em memória: canais, filmes, séries, episódios e índices. Nada aqui é serializado
 //! por inteiro; as páginas são recortadas sob demanda (listas de 80+ MB não cruzam a ponte).
 

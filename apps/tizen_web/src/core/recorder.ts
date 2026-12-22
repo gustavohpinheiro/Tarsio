@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Controlador de gravações:
  * - Gerencia preferências por perfil, aceite obrigatório do aviso, agendamento pelo EPG,

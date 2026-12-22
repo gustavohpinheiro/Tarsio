@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Confirmação de identidade pela capa (TMDb), sem E/S: lógica pura e testável que o nativo
 //! (`iptv_net::tmdb`, ureq com o DNS do usuário) e o wasm (a casca web faz o `fetch`) usam do
 //! mesmo jeito.
@@ -228,10 +231,18 @@ impl TmdbRecord {
     }
 }
 
-/// Resultados sem identidade são renovados; identificações com IMDb continuam válidas.
+/// Prazo máximo de cache local de dados do TMDb: 180 dias (até 6 meses, termos do TMDb).
+pub const TMDB_CACHE_MAX_SECS: i64 = 180 * 86_400;
+
+/// Resultados sem identidade são renovados em 7/30 dias; identificações confirmadas expiram em 180 dias (termos do TMDb).
 pub fn cache_current(at: i64, tmdb_id: u64, imdb_id: &str, now: i64) -> bool {
-    if tmdb_id != 0 && !imdb_id.is_empty() { return true; }
-    let ttl = if tmdb_id == 0 { 30 * 86400 } else { 7 * 86400 };
+    let ttl = if tmdb_id != 0 && !imdb_id.is_empty() {
+        TMDB_CACHE_MAX_SECS
+    } else if tmdb_id == 0 {
+        30 * 86400
+    } else {
+        7 * 86400
+    };
     at > 0 && now.saturating_sub(at) < ttl
 }
 
@@ -1104,5 +1115,13 @@ mod tests {
     fn estimativa_de_tempo() {
         assert_eq!(estimate_secs(0), 0);
         assert_eq!(estimate_secs(1000), 200);
+    }
+
+    #[test]
+    fn cache_positivo_expira_em_180_dias() {
+        let t0 = 1_700_000_000;
+        assert!(cache_current(t0, 42, "tt1234567", t0 + TMDB_CACHE_MAX_SECS - 1));
+        assert!(!cache_current(t0, 42, "tt1234567", t0 + TMDB_CACHE_MAX_SECS));
+        assert!(!cache_current(t0, 42, "tt1234567", t0 + TMDB_CACHE_MAX_SECS + 86_400));
     }
 }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
 import { PlaybackController, type PlaybackDeps } from '../src/ui/playback';
@@ -513,7 +516,7 @@ describe('conveniências com relógio e player falsos', () => {
 });
 
 
-describe('auditoria das conveniências', () => {
+describe('revisão das conveniências', () => {
   it('mantém oferta manual ao acabar com reprodução automática desligada', () => {
     const t = setup(); t.prefs.autoNextEpisode = false; t.playback.currentId = 'ep:series:1'; t.setNext(true);
     t.playback.state = 'ended'; t.screen.refresh(); vi.advanceTimersByTime(11000);

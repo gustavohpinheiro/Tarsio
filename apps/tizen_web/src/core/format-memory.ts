@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Hábitos de formato por canal: só diferenças do padrão, limitadas às mais recentes. */
 export type LiveFormat = 'ts' | 'hls';
 

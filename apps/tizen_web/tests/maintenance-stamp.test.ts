@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { describe, expect, it } from 'vitest';
 import { MaintenanceStamp, type MaintProbe } from '../src/core/maintenance-stamp';
 import { effectiveRefreshHours, isReopen, MemoryKV, Store, REFRESH_ON_OPEN } from '../src/core/storage';

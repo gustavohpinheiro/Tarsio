@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Trabalhos de notas em fluxo. O aparelho nunca guarda a base completa do IMDb:
 //!
 //! * [`RatingsJob`] (passagem completa): akas -> basics -> ratings (~760 MB), só retém os

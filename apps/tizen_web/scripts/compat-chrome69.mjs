@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 export const forbidden = [
   ['propriedade CSS', /[{;]\s*(?:inset(?:-block|-inline)?(?:-start|-end)?|aspect-ratio|backdrop-filter|gap|row-gap|column-gap)\s*:/],
   ['função CSS', /(?:^|[;{])\s*[-\w]+\s*:[^;{}]*(?<![.\w])(?:clamp|min|max)\s*\(/],

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Notas do IMDb: o resultado do trabalho em fluxo (`iptv_ratings`) fica numa tabela pequena,
 //! ligada aos itens do catálogo pela chave `título|ano` (`rkey`). A base do IMDb nunca é guardada.
 

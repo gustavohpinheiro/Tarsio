@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Limpeza e normalização de títulos (lado da playlist e lado do IMDb usam a mesma função).
 
 use unicode_normalization::char::is_combining_mark;

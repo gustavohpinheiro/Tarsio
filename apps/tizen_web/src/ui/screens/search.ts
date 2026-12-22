@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Busca global: campo <input> real no topo (o teclado físico digita direto; na TV, OK abre o IME),
  * teclado de tela como alternativa e resultados em grade de pôsteres. Busca com espera (debounce).

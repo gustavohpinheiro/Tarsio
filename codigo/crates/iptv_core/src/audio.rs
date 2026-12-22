@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Preferência de áudio por perfil: normalização de volume ("modo noturno"), equalizador e amplificador.
 //!
 //! O núcleo só **guarda e valida** a escolha. As tabelas do processamento (compressor,

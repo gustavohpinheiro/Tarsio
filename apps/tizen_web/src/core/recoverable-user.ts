@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Recuperação transacional de mutações de usuário, independente da interface. */
 import { WorkerRpc, WorkerUnavailableError } from './worker-rpc';
 import type { Store } from './storage';

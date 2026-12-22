@@ -1,4 +1,7 @@
-//! Testes unitários dos algoritmos A1–A7. Dados 100 % sintéticos (`exemplo.invalid`).
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
+//! Testes unitários dos algoritmos principais. Dados 100 % sintéticos (`exemplo.invalid`).
 
 use std::io::{Read, Write};
 use std::time::Duration;

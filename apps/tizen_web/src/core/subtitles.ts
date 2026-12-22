@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Texto simples de legenda; tempos em milissegundos na linha do vídeo. */
 export interface SubtitleCue { text: string; startMs: number; endMs: number }
 export type SubtitleSize = 's' | 'm' | 'l' | 'xl';

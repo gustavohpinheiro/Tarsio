@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 package io.github.gustavohpinheiro.tarsio.player
 
 import io.github.gustavohpinheiro.tarsio.R
@@ -6,7 +9,7 @@ import java.net.UnknownHostException
 
 /** Causa de uma falha de reprodução, já classificada para virar uma mensagem amigável. */
 sealed interface PlayerFault {
-    /** O servidor não foi encontrado (indisponívelo ou fora do ar). */
+    /** O servidor não foi encontrado (falha de DNS ou fora do ar). */
     data object Dns : PlayerFault
 
     /** Resposta HTTP de erro (4xx/5xx). */

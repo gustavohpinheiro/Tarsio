@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Testes e benchmarks de EPG robusto v2: casamento, falsos positivos, timeshift,
 //! classificação conservadora por tema/modalidade e agrupamento da lista de desejos.
 
@@ -86,7 +89,7 @@ fn normalizacao_cobre_prefixos_sufixos_ufs_e_preserva_nomes() {
         ("Explorer Turbo Ultra HD", "explorer turbo"),
         ("ZETA 2", "zeta 2"),
         ("24 Horas", "24 horas"),
-        // Auditoria #4: UFs brasileiras e nomes compostos com `|` / `[...]` não se perdem
+        // Revisão #4: UFs brasileiras e nomes compostos com `|` / `[...]` não se perdem
         ("SP - Aurora", "sp aurora"),
         ("RJ - Orion TV HD", "rj orion"),
         ("MG - VEGA Montanhas", "mg vega montanhas"),
@@ -167,7 +170,7 @@ fn regras_em_ordem_e_registro_da_regra_casada() {
 }
 
 #[test]
-fn evita_falsos_positivos_em_listas_comuns_e_auditoria_v2() {
+fn evita_falsos_positivos_em_listas_comuns_e_revisao_v2() {
     let epg = vec![
         epg_ch("aurora.sp", &["Aurora SP", "TV Aurora São Paulo"], 20),
         epg_ch("aurora.gen", &["Aurora"], 20),
@@ -273,7 +276,7 @@ fn timeshift_aplica_deslocamento_ou_nao_casa_sem_atraso() {
     assert_eq!(m2[0].channel_id, "c1");
     assert_eq!(m2[0].timeshift_secs, 0);
 
-    // Caso 3 (Auditoria revisão #1): tvg-id exato/normalizado não aplica +N duas vezes quando EPG já é +N
+    // Caso 3 (revisão #1): tvg-id exato/normalizado não aplica +N duas vezes quando EPG já é +N
     let epg_multi = vec![
         epg_ch("aurora.base", &["Aurora"], 10),
         epg_ch("aurora.plus1", &["Aurora +1"], 10),
@@ -354,7 +357,7 @@ fn classificacao_multilingue_e_regras_conservadoras_sem_categoria() {
     assert!(c4.has_topic(Topic::Sports));
     assert_eq!(c4.sport_modality, Some(SportModality::Motorsport));
 
-    // Auditoria #5: sem <category>, palavras ambíguas sozinhas NÃO bastam
+    // Revisão #5: sem <category>, palavras ambíguas sozinhas NÃO bastam
     for ambig in [
         "A Luta pela Liberdade",
         "O Carioca",

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Edição de uma lista já cadastrada: campos preenchidos e aplicação dos valores (sem DOM, testável). */
 import type { SourceRecord } from '../types';
 import { normalizeAltServer } from './altserver';

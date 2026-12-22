@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 gustavohpinheiro
 """Galeria original: uma mesma composição para SVG e VectorDrawable."""
 from pathlib import Path
 from xml.sax.saxutils import escape

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { SecureChannel, base64url, derivePairSecret, deriveEntryToken, randomBytes, unbase64url } from '../../../relay/public/protocol.js';
 import { isTizen } from './platform';
 import type { LogicalKey } from '../input/keys';

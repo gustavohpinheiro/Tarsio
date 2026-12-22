@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Lista "Gravações": exibe gravações em curso, agendamentos do EPG e gravações salvas,
  * permitindo assistir localmente, parar gravação ativa, cancelar agendamento e apagar arquivos.

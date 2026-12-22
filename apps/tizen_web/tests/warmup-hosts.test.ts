@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Só o núcleo da interface pede o pré-aquecimento; o worker de leitura do cache nunca. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 

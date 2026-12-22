@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+// Additional permission under GPLv3 section 7: see LICENSE-EXCEPTION
+
 package io.github.gustavohpinheiro.tarsio.cast
 
 import android.app.Activity

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { describe, expect, it, vi } from 'vitest';
 import { WorkerRpc, createCoreWorker, EXPERIMENTAL_BACKGROUND_CORE, openWorkerOrFallback, type WorkerPort } from '../src/core/worker-rpc';
 import { serveWorker, type HostPort } from '../src/core/worker-host';

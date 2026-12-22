@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Modelo de domínio comum a M3U e Xtream.
 
 use serde::{Deserialize, Serialize};

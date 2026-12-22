@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { webcrypto } from 'node:crypto';
 import { TvRelay, RelayKeyGuard, RELAY_KEY_STALE_MS, allowRelayMessage, relayKey, relayText, RELAY_KEYS, RELAY_TEXT_MAX } from '../src/core/relay';

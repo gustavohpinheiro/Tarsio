@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! `AppState`: o estado completo e serializável por *snapshot* da aplicação.
 
 use std::collections::BTreeMap;

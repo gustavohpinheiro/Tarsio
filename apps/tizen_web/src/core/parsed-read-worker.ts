@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Valida e descomprime páginas do cache sem bloquear a interface. */
 import { loadCore } from './wasm';
 import { isPackedBlob } from './blobs';

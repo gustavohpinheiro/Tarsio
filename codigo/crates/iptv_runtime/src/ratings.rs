@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Notas do IMDb no aparelho, com cache persistente e atualização diferencial.
 //!
 //! Três custos de rede, do menor ao maior:

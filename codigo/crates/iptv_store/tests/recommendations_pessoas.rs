@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Elenco e direção guardados dos detalhes, categorias iguais às da interface e datas dos sinais.
 use iptv_core::m3u::parse_catalog;
 use iptv_core::metadata::{CastMember, MediaMetadata, MetadataKind};
@@ -166,19 +169,21 @@ fn migracao_preenche_o_gosto_dos_metadados_ja_guardados() {
     {
         let mut c = rusqlite::Connection::open(&path).unwrap();
         iptv_store::migrations::migrate_to(&mut c, 12).unwrap();
-        let mut meta = MediaMetadata::empty(MetadataKind::Series, 5);
+        // data atual: a abertura descarta dados do TMDb com mais de 180 dias
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        let mut meta = MediaMetadata::empty(MetadataKind::Series, now);
         meta.genre_ids = vec![18];
         meta.directors = vec!["Diretora".into()];
         c.execute(
             "INSERT INTO media_metadata (kind, source_id, item_id, tmdb_id, fetched_at, accessed_at, payload_json)
-             VALUES ('series', 's', 'x', NULL, 5, 5, ?1)",
-            [serde_json::to_string(&meta).unwrap()],
+             VALUES ('series', 's', 'x', NULL, ?2, ?2, ?1)",
+            rusqlite::params![serde_json::to_string(&meta).unwrap(), now],
         )
         .unwrap();
         c.execute(
             "INSERT INTO media_metadata (kind, source_id, item_id, tmdb_id, fetched_at, accessed_at, payload_json)
-             VALUES ('vod', 's', 'quebrado', NULL, 5, 5, '{nao e json')",
-            [],
+             VALUES ('vod', 's', 'quebrado', NULL, ?1, ?1, '{nao e json')",
+            [now],
         )
         .unwrap();
     }

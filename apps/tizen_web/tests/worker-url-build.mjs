@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 // Verifica o bundle real: a URL do Worker deve ser fixada enquanto o script é carregado.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

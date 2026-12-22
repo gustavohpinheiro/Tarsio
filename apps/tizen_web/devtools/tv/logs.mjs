@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Liga `Runtime.enable` no CDP e imprime console e exceções da TV por N segundos. */
 import { getCdpTarget, isMain, loadSecretsToMask, loadTvConfig, maskText } from './common.mjs';
 

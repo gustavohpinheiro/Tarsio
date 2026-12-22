@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Utilitários de teste compartilhados.
 
 use iptv_core::model::Channel;

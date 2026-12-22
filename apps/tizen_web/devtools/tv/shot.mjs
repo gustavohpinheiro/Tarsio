@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /** Captura uma "foto" da interface (#stage 1920x1080) via `window.__tnSnapshot()` e grava um PNG. */
 import fs from 'node:fs';
 import path from 'node:path';

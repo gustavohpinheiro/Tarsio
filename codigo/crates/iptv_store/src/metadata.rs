@@ -1,6 +1,10 @@
-//! Cache local de metadados ricos (Xtream + TMDb) no SQLite com validade (30 dias) e limite LRU.
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
 
-use iptv_core::metadata::{MediaMetadata, MetadataKind, METADATA_MAX_ENTRIES};
+//! Cache local de metadados ricos (Xtream + TMDb) no SQLite com validade (30 dias) e limite máximo de 180 dias para dados do TMDb.
+
+use iptv_core::metadata::{MediaMetadata, MetadataKind, METADATA_MAX_ENTRIES, TMDB_MAX_CACHE_SECS};
+use iptv_ratings::tmdb::cache_current;
 use iptv_ratings::{item_key, Kind as RatingKind};
 use rusqlite::{params, OptionalExtension};
 
@@ -16,13 +20,13 @@ fn kind_key(kind: MetadataKind) -> &'static str {
 }
 
 impl Store {
-    /// Lê metadados em cache (entradas vencidas seguem disponíveis para uso offline até haver atualização).
+    /// Lê metadados em cache (entradas vencidas seguem disponíveis offline por até 180 dias para dados do TMDb).
     pub fn get_media_metadata(
         &self,
         kind: MetadataKind,
         source_id: &str,
         item_id: &str,
-        _now: Option<i64>,
+        now: Option<i64>,
     ) -> Result<Option<MediaMetadata>> {
         let payload: Option<String> = self
             .conn
@@ -33,7 +37,9 @@ impl Store {
                 |r| r.get(0),
             )
             .optional()?;
-        Ok(payload.and_then(|p| serde_json::from_str::<MediaMetadata>(&p).ok()))
+        Ok(payload
+            .and_then(|p| serde_json::from_str::<MediaMetadata>(&p).ok())
+            .filter(|m| !now.is_some_and(|t| m.is_tmdb_cache_expired(t))))
     }
 
     /// Salva metadados no cache e poda entradas excedentes (LRU).
@@ -92,6 +98,7 @@ impl Store {
                 params![excess],
             )?;
         }
+        Self::purge_expired_tmdb_tx(&tx, now)?;
         // Sessão anônima não aprende: o título aberto não vira candidato de ninguém.
         // O pedido de quem chama só restringe: com o escritor em modo anônimo nunca grava.
         if record_taste
@@ -110,7 +117,7 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// `tmdb_id` já confirmado pela capa em `tmdb_matches`, se houver.
+    /// `tmdb_id` já confirmado pela capa em `tmdb_matches`, se dentro do prazo de 180 dias.
     pub fn tmdb_id_for_item(
         &self,
         kind: MetadataKind,
@@ -125,15 +132,56 @@ impl Store {
         let Some(key) = item_key(title, if kind == MetadataKind::Vod { year } else { None }) else {
             return Ok(None);
         };
-        let tid: Option<i64> = self
+        let row: Option<(i64, String, i64)> = self
             .conn
             .query_row(
-                "SELECT tmdb_id FROM tmdb_matches WHERE kind = ?1 AND k = ?2 AND tmdb_id > 0",
+                "SELECT tmdb_id, imdb_id, at FROM tmdb_matches WHERE kind = ?1 AND k = ?2 AND tmdb_id > 0",
                 params![k_char, key],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        Ok(tid.and_then(|n| u64::try_from(n).ok()).filter(|&n| n > 0))
+        let now = now_unix();
+        Ok(row
+            .and_then(|(n, imdb, at)| {
+                let tid = u64::try_from(n).ok().filter(|&v| v > 0)?;
+                cache_current(at, tid, &imdb, now).then_some(tid)
+            }))
+    }
+
+    fn purge_expired_tmdb_tx(tx: &rusqlite::Transaction<'_>, now: i64) -> Result<usize> {
+        let cutoff = now.saturating_sub(TMDB_MAX_CACHE_SECS);
+        if cutoff <= 0 {
+            return Ok(0);
+        }
+        let old_rows: Vec<(String, String, String, String)> = {
+            let mut st = tx.prepare(
+                "SELECT kind, source_id, item_id, payload_json FROM media_metadata WHERE fetched_at < ?1",
+            )?;
+            let rows = st.query_map(params![cutoff], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut removed = 0usize;
+        for (k, s, i, p) in old_rows {
+            if serde_json::from_str::<MediaMetadata>(&p).is_ok_and(|m| m.is_tmdb_cache_expired(now)) {
+                removed += tx.execute(
+                    "DELETE FROM media_metadata WHERE kind = ?1 AND source_id = ?2 AND item_id = ?3",
+                    params![k, s, i],
+                )?;
+            }
+        }
+        tx.execute("DELETE FROM tmdb_matches WHERE at > 0 AND at <= ?1", params![cutoff])?;
+        // Elenco, direção e gêneros do gosto vêm do TMDb: o mesmo prazo de 180 dias vale para eles.
+        tx.execute("DELETE FROM item_taste WHERE seen_at > 0 AND seen_at <= ?1", params![cutoff])?;
+        Ok(removed)
+    }
+
+    pub fn purge_expired_tmdb_metadata(&mut self, now: i64) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        let removed = Self::purge_expired_tmdb_tx(&tx, now)?;
+        tx.commit()?;
+        Ok(removed)
     }
 
     pub fn clear_media_metadata(&mut self) -> Result<()> {

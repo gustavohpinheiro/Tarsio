@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Leitura incremental de XMLTV, sem manter o documento inteiro em memória.
 
 use std::io::Cursor;

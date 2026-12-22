@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import type { Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
 import fs from 'node:fs';

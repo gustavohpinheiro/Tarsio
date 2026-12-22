@@ -1,5 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
- * DNS próprio: o resolvedor do sistema/roteador pode indisponível do provedor (erro de mídia 4).
+ * DNS próprio: o resolvedor do sistema/roteador pode falhar ou responder "host não encontrado" (erro de mídia 4);
+ * um resolvedor escolhido pelo usuário (DNS sobre HTTPS) dá privacidade e confiabilidade.
  * No DEV o proxy do Vite resolve os nomes sozinho (parâmetro `dns`); na TV o app web não consegue
  * trocar o resolvedor do AVPlay, então só dá para orientar o usuário (DNS manual da TV) ou usar um
  * "servidor alternativo" por fonte (ver `altserver.ts`).

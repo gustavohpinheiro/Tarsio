@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { loadCore } from '../src/core/wasm';
 import { EpgManager } from '../src/core/epg';
 import { Net } from '../src/core/net';

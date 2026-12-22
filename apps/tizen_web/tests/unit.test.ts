@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 import { createRequire } from 'node:module';
 import { describe, expect, it, vi } from 'vitest';
 import { EffectExecutor } from '../src/core/effects';
@@ -193,6 +196,7 @@ describe('textos', () => {
       vi.stubGlobal('location', { origin: 'https://appassets.androidplatform.net' });
       const androidLabels = aboutRows(counts, () => undefined).map((x) => x.label);
       expect(androidLabels.some((l) => l.includes('FFmpeg') && l.includes('https://github.com/gustavohpinheiro/Tarsio'))).toBe(true);
+      expect(androidLabels.some((l) => l.includes('DRM') && l.includes('GPL-3.0-or-later'))).toBe(true);
     } finally {
       vi.unstubAllGlobals();
     }

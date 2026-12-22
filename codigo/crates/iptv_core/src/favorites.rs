@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 //! Identidade estável e operações de organização de favoritos.
 
 use crate::model::CategoryKind;

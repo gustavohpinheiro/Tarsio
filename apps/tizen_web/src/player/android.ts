@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
 /**
  * Reprodutor nativo do casco Android (WebView): ExoPlayer/Media3 numa SurfaceView ATRÁS do WebView
  * transparente, controlado pela ponte `window.TarsioNative` (mesmo modelo do AVPlay da Samsung:
