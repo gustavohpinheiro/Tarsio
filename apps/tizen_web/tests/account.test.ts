@@ -42,6 +42,9 @@ function makeFakeRelayServer() {
     return raw.replace(/^Bearer\s+/i, '').trim();
   };
 
+  // Permite simular outra gravação logo antes de um PUT de gaveta.
+  const hooks: { beforeDrawerPut?: () => void } = {};
+
   const fetchMock = vi.fn(async (urlStr: string, init?: RequestInit): Promise<Response> => {
     const u = new URL(urlStr);
     const m = /^\/backup\/([^/]+)(?:\/([^/]+)(?:\/(history))?)?$/.exec(u.pathname);
@@ -138,9 +141,11 @@ function makeFakeRelayServer() {
         const h = init?.headers as Record<string, string>;
         const baseVer = Number(h['X-Base-Version'] || 0);
         const clock = Number(h['X-Logical-Clock'] || 1);
+        hooks.beforeDrawerPut?.();
         const cur = drawers.get(dk);
-        if (cur && baseVer !== cur.version && clock <= cur.logical_clock) {
-          return new Response(JSON.stringify({ error: 'conflict', server_version: cur.version, server_clock: cur.logical_clock }), { status: 409 });
+        // Mesma regra do servidor: a base tem de ser a versão atual, qualquer que seja o relógio.
+        if (baseVer !== (cur ? cur.version : 0)) {
+          return new Response(JSON.stringify({ error: 'conflict', server_version: cur?.version || 0, server_clock: cur?.logical_clock || 0 }), { status: 409 });
         }
         const bytes = new Uint8Array(init?.body as Uint8Array);
         const nextVer = cur ? cur.version + 1 : 1;
@@ -155,7 +160,7 @@ function makeFakeRelayServer() {
     return new Response(JSON.stringify({ error: 'bad request' }), { status: 400 });
   });
 
-  return { fetchMock, accounts, drawers };
+  return { fetchMock, accounts, drawers, hooks };
 }
 
 beforeEach(() => {
@@ -275,6 +280,58 @@ describe('Conta Tarsio zero-knowledge client (TV)', () => {
     signOutTvAccount(raw3, store3, '');
     expect(hasAccountSession(raw3, store3)).toBe(false);
     expect(tr('account.lgpd_title')).toContain('Por que o servidor não guarda senhas');
+  });
+
+  /** Conta com a TV "Cozinha" e um aparelho "Sala" preparado pelo painel, escolhido por uma TV nova. */
+  async function preparedDevice() {
+    const srv = makeFakeRelayServer();
+    vi.stubGlobal('fetch', srv.fetchMock);
+    const owner = makeEngine();
+    const created = await createTvAccount(owner, new Store(new MemoryKV()), 'https://relay.invalid', 'paula', 'casa verde lago frio', 'Cozinha', '{}', '');
+
+    const raw = makeEngine();
+    const store = new Store(new MemoryKV());
+    const unlocked = await unlockTvAccountPassword(raw, 'https://relay.invalid', 'paula', 'casa verde lago frio', '');
+    const deviceId = '23456789ABCDEFGH';
+    const prepared = {
+      v: 1, device_id: deviceId, device_name: 'Sala', logical_clock: 2, updated_at: 100,
+      config: { version: 1, sources: [{ id: 'p1', name: 'Preparada', kind: 'm3u_url', url: 'https://tv.invalid/a.m3u', secret_required: false }], preferences: { ui_language: '' } },
+      profiles: [],
+    };
+    const blob = (owner as unknown as { account_seal_drawer(d: string, i: string, j: string): string }).account_seal_drawer(unlocked.dek_b64, deviceId, JSON.stringify(prepared));
+    const key = `${created.account_id}:${deviceId}`;
+    const publish = () => srv.drawers.set(key, { bytes: Buffer.from(blob, 'base64'), version: 1, logical_clock: 2, updated_at: 100 });
+    await finishTvSignInDevice(raw, store, 'https://relay.invalid', unlocked, deviceId, 'Sala', '');
+    const sync = () => syncTvAccountNow(raw, store, 'https://relay.invalid', '{}', '');
+    return { srv, raw, store, key, publish, sync };
+  }
+
+  it('keeps asking, and never overwrites, when the prepared content is postponed and the TV is edited', async () => {
+    const { srv, raw, store, key, publish, sync } = await preparedDevice();
+    publish();
+    const before = Buffer.from(srv.drawers.get(key)!.bytes).toString('base64');
+    expect((await sync()).kind).toBe('confirm_apply');
+    // Adiou e mexeu várias vezes: o contador local passa o do conteúdo preparado.
+    for (let i = 0; i < 6; i++) markAccountDirty(raw, store);
+    const later = await sync();
+    expect(later.kind).toBe('confirm_apply');
+    expect(srv.drawers.get(key)!.version).toBe(1);
+    expect(Buffer.from(srv.drawers.get(key)!.bytes).toString('base64')).toBe(before);
+    if (later.kind !== 'confirm_apply') return;
+    applyConfirmedDrawer(raw, store, later.blobB64, later.remoteVersion, later.remoteClock, '');
+    expect((await sync()).kind).toBe('in_sync');
+  });
+
+  it('asks for confirmation when the dashboard writes between the read and the first upload', async () => {
+    const { srv, key, publish, sync } = await preparedDevice();
+    srv.hooks.beforeDrawerPut = () => {
+      srv.hooks.beforeDrawerPut = undefined;
+      publish();
+    };
+    const outcome = await sync();
+    expect(outcome.kind).toBe('confirm_apply');
+    expect(srv.drawers.get(key)!.version).toBe(1);
+    expect((await sync()).kind).toBe('confirm_apply');
   });
 
   it('supports Tizen RAM-only session (remember=false) without saving keys to localStorage', async () => {

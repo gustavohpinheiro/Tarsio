@@ -629,7 +629,8 @@ export async function syncTvAccountNow(
   store: StoreLike,
   relayUrl: string,
   playerPrefsJson: string,
-  pin: string
+  pin: string,
+  retried = false
 ): Promise<SyncOutcome> {
   if (!raw.account_tv_seal_drawer || !raw.account_tv_preview_drawer || !raw.account_resolve_conflict) {
     throw new Error('profile.error');
@@ -659,6 +660,11 @@ export async function syncTvAccountNow(
       raw.account_tv_seal_drawer(s.dek_b64, s.device_id, s.device_name, nextClock, now, playerPrefsJson, secretsJson, pin)
     ) as { blob_b64: string };
     const putRes = await putDrawerRemote(relayUrl, s.account_id, s.device_id, s.write_token, sealed.blob_b64, 0, nextClock);
+    if (putRes.conflict) {
+      // Alguém (o painel) gravou este aparelho entre a leitura e o envio: nada foi salvo; lê de novo e confirma.
+      if (retried) throw new Error('account.conflict');
+      return syncTvAccountNow(raw, store, relayUrl, playerPrefsJson, pin, true);
+    }
     const committedClock = putRes.logical_clock || nextClock;
     updateStoredMeta(
       raw,
@@ -675,18 +681,23 @@ export async function syncTvAccountNow(
     return { kind: 'pushed', version: putRes.version || 1, logicalClock: committedClock, devices };
   }
 
-  const lastSeen = Math.max(s.max_seen_clock || 0, s.last_synced_version > 0 ? (s.logical_clock || 0) : 0);
+  // Uma TV que nunca sincronizou este aparelho não tem o que proteger contra versão antiga (o contador local só
+  // conta ajustes não enviados) e nunca pode gravar por cima do que já está lá sem a pessoa confirmar.
+  const neverSynced = !s.last_synced_version;
+  const lastSeen = neverSynced ? 0 : Math.max(s.max_seen_clock || 0, s.logical_clock || 0);
   if (remoteDrawer.logicalClock < lastSeen) {
     throw new Error('account.rollback');
   }
 
-  const res = raw.account_resolve_conflict(
-    s.logical_clock || 1,
-    Boolean(s.dirty),
-    remoteDrawer.version,
-    remoteDrawer.logicalClock,
-    s.last_synced_version || 0
-  );
+  const res = neverSynced
+    ? (s.dirty ? 'remote_wins_local_discarded' : 'remote_changed_needs_confirmation')
+    : raw.account_resolve_conflict(
+        s.logical_clock || 1,
+        Boolean(s.dirty),
+        remoteDrawer.version,
+        remoteDrawer.logicalClock,
+        s.last_synced_version
+      );
 
   if (res === 'in_sync') {
     updateStoredMeta(raw, store, { max_seen_clock: Math.max(lastSeen, remoteDrawer.logicalClock), last_sync_at: now }, pin);
@@ -798,7 +809,9 @@ export function applyConfirmedDrawer(
     store,
     {
       logical_clock: nextClock,
-      max_seen_clock: Math.max(s.max_seen_clock || 0, nextClock),
+      // Na primeira sincronização o que se viu do servidor é só o que foi aplicado: o contador de ajustes locais
+      // adiados não pode virar "versão já vista" (a leitura seguinte seria recusada como antiga).
+      max_seen_clock: s.last_synced_version ? Math.max(s.max_seen_clock || 0, nextClock) : nextClock,
       last_synced_version: remoteVersion,
       dirty: false,
       last_sync_at: now,
