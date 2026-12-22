@@ -2849,3 +2849,18 @@ body.light .detail-ep-thumbbox { display: none; }
 .video-shade { display: none; position: absolute; top: 0; right: 0; bottom: 0; left: 0; pointer-events: none; }
 .video-shade.warm { display: block; background: rgba(255, 128, 0, 0.16); }
 .video-shade.dim { display: block; background: rgba(0, 0, 0, 0.45); }
+
+/* primeira abertura: escolhas à esquerda, QR de pareamento à direita */
+.first-run { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; }
+.first-main { width: 860px; text-align: center; }
+.first-logo { font-size: 90px; line-height: 0; }
+.first-main h1 { margin: 16px 0 20px; font-size: 50px; }
+.first-actions { display: flex; flex-direction: column; align-items: center; margin-top: 8px; }
+.first-actions > .btn { width: 560px; margin-bottom: 14px; justify-content: center; }
+.first-more { display: flex; justify-content: center; margin-top: 6px; }
+.first-more > .btn { height: 52px; margin: 0 8px; font-size: 22px; }
+.first-main .disclaimer { margin-top: 24px; }
+.first-phone { width: 500px; margin-left: 80px; padding: 30px; text-align: center; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; }
+.first-phone h2 { margin: 0 0 20px; font-size: 30px; }
+.first-phone p { margin: 20px 0 0; font-size: 24px; color: var(--muted); }
+.first-qr { display: block; width: 400px; height: 400px; margin: 0 auto; border-radius: 8px; }

@@ -2402,6 +2402,9 @@ export class SettingsScreen extends MainScreen {
     });
   }
 
+  /** Entrar na Conta Tarsio a partir das boas-vindas (mesmo fluxo dos Ajustes). */
+  openAccountSignIn(): void { this.openSignInAccountModal(); }
+
   private openSignInAccountModal(): void {
     const relayUrl = accountRelayBase(this.ctx.relayUrl);
     if (!relayUrl) { this.ctx.toast(tr('cloud_backup.no_server')); return; }

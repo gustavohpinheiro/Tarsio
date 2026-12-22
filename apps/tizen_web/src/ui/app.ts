@@ -2187,7 +2187,7 @@ export class App implements Ctx {
     if (resumed) s = resumed.screen;
     else switch (key) {
       case 'onboarding':
-        s = new OnboardingScreen(this, () => this.chooseSourceType());
+        s = new OnboardingScreen(this, () => this.chooseSourceType(), () => new SettingsScreen(this).openAccountSignIn());
         break;
       case 'live':
         s = new LiveScreen(this);
