@@ -165,6 +165,43 @@ describe('Conflitos', () => {
     expect(session.index.devices).toEqual([]);
   });
 
+  it('finishes a half done removal the next time the account is loaded', async () => {
+    const { srv, wasm, session, ids, tab, tvWrites } = await setup('Sala', 'Quarto');
+    tvWrites(ids[0], 'Da sala');
+    tvWrites(ids[1], 'Do quarto');
+    await refreshPanelSession(wasm, session);
+    srv.faults.drawerDelete.add(ids[0]);
+    await expect(removeTvDevice(wasm, session, ids[0])).rejects.toThrow('tv.remove_partial');
+    expect(srv.drawers.size).toBe(2);
+
+    // Ainda falhando: entrar funciona assim mesmo.
+    expect((await tab()).index.devices.map((d) => d.id)).toEqual([ids[1]]);
+    expect(srv.drawers.size).toBe(2);
+
+    srv.faults.drawerDelete.clear();
+    await tab();
+    expect([...srv.drawers.keys()]).toEqual([`${session.accountId}:${ids[1]}`]);
+  });
+
+  it('does not purge the content of a TV that joined while the account was being read', async () => {
+    const { srv, wasm, session, ids, tvWrites } = await setup();
+    const staleEnvelope = srv.accounts.get(session.accountId)!.envelope;
+    const joined = await addTvDevice(wasm, session, 'Nova');
+    tvWrites(joined.id, 'Da TV nova');
+    // A primeira leitura traz o índice de antes da entrada com a gaveta já gravada.
+    let first = true;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const res = await srv.fetchMock(url, init);
+      if (!first || (init?.method || 'GET') !== 'GET' || !url.endsWith(session.accountId)) return res;
+      first = false;
+      return new Response(JSON.stringify({ ...(await res.json()), envelope: staleEnvelope }), { status: 200 });
+    });
+    await refreshPanelSession(wasm, session);
+    expect(first).toBe(false);
+    expect(srv.drawers.has(`${session.accountId}:${joined.id}`)).toBe(true);
+    expect(ids).toEqual([]);
+  });
+
   it('does not let a password or code change drop a TV that joined meanwhile', async () => {
     const { wasm, session, ids, tab, tvWrites } = await setup('Sala');
     const panel = await tab();

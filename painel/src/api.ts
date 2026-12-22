@@ -262,6 +262,35 @@ export async function refreshPanelSession(wasm: WasmCore, session: PanelSession)
   const loaded = await loadDrawers(wasm, session, index, remote.drawers);
   Object.assign(session, { envelope: remote.envelope, accountVersion: remote.version, index }, loaded);
   savePersistedClocks(session.accountId, session.maxSeenClocks);
+  await purgeOrphanDrawers(wasm, session, remote.drawers);
+}
+
+/**
+ * Conclui remoções que ficaram pela metade: conteúdo de aparelho que já não está no índice. Antes de apagar, lê o
+ * índice de novo, porque uma TV entra no índice antes de gravar e pode ter acabado de chegar. Falhas não atrapalham
+ * o carregamento; a próxima leitura da conta tenta outra vez.
+ */
+async function purgeOrphanDrawers(wasm: WasmCore, session: PanelSession, drawersMeta: DrawerMeta[]): Promise<void> {
+  const listed = new Set(session.index.devices.map((d) => d.id));
+  const suspects = drawersMeta.filter((d) => !listed.has(d.drawer_id));
+  if (!suspects.length) return;
+  try {
+    const remote = await fetchAccount(session.relayUrl, session.accountId, session.writeToken);
+    const current = new Set(openIndex(wasm, remote.envelope, session.dekB64).devices.map((d) => d.id));
+    for (const { drawer_id } of suspects) {
+      if (!current.has(drawer_id)) await deleteDrawer(session, drawer_id);
+    }
+  } catch {
+    /* fica para a próxima */
+  }
+}
+
+async function deleteDrawer(session: PanelSession, drawerId: string): Promise<boolean> {
+  const res = await fetchWithTimeout(relayEndpoint(session.relayUrl, `${session.accountId}/${drawerId}`), {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${session.writeToken}` },
+  }).catch(() => null);
+  return Boolean(res && (res.ok || res.status === 404));
 }
 
 /** Conteúdo que não foi lido não pode ser editado: gravar por cima apagaria o que está na TV. */
@@ -519,6 +548,7 @@ export async function refreshAllDrawers(
   if (!remoteMeta) return refreshPanelSession(wasm, session);
   Object.assign(session, await loadDrawers(wasm, session, session.index, remoteMeta));
   savePersistedClocks(session.accountId, session.maxSeenClocks);
+  await purgeOrphanDrawers(wasm, session, remoteMeta);
 }
 
 /**
@@ -696,11 +726,7 @@ export async function removeTvDevice(
   delete session.drawers[deviceId];
   delete session.maxSeenClocks[deviceId];
   savePersistedClocks(session.accountId, session.maxSeenClocks);
-  const res = await fetchWithTimeout(relayEndpoint(session.relayUrl, `${session.accountId}/${deviceId}`), {
-    method: 'DELETE',
-    headers: { Authorization: `Bearer ${session.writeToken}` },
-  }).catch(() => null);
-  if (!res || (!res.ok && res.status !== 404)) throw new Error('tv.remove_partial');
+  if (!(await deleteDrawer(session, deviceId))) throw new Error('tv.remove_partial');
 }
 
 export async function changePanelPassword(
