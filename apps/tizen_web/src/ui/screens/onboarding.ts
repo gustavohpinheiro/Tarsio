@@ -143,9 +143,10 @@ export class OnboardingScreen implements Screen {
       b.addEventListener('click', () => acts[i].run());
     });
     if (this.finished) {
+      // o celular cria a fonte com um id próprio ('r…'); digitada na TV começa com 's'
+      const received = this.phone !== 'idle' && !!snap.sources?.some(s => /^r/.test(s.id));
       this.el.appendChild(h('div', { class: 'center-box first-done' },
-        h('div', { html: LOGO_SVG, style: { fontSize: '110px' } }),
-        h('h1', { text: tr(this.phone === 'idle' ? 'first.added' : 'first.received') }),
+        h('h1', { text: tr(received ? 'first.received' : 'first.added') }),
         loadingIndicator(tr('first.loading'))));
       return;
     }
