@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
+/** Estado do painel, mensagens e o ciclo comum das ações (ocupado, erro, sucesso). */
+
+import { refreshPanelSession, type DrawerHistoryEntry, type PanelSession, type WasmCore } from './api';
+import { hasText, t } from './i18n';
+
+export type AuthTab = 'signin' | 'create' | 'recover';
+export type Page = 'tvs' | 'lists' | 'profiles' | 'transfer' | 'account' | 'history' | 'privacy';
+
+export interface Banner {
+  kind: 'ok' | 'err';
+  text: string;
+}
+
+export const state: {
+  authTab: AuthTab;
+  page: Page;
+  session: PanelSession | null;
+  pendingRecovery: { code: string; session: PanelSession } | null;
+  selectedTvId: string;
+  history: { items: DrawerHistoryEntry[]; loading: boolean };
+  banner: Banner | null;
+  busy: string | null;
+  addingTv: boolean;
+  /** Valores dos formulários, para não se perderem quando a tela é redesenhada. */
+  form: Record<string, string>;
+} = {
+  authTab: 'signin',
+  page: 'tvs',
+  session: null,
+  pendingRecovery: null,
+  selectedTvId: '',
+  history: { items: [], loading: false },
+  banner: null,
+  busy: null,
+  addingTv: false,
+  form: {},
+};
+
+let renderer: () => void = () => undefined;
+export function setRenderer(fn: () => void): void {
+  renderer = fn;
+}
+export function rerender(): void {
+  renderer();
+}
+
+/** Traduz um erro para linguagem comum; o que não for conhecido vira uma mensagem genérica. */
+export function errorText(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (hasText(raw)) return t(raw);
+  if (err instanceof TypeError && /fetch|network|load failed/i.test(raw)) return t('err.offline');
+  return t('err.generic');
+}
+
+export function setBanner(kind: 'ok' | 'err', err: unknown): void {
+  state.banner = { kind, text: kind === 'ok' ? String(err) : errorText(err) };
+}
+
+/** Executa uma ação que fala com o servidor, mostrando o andamento e o resultado. */
+export async function run(label: string, action: () => Promise<string | void>): Promise<void> {
+  if (state.busy) return;
+  state.busy = label;
+  state.banner = null;
+  rerender();
+  try {
+    const done = await action();
+    if (done) setBanner('ok', done);
+  } catch (e) {
+    setBanner('err', e);
+    if (e instanceof Error && e.message === 'account.conflict' && state.session && wasmForRefresh) {
+      await refreshPanelSession(wasmForRefresh, state.session).catch(() => undefined);
+    }
+  } finally {
+    state.busy = null;
+    rerender();
+  }
+}
+
+let wasmForRefresh: WasmCore | null = null;
+export function setRefreshWasm(wasm: WasmCore): void {
+  wasmForRefresh = wasm;
+}
+
+/** Volta ao estado de quem não entrou. Os formulários são apagados (guardam senhas). */
+export function resetSession(): void {
+  state.session = null;
+  state.pendingRecovery = null;
+  state.form = {};
+  state.page = 'tvs';
+  state.authTab = 'signin';
+  state.selectedTvId = '';
+  state.addingTv = false;
+  state.history = { items: [], loading: false };
+}
+
+export function go(page: Page): void {
+  state.page = page;
+  state.banner = null;
+  state.addingTv = false;
+  rerender();
+  if (typeof document !== 'undefined') document.getElementById('page-title')?.focus?.();
+}
+
+export function formatDate(ts: number): string {
+  if (!ts) return '—';
+  return new Date(ts * 1000).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
+}

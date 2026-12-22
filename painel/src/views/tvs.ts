@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
+/** Cartões das TVs, "Adicionar TV" e versões anteriores. */
+
+import {
+  fetchDrawerHistory,
+  refreshPanelSession,
+  removeTvDevice,
+  restoreDrawerHistoryVersion,
+  type AccountDevice,
+  type PanelSession,
+  type WasmCore,
+} from '../api';
+import { t } from '../i18n';
+import { formatDate, go, rerender, run, setBanner, state } from '../state';
+import { button, confirmDialog, emptyState, h, icon, technicalDetails } from '../ui';
+import { mascotUrl, pageHead, selectedTv } from './common';
+
+const count = (n: number, key: string): string => (n === 1 ? t(`${key}_one`) : t(key, n));
+
+function openTv(id: string, page: 'lists' | 'profiles'): void {
+  state.selectedTvId = id;
+  go(page);
+}
+
+export function openHistory(wasm: WasmCore, session: PanelSession, id: string): void {
+  state.selectedTvId = id;
+  state.history = { items: [], loading: true };
+  go('history');
+  void fetchDrawerHistory(session, id)
+    .then((items) => {
+      state.history = { items, loading: false };
+    })
+    .catch((e) => {
+      state.history = { items: [], loading: false };
+      setBanner('err', e);
+    })
+    .then(rerender);
+}
+
+function tvCard(wasm: WasmCore, session: PanelSession, dev: AccountDevice): HTMLElement {
+  const drawer = session.drawers[dev.id];
+  const payload = drawer?.payload;
+  const updated = Math.max(drawer?.updated_at || 0, dev.last_sync_at || 0);
+  const lists = payload?.config.sources.length || 0;
+  const profiles = payload?.profiles.length || 0;
+  const unreadable = !payload && (drawer?.version || 0) > 0;
+
+  const remove = async (): Promise<void> => {
+    const ok = await confirmDialog({
+      title: t('tv.remove_confirm_title', dev.name),
+      body: t('tv.remove_confirm'),
+      confirm: t('tv.remove'),
+      danger: true,
+    });
+    if (!ok) return;
+    await run(t('common.saving'), async () => {
+      await removeTvDevice(wasm, session, dev.id);
+      return t('tv.removed', dev.name);
+    });
+  };
+
+  return h(
+    'article',
+    { class: 'card tv', 'aria-label': dev.name },
+    h(
+      'div',
+      { class: 'tv-head' },
+      h('span', { class: 'tv-icon' }, icon('tv')),
+      h(
+        'div',
+        { class: 'tv-title' },
+        h('h2', { text: dev.name }),
+        h('span', { class: 'chip ok', text: t('tv.linked') })
+      )
+    ),
+    h('p', { class: 'tv-counts', text: unreadable ? t('tv.unreadable') : `${count(lists, 'tv.counts_lists')} · ${count(profiles, 'tv.counts_profiles')}` }),
+    h('p', { class: 'muted small', text: t('tv.updated', formatDate(updated)) }),
+    h(
+      'div',
+      { class: 'tv-actions' },
+      button(t('tv.manage_lists'), () => openTv(dev.id, 'lists'), { kind: 'primary', icon: 'lists', id: `lists-${dev.id}` }),
+      button(t('tv.manage_profiles'), () => openTv(dev.id, 'profiles'), { icon: 'profiles', id: `profiles-${dev.id}` })
+    ),
+    h(
+      'div',
+      { class: 'tv-more' },
+      button(t('tv.history'), () => openHistory(wasm, session, dev.id), { kind: 'ghost', icon: 'history', id: `history-${dev.id}` }),
+      button(t('tv.remove'), () => void remove(), { kind: 'ghost', icon: 'trash', id: `remove-${dev.id}` })
+    ),
+    technicalDetails([
+      [t('tv.tech_id'), dev.id],
+      [t('tv.tech_version'), String(drawer?.version || 0)],
+      [t('tv.tech_clock'), String(drawer?.logical_clock || 0)],
+      [t('tv.tech_created'), formatDate(dev.created_at)],
+    ])
+  );
+}
+
+export function tvsView(wasm: WasmCore, session: PanelSession): HTMLElement {
+  const devices = session.index.devices;
+  const refresh = button(t('common.refresh'), () => {
+    void run(t('common.loading'), async () => {
+      await refreshPanelSession(wasm, session);
+      return t('common.updated');
+    });
+  }, { icon: 'refresh', id: 'refresh' });
+  return h(
+    'div',
+    null,
+    pageHead(t('tv.heading'), t('tv.sub'), h('div', { class: 'actions' }, refresh)),
+    devices.length === 0
+      ? emptyState(mascotUrl, t('tv.empty_title'), t('tv.empty'))
+      : h('div', { class: 'tv-grid' }, ...devices.map((d) => tvCard(wasm, session, d)))
+  );
+}
+
+export function historyView(wasm: WasmCore, session: PanelSession): HTMLElement {
+  const dev = selectedTv();
+  const back = button(t('common.back'), () => go('tvs'), { icon: 'back', id: 'history-back' });
+  if (!dev) return h('div', null, back);
+  const { items, loading } = state.history;
+  return h(
+    'div',
+    null,
+    pageHead(t('history.heading', dev.name), t('history.sub'), back),
+    loading
+      ? h('p', { class: 'loading-line', text: t('common.loading') })
+      : items.length === 0
+        ? emptyState(mascotUrl, t('history.empty_title'), t('history.empty'))
+        : h(
+            'ul',
+            { class: 'rows' },
+            ...items.map((item) => {
+              const when = formatDate(item.replaced_at);
+              return h(
+                'li',
+                { class: 'row-item' },
+                h('span', { class: 'row-icon' }, icon('history')),
+                h('div', { class: 'row-main' }, h('strong', { text: t('history.item', when) })),
+                button(t('history.restore'), () => {
+                  void confirmDialog({
+                    title: t('history.restore_title', when),
+                    body: t('history.restore_body'),
+                    confirm: t('history.restore'),
+                  }).then((ok) => {
+                    if (!ok) return;
+                    return run(t('common.saving'), async () => {
+                      await restoreDrawerHistoryVersion(wasm, session, dev.id, item.id);
+                      state.history = { items: await fetchDrawerHistory(session, dev.id), loading: false };
+                      return t('history.restored');
+                    });
+                  });
+                }, { id: `restore-${item.id}` })
+              );
+            })
+          )
+  );
+}

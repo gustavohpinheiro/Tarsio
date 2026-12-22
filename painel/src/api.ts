@@ -117,6 +117,7 @@ export interface WasmCore {
   account_rewrap_password(envelopeJson: string, dekB64: string, newUsername: string, newPassword: string): string;
   account_rotate_recovery(envelopeJson: string, dekB64: string): string;
   account_seal_index(envelopeJson: string, dekB64: string, indexJson: string): string;
+  account_tv_bind_device(envelopeJson: string, dekB64: string, deviceId: string, deviceName: string, nowSecs: number, pin: string): string;
   account_seal_drawer(dekB64: string, drawerId: string, payloadJson: string): string;
   account_open_drawer(dekB64: string, drawerId: string, blobB64: string): string;
   account_transfer_drawer(targetJson: string, sourceJson: string, scopeJson: string, nowSecs: number): string;
@@ -213,6 +214,42 @@ async function fetchWithTimeout(url: string, init: RequestInit): Promise<Respons
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
+}
+
+const INDEX_PROBE_ID = '~probe';
+
+/**
+ * Lê o índice de aparelhos com a chave já aberta. O núcleo só devolve o índice ao vincular um aparelho,
+ * então vincula um aparelho provisório apenas na memória e o descarta: nada é enviado ao servidor.
+ */
+function openIndex(wasm: WasmCore, envelope: AccountEnvelope, dekB64: string): AccountIndex {
+  const bound = JSON.parse(
+    wasm.account_tv_bind_device(JSON.stringify(envelope), dekB64, INDEX_PROBE_ID, INDEX_PROBE_ID, 0, '')
+  ) as { index: AccountIndex };
+  return { v: bound.index.v, devices: bound.index.devices.filter((d) => d.id !== INDEX_PROBE_ID) };
+}
+
+/** Recarrega o índice (as TVs podem ter entrado desde o login) e o conteúdo de cada aparelho. */
+export async function refreshPanelSession(wasm: WasmCore, session: PanelSession): Promise<void> {
+  const remote = await fetchAccount(session.relayUrl, session.accountId, session.writeToken);
+  session.envelope = remote.envelope;
+  session.accountVersion = remote.version;
+  session.index = openIndex(wasm, remote.envelope, session.dekB64);
+  await refreshAllDrawers(wasm, session, remote.drawers);
+}
+
+async function putIndex(wasm: WasmCore, session: PanelSession, nextIndex: AccountIndex): Promise<void> {
+  const nextEnvJson = wasm.account_seal_index(JSON.stringify(session.envelope), session.dekB64, JSON.stringify(nextIndex));
+  const res = await fetchWithTimeout(relayEndpoint(session.relayUrl, session.accountId), {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${session.writeToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ envelope: nextEnvJson, expected_version: session.accountVersion }),
+  });
+  if (!res.ok) throw mapStatusErr(res.status);
+  const ok = (await res.json()) as { version: number };
+  session.accountVersion = ok.version;
+  session.envelope = JSON.parse(nextEnvJson) as AccountEnvelope;
+  session.index = nextIndex;
 }
 
 async function fetchAccount(relayUrl: string, id: string, token: string): Promise<{
@@ -578,23 +615,7 @@ export async function removeTvDevice(
     v: 1,
     devices: session.index.devices.filter((d) => d.id !== deviceId),
   };
-  const nextEnvJson = wasm.account_seal_index(JSON.stringify(session.envelope), session.dekB64, JSON.stringify(nextIndex));
-  const putRes = await fetchWithTimeout(relayEndpoint(session.relayUrl, session.accountId), {
-    method: 'PUT',
-    headers: {
-      Authorization: `Bearer ${session.writeToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      envelope: nextEnvJson,
-      expected_version: session.accountVersion,
-    }),
-  });
-  if (!putRes.ok) throw mapStatusErr(putRes.status);
-  const ok = (await putRes.json()) as { version: number };
-  session.accountVersion = ok.version;
-  session.envelope = JSON.parse(nextEnvJson) as AccountEnvelope;
-  session.index = nextIndex;
+  await putIndex(wasm, session, nextIndex);
   delete session.drawers[deviceId];
   delete session.maxSeenClocks[deviceId];
   savePersistedClocks(session.accountId, session.maxSeenClocks);
