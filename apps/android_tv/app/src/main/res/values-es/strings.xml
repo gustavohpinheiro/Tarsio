@@ -14,7 +14,7 @@
     <string name="relay_pair">Vincular teléfono</string>
     <string name="relay_revoke">Revocar vínculo</string>
     <string name="relay_scan">Escanea el QR con el teléfono</string>
-    <string name="relay_source">Fuente enviada desde el teléfono</string>
+    <string name="relay_source">Lista enviada desde el teléfono</string>
     <string name="app_name">Tarsio</string>
     <string name="nav_home">Inicio</string>
     <string name="nav_live">En vivo</string>
@@ -27,7 +27,7 @@
     <string name="home_continue">Seguir viendo</string>
     <string name="home_favorites">Favoritos</string>
     <string name="home_nothing">Aún no hay nada.</string>
-    <string name="empty_add">Añadir fuente</string>
+    <string name="empty_add">Añadir lista</string>
     <string name="loading">Cargando…</string>
     <string name="back">Volver</string>
     <string name="save">Guardar</string>
@@ -42,7 +42,7 @@
     <string name="live_press_ok">Pulse OK para ver</string>
     <string name="catalog_all">Todos</string>
     <string name="catalog_empty_title">Nada que mostrar</string>
-    <string name="catalog_empty_body">Este catálogo está vacío. Añada o actualice una fuente en Ajustes.</string>
+    <string name="catalog_empty_body">Este catálogo está vacío. Añada o actualice una lista en Ajustes.</string>
     <string name="pin_title">Categoría bloqueada: introduzca el PIN</string>
     <string name="pin_wrong">PIN incorrecto</string>
     <string name="pin_unlock">Desbloquear</string>
@@ -75,15 +75,15 @@
     <string name="player_aspect">Relación de aspecto</string>
     <string name="player_error">No se pudo reproducir</string>
     <string name="player_retry">Reintentar</string>
-    <string name="settings_sources">Fuentes</string>
-    <string name="settings_no_sources">Aún no hay fuentes.</string>
+    <string name="settings_sources">Listas</string>
+    <string name="settings_no_sources">Aún no hay listas.</string>
     <string name="settings_add_m3u">Añadir lista M3U</string>
     <string name="settings_add_xtream">Añadir Xtream</string>
     <string name="settings_refresh">Actualizar</string>
     <string name="settings_refresh_all">Actualizar todas</string>
     <string name="settings_remove">Quitar</string>
     <string name="settings_updating">Actualizando…</string>
-    <string name="settings_added">Fuente añadida; actualizando.</string>
+    <string name="settings_added">Lista añadida; actualizando.</string>
     <string name="settings_saved">Guardado.</string>
     <string name="settings_epg">Guía (EPG)</string>
     <string name="settings_epg_url">URL de la guía XMLTV</string>
@@ -111,7 +111,7 @@
     <string name="settings_exported" formatted="true">Exportado (sin contraseñas) en %1$s</string>
     <string name="settings_import">Importar configuración</string>
     <string name="settings_import_hint">Ruta del archivo JSON (vacío = archivo exportado)</string>
-    <string name="settings_imported" formatted="true">%1$d fuente(s) importada(s). Introduzca las contraseñas Xtream al editar cada fuente.</string>
+    <string name="settings_imported" formatted="true">%1$d lista(s) importada(s). Introduzca las contraseñas Xtream al editar cada lista.</string>
     <string name="settings_import_fail">No se pudo leer el archivo.</string>
     <string name="settings_about">Tarsio es solo un reproductor: no proporciona contenido, canales ni listas.</string>
     <string name="field_name">Nombre</string>
@@ -148,10 +148,10 @@
     <string name="fault_rate_limited">El servidor recibió demasiadas solicitudes. Espera antes de volver a intentarlo.</string>
     <string name="source_provider_down">El servidor tiene problemas. Inténtalo de nuevo en unos momentos.</string>
     <string name="source_access_denied">El servidor denegó el acceso. Comprueba los datos y la suscripción.</string>
-    <string name="source_removed">El servidor no encontró la fuente.</string>
+    <string name="source_removed">El servidor no encontró la lista.</string>
     <string name="fault_http_other">El servidor respondió con un error.</string>
     <string name="fault_codec">Este dispositivo no reproduce el formato (códec) de este video o audio.</string>
-    <string name="fault_network">Sin conexión con el servidor. Revisa tu internet y la dirección de la fuente.</string>
+    <string name="fault_network">Sin conexión con el servidor. Revisa tu internet y la dirección de la lista.</string>
     <string name="fault_timeout">Tiempo agotado: el servidor tardó demasiado en responder o enviar los datos.</string>
     <string name="fault_other">No se pudo reproducir este contenido.</string>
     <string name="last_live_title">¿Reabrir el último canal?</string>
@@ -459,7 +459,7 @@
     <string name="fault_server_closed">El servidor cerró la conexión antes de terminar la descarga. Inténtalo de nuevo.</string>
     <string name="source_url_masked">La URL tiene partes ocultas (***): déjela igual o escriba la URL completa.</string>
     <string name="source_password_needed">Al cambiar el usuario, escriba también la contraseña.</string>
-    <string name="source_user_missing">Introduce el usuario de la fuente.</string>
+    <string name="source_user_missing">Introduce el usuario de la lista.</string>
     <string name="source_edit_title">Editar lista</string>
     <string name="field_refresh_hours">Actualizar (1 = al abrir, 6/12/24/48 h, 0 = manual)</string>
     <string name="common_ok">OK</string>

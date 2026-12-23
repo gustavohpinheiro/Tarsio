@@ -14,7 +14,7 @@
     <string name="relay_pair">Parear celular</string>
     <string name="relay_revoke">Revogar pareamento</string>
     <string name="relay_scan">Leia o QR com o celular</string>
-    <string name="relay_source">Fonte enviada pelo celular</string>
+    <string name="relay_source">Lista enviada pelo celular</string>
     <string name="app_name">Tarsio</string>
     <string name="nav_home">Início</string>
     <string name="nav_live">Ao vivo</string>
@@ -27,7 +27,7 @@
     <string name="home_continue">Continuar assistindo</string>
     <string name="home_favorites">Favoritos</string>
     <string name="home_nothing">Nada por aqui ainda.</string>
-    <string name="empty_add">Adicionar fonte</string>
+    <string name="empty_add">Adicionar lista</string>
     <string name="loading">Carregando…</string>
     <string name="back">Voltar</string>
     <string name="save">Salvar</string>
@@ -42,7 +42,7 @@
     <string name="live_press_ok">Pressione OK para assistir</string>
     <string name="catalog_all">Todos</string>
     <string name="catalog_empty_title">Nada para mostrar</string>
-    <string name="catalog_empty_body">Este catálogo está vazio. Adicione ou atualize uma fonte em Configurações.</string>
+    <string name="catalog_empty_body">Este catálogo está vazio. Adicione ou atualize uma lista em Configurações.</string>
     <string name="pin_title">Categoria bloqueada: digite o PIN</string>
     <string name="pin_wrong">PIN incorreto</string>
     <string name="pin_unlock">Desbloquear</string>
@@ -75,15 +75,15 @@
     <string name="player_aspect">Proporção</string>
     <string name="player_error">Não foi possível reproduzir</string>
     <string name="player_retry">Tentar de novo</string>
-    <string name="settings_sources">Fontes</string>
-    <string name="settings_no_sources">Nenhuma fonte cadastrada.</string>
+    <string name="settings_sources">Listas</string>
+    <string name="settings_no_sources">Nenhuma lista cadastrada.</string>
     <string name="settings_add_m3u">Adicionar lista M3U</string>
     <string name="settings_add_xtream">Adicionar Xtream</string>
     <string name="settings_refresh">Atualizar</string>
     <string name="settings_refresh_all">Atualizar todas</string>
     <string name="settings_remove">Remover</string>
     <string name="settings_updating">Atualizando…</string>
-    <string name="settings_added">Fonte adicionada; atualizando.</string>
+    <string name="settings_added">Lista adicionada; atualizando.</string>
     <string name="settings_saved">Salvo.</string>
     <string name="settings_epg">Guia (EPG)</string>
     <string name="settings_epg_url">URL do guia XMLTV</string>
@@ -111,7 +111,7 @@
     <string name="settings_exported" formatted="true">Exportado (sem senhas) em %1$s</string>
     <string name="settings_import">Importar configuração</string>
     <string name="settings_import_hint">Caminho do arquivo JSON (vazio = arquivo exportado)</string>
-    <string name="settings_imported" formatted="true">%1$d fonte(s) importada(s). Informe as senhas Xtream ao editar cada fonte.</string>
+    <string name="settings_imported" formatted="true">%1$d lista(s) importada(s). Informe as senhas Xtream ao editar cada lista.</string>
     <string name="settings_import_fail">Não foi possível ler o arquivo.</string>
     <string name="settings_about">Tarsio é apenas um player: não fornece conteúdo, canais nem listas.</string>
     <string name="field_name">Nome</string>
@@ -148,10 +148,10 @@
     <string name="fault_rate_limited">O servidor recebeu pedidos demais. Aguarde antes de tentar novamente.</string>
     <string name="source_provider_down">O servidor está com problemas. Tente novamente em instantes.</string>
     <string name="source_access_denied">O servidor negou o acesso. Confira os dados e a assinatura.</string>
-    <string name="source_removed">O servidor não encontrou a fonte.</string>
+    <string name="source_removed">O servidor não encontrou a lista.</string>
     <string name="fault_http_other">O servidor respondeu com erro.</string>
     <string name="fault_codec">Este aparelho não reproduz o formato (codec) deste vídeo ou áudio.</string>
-    <string name="fault_network">Sem conexão com o servidor. Verifique a internet e o endereço da fonte.</string>
+    <string name="fault_network">Sem conexão com o servidor. Verifique a internet e o endereço da lista.</string>
     <string name="fault_timeout">Tempo esgotado: o servidor demorou demais para responder ou enviar os dados.</string>
     <string name="fault_other">Não foi possível reproduzir este conteúdo.</string>
     <string name="last_live_title">Reabrir o último canal?</string>
@@ -459,7 +459,7 @@
     <string name="fault_server_closed">O servidor encerrou a conexão antes de terminar o download. Tente novamente.</string>
     <string name="source_url_masked">A URL tem trechos ocultos (***): deixe como está ou digite a URL completa.</string>
     <string name="source_password_needed">Ao trocar o usuário, digite também a senha.</string>
-    <string name="source_user_missing">Informe o usuário da fonte.</string>
+    <string name="source_user_missing">Informe o usuário da lista.</string>
     <string name="source_edit_title">Editar lista</string>
     <string name="field_refresh_hours">Atualizar (1 = ao abrir, 6/12/24/48 h, 0 = manual)</string>
     <string name="common_ok">OK</string>
