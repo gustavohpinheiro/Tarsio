@@ -315,7 +315,14 @@ fn core() -> Arc<iptv_ffi::Engine> {
 /// Height of the pretend screen of the tests.
 const SCREEN: u32 = 720;
 
-struct Recorder(Arc<Mutex<Vec<Value>>>);
+struct Recorder(Arc<Mutex<Vec<Value>>>, Arc<Probe>);
+
+/// What libmpv still had open each time a master playlist was about to be downloaded.
+#[derive(Default)]
+struct Probe {
+    player: std::sync::OnceLock<std::sync::Weak<Player>>,
+    open_paths: Mutex<Vec<Option<String>>>,
+}
 
 impl Stage for Recorder {
     fn video_window(&self) -> Option<isize> {
@@ -329,6 +336,9 @@ impl Stage for Recorder {
     }
     fn set_awake(&self, _awake: bool) {}
     fn hls_variant(&self, url: &str, user_agent: &str, cancel: &AtomicBool) -> Option<String> {
+        if let Some(mpv) = self.1.player.get().and_then(std::sync::Weak::upgrade).and_then(|p| p.current()) {
+            lock(&self.1.open_paths).push(mpv.get("path"));
+        }
         core().hls_variant(url, user_agent, SCREEN, cancel)
     }
     fn filter_folder(&self) -> PathBuf {
@@ -337,10 +347,18 @@ impl Stage for Recorder {
 }
 
 fn player(extra: &[(&'static str, &str)]) -> (Arc<Player>, Arc<Mutex<Vec<Value>>>) {
-    let events = Arc::new(Mutex::new(Vec::new()));
-    let mut player = Player::new(Arc::new(Recorder(Arc::clone(&events))), libmpv());
+    let (player, events, _) = probed_player(extra);
+    (player, events)
+}
+
+fn probed_player(extra: &[(&'static str, &str)]) -> (Arc<Player>, Arc<Mutex<Vec<Value>>>, Arc<Probe>) {
+    let events: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let probe = Arc::new(Probe::default());
+    let mut player = Player::new(Arc::new(Recorder(Arc::clone(&events), Arc::clone(&probe))), libmpv());
     player.overrides = extra.iter().map(|(name, value)| (*name, value.to_string())).collect();
-    (Arc::new(player), events)
+    let player = Arc::new(player);
+    let _ = probe.player.set(Arc::downgrade(&player));
+    (player, events, probe)
 }
 
 fn open(player: &Arc<Player>, generation: u64, url: &str, live: bool) {
@@ -1064,4 +1082,24 @@ fn a_page_that_opens_paused_stays_paused() {
     player.call("playerOpen", &[json!(1), json!(format!("{}/a.ts", server.base)), json!(options)]);
     assert!(wait_for(&events, state("paused")), "{:?}", lock(&events));
     player.shutdown();
+}
+
+#[test]
+fn nothing_is_open_in_mpv_when_the_master_is_downloaded() {
+    let _turn = alone();
+    let mut files = master_files(TWO_QUALITIES, true);
+    files.push(("/long.ts", CLIP.repeat(12)));
+    let server = serve(files, true);
+    let (player, events, probe) = probed_player(&SILENT);
+    open(&player, 1, &format!("{}/long.ts", server.base), true);
+    assert!(wait_for(&events, state("playing")), "{:?}", lock(&events));
+    for generation in 2..8 {
+        open(&player, generation, &format!("{}/master.m3u8", server.base), true);
+        let playing = move |e: &Value| e["g"].as_u64() == Some(generation) && e["v"] == "playing";
+        assert!(wait_for(&events, playing), "{:?}", lock(&events));
+    }
+    player.shutdown();
+    let seen = lock(&probe.open_paths);
+    assert!(seen.len() >= 6, "{seen:?}");
+    assert!(seen.iter().all(Option::is_none), "mpv still had a file open: {seen:?}");
 }

@@ -129,12 +129,15 @@ pub fn stream_settings(url: &str, live: bool) -> [(&'static str, String); 3] {
 }
 
 /// How long to wait for the previous stream to be gone, and then for its sockets to close.
-const IDLE_LIMIT: Duration = Duration::from_millis(1500);
+const IDLE_LIMIT: Duration = Duration::from_secs(3);
 const SOCKET_GRACE: Duration = Duration::from_millis(150);
 
+/// Waits until mpv has let go of the previous file. `idle-active` alone is not that: `stop` sets it
+/// at once, while audio, decoders and the demuxer (which holds the connections) are still being
+/// shut down. `path` only goes away after the demuxer has ended.
 fn wait_idle(mpv: &Mpv, limit: Duration) -> bool {
     let until = Instant::now() + limit;
-    while !mpv.flag("idle-active") {
+    while !(mpv.flag("idle-active") && mpv.get("path").is_none()) {
         if Instant::now() >= until {
             return false;
         }
