@@ -75,6 +75,7 @@ html.desktop .brand-words small { display: none; }
 html.desktop .menu-item,
 html.desktop .screen.compact-menu:not(.menu-open) .menu-item { height: 36px; justify-content: flex-start; padding: 0 12px; font-size: 14px; white-space: nowrap; border-radius: 8px; }
 html.desktop .screen.compact-menu:not(.menu-open) .menu-item span:not(.anonymous-badge) { display: inline; }
+/* modo anônimo: o nome do perfil dá lugar ao aviso em toda tela, no tamanho da barra */ html.desktop body.anonymous .screen .menu-profile.menu-item > span.ell { display: none; } html.desktop body.anonymous .screen .menu-profile.menu-item > span.anonymous-badge { display: inline; font-size: 14px; }
 html.desktop .menu-item svg { width: 18px; height: 18px; flex: 0 0 18px; }
 html.desktop .menu-item > * + * { margin-left: 12px; }
 html.desktop .menu > .menu-settings { margin-top: auto; }
