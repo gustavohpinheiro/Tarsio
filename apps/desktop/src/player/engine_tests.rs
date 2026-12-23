@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 
 use super::*;
 
-const CLIP: &[u8] = include_bytes!("../../tests/fixtures/clip.ts");
+const CLIP: &[u8] = include_bytes!("../../tests/fixtures/clip.m2t");
 
 #[derive(Default)]
 struct Log {

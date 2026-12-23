@@ -8,3 +8,4 @@ gradlew text eol=lf
 *.jar binary
 *.wasm binary
 *.ttf binary
+apps/desktop/tests/fixtures/*.m2t binary
