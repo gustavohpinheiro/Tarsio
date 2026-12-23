@@ -82,7 +82,7 @@ export class ModalHost {
 
   // ---------------------------------------------------------------- atalhos
 
-  confirm(text: string, onYes: () => void, yesLabel = tr('common.ok'), defaultYes = false, noLabel = tr('common.cancel')): void {
+  confirm(text: string, onYes: () => void, yesLabel = tr('common.ok'), defaultYes = false, noLabel = tr('common.cancel'), detail?: string): void {
     const items = [yesLabel, noLabel];
     let idx = defaultYes ? 0 : 1; // padrão: cancelar (ação destrutiva exige escolher)
     const btns = items.map((t, i) => h('span', { class: 'btn focusable' + (i === 0 && !defaultYes ? ' danger' : i === 0 ? ' primary' : ''), text: t }));
@@ -103,7 +103,7 @@ export class ModalHost {
         act();
       });
     });
-    const el = h('div', { class: 'modal' }, h('h2', { text: text }), h('div', { class: 'btns' }, ...btns));
+    const el = h('div', { class: 'modal' }, h('h2', { text: text }), detail ? h('p', { class: 'modal-body', text: detail }) : null, h('div', { class: 'btns' }, ...btns));
     paint();
     this.show({
       el,

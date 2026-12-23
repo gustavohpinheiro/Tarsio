@@ -2944,3 +2944,6 @@ body.theme-light:not(.anonymous) .primary.focus { background: #004a5c; border-co
 
 /* sem número de canal, o título começa alinhado com a barra */
 .osd .top > .chnum:empty + * { margin-left: 0; }
+
+.modal .modal-body { margin: 0 0 22px; font-size: 26px; line-height: 1.45; color: var(--muted); }
+.settings-column { border-radius: 12px; }
