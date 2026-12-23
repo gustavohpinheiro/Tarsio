@@ -121,6 +121,7 @@ const S: Record<string, Row> = {
   'kind.series': ['Série', 'Series', 'Serie'],
   'kind.vod': ['Filme', 'Movie', 'Película'],
   'detail.no_plot': ['Esta lista não traz sinopse.', 'This playlist has no synopsis.', 'Esta lista no trae sinopsis.'],
+  'detail.no_episodes': ['Esta série não traz episódios.', 'This series has no episodes.', 'Esta serie no trae episodios.'],
   'detail.see_eps': ['Ver episódios', 'See episodes', 'Ver episodios'],
   'detail.continue_ep': ['Continuar T{0} E{1} de {2}', 'Resume S{0} E{1} from {2}', 'Continuar T{0} E{1} desde {2}'],
   'detail.watch_ep': ['Assistir T{0} E{1}', 'Watch S{0} E{1}', 'Ver T{0} E{1}'],

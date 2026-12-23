@@ -493,11 +493,7 @@ export class DetailScreen implements Screen {
     if (this.loadingEps || !episodes.length) {
       return {
         icon: 'series', label: tr('detail.see_eps'), primary: true,
-        run: () => {
-          if (!this.seasonList().length) return;
-          this.zone = 'seasons';
-          this.syncFocus();
-        },
+        run: () => this.ctx.toast(tr(this.loadingEps ? 'common.loading' : 'detail.no_episodes')),
       };
     }
     const entryOf = (e: typeof episodes[number]) => resume.episodeEntry ? resume.episodeEntry(this.item.id, e.season, e.number, e.id) : resume.get(e.id);
@@ -507,13 +503,20 @@ export class DetailScreen implements Screen {
       const at = entryOf(e)?.at ?? 0;
       if (at > lastAt) { last = i; lastAt = at; }
     });
-    const current = last >= 0 ? entryOf(episodes[last]) : undefined;
-    if (current && !current.done && current.pos >= MIN_RESUME_SEC && !watched(episodes[last])) {
-      const e = episodes[last];
-      return { icon: 'play', label: tr('detail.continue_ep', e.season, e.number, fmtDuration(current.pos)), primary: true, run: () => this.ctx.playItem(e.id, 'resume') };
+    const play = (e: typeof episodes[number]): DetailButton => ({ icon: 'play', label: tr('detail.watch_ep', e.season, e.number), primary: true, run: () => this.ctx.playItem(e.id) });
+    if (last >= 0) {
+      // o último aberto continua sendo o da vez enquanto não for concluído, mesmo que por poucos segundos
+      const e = episodes[last], current = entryOf(e);
+      if (current && !current.done && !watched(e)) {
+        if (current.pos < MIN_RESUME_SEC) return play(e);
+        return { icon: 'play', label: tr('detail.continue_ep', e.season, e.number, fmtDuration(current.pos)), primary: true, run: () => this.ctx.playItem(e.id, 'resume') };
+      }
     }
-    const next = episodes.find((e, i) => i > last && !watched(e)) ?? episodes.find((e) => !watched(e)) ?? episodes[0];
-    return { icon: 'play', label: tr('detail.watch_ep', next.season, next.number), primary: true, run: () => this.ctx.playItem(next.id) };
+    // sem por onde seguir, começa pelas temporadas de verdade, não pelos especiais (temporada 0)
+    const regular = episodes.filter((e) => e.season > 0);
+    const start = regular.length ? regular : episodes;
+    const after = last >= 0 ? episodes.find((e, i) => i > last && !watched(e)) : undefined;
+    return play(after ?? start.find((e) => !watched(e)) ?? start[0]);
   }
 
   /** Último botão alcançável pelas setas: sem ponteiro, o Voltar fica de fora. */
@@ -743,7 +746,7 @@ export class DetailScreen implements Screen {
 
     const metaText = [it.kind === 'live' ? '' : tr(it.kind === 'series' ? 'kind.series' : 'kind.vod'), formatDetailMeta(it, this.meta)].filter(Boolean).join('  ·  ');
     const btns = this.buttons();
-    this.btnIdx = Math.min(this.btnIdx, Math.max(0, btns.length - 1));
+    this.btnIdx = Math.min(this.btnIdx, this.lastButton(btns.length));
     const btnEls = btns.map((b) => {
       const el = this.makeBtnEl(b);
       if (b.isCast) this.castBtnEl = el;
@@ -1055,14 +1058,14 @@ export class DetailScreen implements Screen {
     }
 
     if (this.zone === 'buttons') {
-      const btns = this.buttons();
+      // os botões desenhados valem: montá-los de novo percorreria todos os episódios a cada tecla
       if (k === 'left') this.btnIdx = Math.max(0, this.btnIdx - 1);
-      else if (k === 'right') this.btnIdx = Math.min(this.lastButton(btns.length), this.btnIdx + 1);
+      else if (k === 'right') this.btnIdx = Math.min(this.lastButton(this.btnEls.length), this.btnIdx + 1);
       else if ((k === 'up' || k === 'down') && this.moveButtonVertically(k)) {
         this.syncFocus();
         return true;
       } else if (k === 'ok') {
-        btns[this.btnIdx]?.run();
+        this.btnRuns.get(this.btnEls[this.btnIdx])?.();
         return true;
       } else if (k === 'up' && this.isPlotCollapsible()) {
         this.zone = 'plot';
