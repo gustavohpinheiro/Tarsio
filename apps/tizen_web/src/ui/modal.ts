@@ -342,44 +342,68 @@ export class ModalHost {
     this.show(modal);
   }
 
-  /** Entrada de PIN numérico (D-pad: dígitos do controle). */
+  /**
+   * PIN numérico: teclado 3×4 percorrido pelas setas (OK aperta a tecla), e os números do controle quando ele tem.
+   * Só ⌫ e Voltar apagam; Voltar sem nada digitado fecha.
+   */
   pin(title: string, onDone: (pin: string) => string | void, minLen = 4, maxLen = 8, onCancel?: () => void): void {
+    const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '⌫', '0', 'OK'];
     let value = '';
-    const box = h('div', { class: 'search-box', style: { justifyContent: 'center', letterSpacing: '12px' } });
+    let idx = 0;
+    const box = h('div', { class: 'search-box pin-slots' });
     const msg = h('div', { class: 'warn' });
-    const paint = () => (box.textContent = '•'.repeat(value.length) || '——');
+    const buttons = keys.map((label) => h('span', { class: 'key focusable', text: label }));
+    const paint = () => {
+      const slots = Math.max(minLen, value.length);
+      box.textContent = Array.from({ length: slots }, (_, i) => (i < value.length ? '●' : '○')).join(' ');
+      buttons.forEach((button, i) => button.classList.toggle('focus', i === idx));
+    };
+    const type = (digit: string) => {
+      if (value.length < maxLen) value += digit;
+      msg.textContent = '';
+    };
+    const erase = () => {
+      value = value.slice(0, -1);
+      msg.textContent = '';
+    };
+    const submit = () => {
+      if (value.length < minLen) {
+        msg.textContent = tr('pin.missing', minLen - value.length);
+        return;
+      }
+      const err = onDone(value);
+      if (typeof err === 'string' && err) {
+        msg.textContent = err;
+        value = '';
+      } else this.closeTop();
+    };
+    const press = (label: string) => (label === 'OK' ? submit() : label === '⌫' ? erase() : type(label));
+    buttons.forEach((button, i) => {
+      button.addEventListener('mouseenter', () => { idx = i; paint(); });
+      button.addEventListener('click', () => { idx = i; press(keys[i]); paint(); });
+    });
+    const el = h('div', { class: 'modal pin-modal' }, h('h2', { text: title }), box, msg, h('div', { class: 'numpad' }, ...buttons), h('div', { class: 'hint', text: tr('pin.hint') }));
     paint();
-    const press = (k: LogicalKey) => modal.onKey(k);
-    const pad = h('div', { class: 'numpad' });
-    for (const d of ['1', '2', '3', '4', '5', '6', '7', '8', '9', '⌫', '0', 'OK']) {
-      const b = h('span', { class: 'key focusable', text: d });
-      b.addEventListener('click', () => press(d === '⌫' ? 'left' : d === 'OK' ? 'ok' : (d as LogicalKey)));
-      pad.appendChild(b);
-    }
-    const el = h('div', { class: 'modal' }, h('h2', { text: title }), box, msg, pad, h('div', { class: 'hint', text: `${minLen}–${maxLen} · OK` }));
-    const modal: ModalBase = {
+    this.show({
       el,
       onKey: (k) => {
-        if (isDigit(k) && value.length < maxLen) value += k;
-        else if (k === 'left' || k === 'back') {
-          if (k === 'back' && value.length === 0) {
+        if (isDigit(k)) type(k);
+        else if (k === 'left') idx = idx % 3 ? idx - 1 : idx;
+        else if (k === 'right') idx = idx % 3 < 2 ? idx + 1 : idx;
+        else if (k === 'up') idx = idx >= 3 ? idx - 3 : idx;
+        else if (k === 'down') idx = idx + 3 < keys.length ? idx + 3 : idx;
+        else if (k === 'ok') press(keys[idx]);
+        else if (k === 'back') {
+          if (value.length === 0) {
             this.closeTop();
             onCancel?.();
             return true;
           }
-          value = value.slice(0, -1);
-        } else if (k === 'ok') {
-          if (value.length < minLen) return true;
-          const err = onDone(value);
-          if (typeof err === 'string' && err) {
-            msg.textContent = err;
-            value = '';
-          } else this.closeTop();
+          erase();
         }
         paint();
         return true;
       },
-    };
-    this.show(modal);
+    });
   }
 }

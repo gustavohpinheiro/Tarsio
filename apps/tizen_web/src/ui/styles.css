@@ -2882,3 +2882,6 @@ body.anonymous .menu-profile > span.ell { display: none; }
 .pair-qr { display: block; width: 480px; height: 480px; margin: 0 auto; }
 /* notas longas das configurações: linhas curtas o bastante para ler do sofá */
 .settings-cols .note { max-width: 820px; }
+/* PIN */
+.pin-modal .numpad { justify-content: center; }
+.pin-slots { justify-content: center; text-align: center; }

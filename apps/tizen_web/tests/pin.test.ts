@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('../src/ui/dom', () => ({
+  h: (_tag: string, props: { class?: string; text?: string } = {}, ...children: unknown[]) => {
+    const classes = new Set((props.class ?? '').split(' '));
+    const listeners: Record<string, () => void> = {};
+    return {
+      textContent: props.text ?? '', children, classes, listeners,
+      classList: { toggle: (name: string, on: boolean) => { if (on) classes.add(name); else classes.delete(name); } },
+      addEventListener: (type: string, run: () => void) => { listeners[type] = run; },
+      appendChild() {}, remove() {},
+    };
+  },
+  ICONS: {}, LOGO_SVG: '',
+}));
+
+import type { LogicalKey } from '../src/input/keys';
+import { ModalHost } from '../src/ui/modal';
+
+function open(onDone: (pin: string) => string | void = () => {}, onCancel?: () => void) {
+  let modal: any;
+  const host = new ModalHost({ appendChild: (bg: any) => { modal = bg.children[0]; } } as unknown as HTMLElement);
+  host.pin('PIN', onDone, 4, 8, onCancel);
+  const [, box, message, pad] = modal.children;
+  const keys = (...list: LogicalKey[]) => list.forEach((key) => host.onKey(key));
+  const focused = () => pad.children.find((button: any) => button.classes.has('focus'))?.textContent;
+  return { host, box, message, pad, keys, focused };
+}
+
+describe('PIN pelas setas', () => {
+  it('começa no 1 e digita com setas e OK, sem teclas numéricas', () => {
+    const done = vi.fn();
+    const pin = open(done);
+    expect(pin.focused()).toBe('1');
+    expect(pin.box.textContent).toBe('○ ○ ○ ○');
+    pin.keys('ok', 'right', 'ok', 'right', 'ok', 'left', 'left', 'down', 'ok');
+    expect(pin.box.textContent).toBe('● ● ● ●');
+    pin.keys('down', 'down', 'right', 'right');
+    expect(pin.focused()).toBe('OK');
+    pin.keys('ok');
+    expect(done).toHaveBeenCalledWith('1234');
+    expect(pin.host.open).toBe(false);
+  });
+
+  it('não sai da grade nas bordas e a seta para a esquerda não apaga', () => {
+    const pin = open();
+    pin.keys('5', 'left', 'up');
+    expect(pin.focused()).toBe('1');
+    expect(pin.box.textContent).toBe('● ○ ○ ○');
+  });
+
+  it('aceita os números e diz quantos faltam', () => {
+    const done = vi.fn();
+    const pin = open(done);
+    pin.keys('1', '2', 'down', 'down', 'down', 'right', 'right', 'ok');
+    expect(pin.message.textContent).toBe('Faltam 2 dígitos');
+    pin.keys('3');
+    pin.keys('ok');
+    expect(pin.message.textContent).toBe('Falta 1 dígito');
+    expect(done).not.toHaveBeenCalled();
+  });
+
+  it('apaga com ⌫ e com Voltar, e Voltar vazio fecha', () => {
+    const cancel = vi.fn();
+    const pin = open(() => {}, cancel);
+    pin.keys('1', '2', 'back');
+    expect(pin.box.textContent).toBe('● ○ ○ ○');
+    pin.keys('down', 'down', 'down', 'ok');
+    expect(pin.box.textContent).toBe('○ ○ ○ ○');
+    pin.keys('back');
+    expect(cancel).toHaveBeenCalled();
+    expect(pin.host.open).toBe(false);
+  });
+
+  it('mantém o teclado aberto com a mensagem de PIN errado ou bloqueado', () => {
+    const pin = open(() => 'PIN incorreto');
+    pin.keys('1', '1', '1', '1', 'down', 'down', 'down', 'right', 'right', 'ok');
+    expect(pin.message.textContent).toBe('PIN incorreto');
+    expect(pin.box.textContent).toBe('○ ○ ○ ○');
+    expect(pin.host.open).toBe(true);
+  });
+});

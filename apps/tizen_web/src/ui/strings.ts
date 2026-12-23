@@ -114,6 +114,8 @@ const S: Record<string, Row> = {
   'detail.versions': ['Escolher versão', 'Choose version', 'Elegir versión'],
   'home.source_news': ['Novidades da lista', 'New from your lists', 'Novedades de la lista'],
   'home.continue': ['Continuar assistindo', 'Continue watching', 'Continuar viendo'],
+  'pin.missing': ['{0|Falta|Faltam} {0} {0|dígito|dígitos}', '{0} more {0|digit|digits} needed', '{0|Falta|Faltan} {0} {0|dígito|dígitos}'],
+  'pin.hint': ['Use as setas e OK, ou os números do controle', 'Use the arrows and OK, or the remote number keys', 'Usa las flechas y OK, o los números del mando'],
   'home.pct_watched': ['{0}% assistido', '{0}% watched', '{0}% visto'],
   'home.favorites': ['Favoritos', 'Favorites', 'Favoritos'],
   'home.sources': ['Suas fontes', 'Your sources', 'Tus fuentes'],
