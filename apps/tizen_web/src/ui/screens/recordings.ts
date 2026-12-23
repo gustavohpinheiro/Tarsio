@@ -61,6 +61,7 @@ export class RecordingsScreen extends MainScreen {
 
     this.view = new VirtualView<RecordingEntry>({
       rowH: 92,
+      desktop: { rowH: 68 },
       viewportH: 700,
       showPosition: true,
       render: (el, rec) => this.renderRow(el, rec),

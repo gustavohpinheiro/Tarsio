@@ -427,10 +427,16 @@ impl Engine {
         let dir = self.data_dir.join("lists");
         std::fs::create_dir_all(&dir).map_err(|e| FfiError::Store { detail: e.to_string() })?;
         let path = dir.join(format!("{}.m3u", source.id));
-        std::fs::write(&path, bytes).map_err(|e| FfiError::Store { detail: e.to_string() })?;
+        // ao lado até ser aceita: um arquivo inválido não troca a cópia de uma lista boa
+        let incoming = path.with_extension("m3u.new");
+        std::fs::write(&incoming, bytes).map_err(|e| FfiError::Store { detail: e.to_string() })?;
         source.url = path.to_string_lossy().into_owned();
         let _ = self.source_restored(&source.id);
-        self.rt.import_m3u_bytes(&source, bytes)?;
+        if let Err(error) = self.rt.import_m3u_bytes(&source, bytes) {
+            let _ = std::fs::remove_file(&incoming);
+            return Err(error.into());
+        }
+        std::fs::rename(&incoming, &path).map_err(|e| FfiError::Store { detail: e.to_string() })?;
         self.rt.reload_sources()?;
         self.after_source_added();
         self.ensure_versions_bg();
@@ -2011,10 +2017,7 @@ impl Engine {
 
     pub fn cancel_epg_refreshes(&self) {
         self.rt.hold_epg_maintenance(5);
-        let sources = self.rt.read(|st| st.epg_sources().unwrap_or_default());
-        for source in sources { self.rt.cancel(&format!("epg-src:{}", source.id)); }
-        let playlists = self.rt.read(|st| st.sources().unwrap_or_default());
-        for source in playlists { self.rt.cancel(&format!("epg-probe:{}", source.id)); }
+        self.rt.abort_background(&["epg-src:", "epg-probe:", "epg"]);
     }
 
     /// Importa um XMLTV (texto ou gzip) enviado como bytes. Devolve os programas gravados.
@@ -4862,6 +4865,15 @@ struct DeletionViews {
 impl DeletionViews {
     fn context(&self) -> account::DeletionContext<'_> {
         account::DeletionContext { sources: &self.sources, profiles: &self.profiles, active_profile: &self.active, main_profile: &self.main }
+    }
+}
+
+impl Engine {
+    /// Variante a abrir quando `url` é uma playlist mestre HLS (para os cascos com player próprio).
+    /// Bloqueia enquanto baixa (poucos segundos, menos se `cancel` for ligado); `None` = reproduzir
+    /// `url` como está.
+    pub fn hls_variant(&self, url: &str, user_agent: &str, max_height: u32, cancel: &AtomicBool) -> Option<String> {
+        self.rt.hls_variant(url, user_agent, None, max_height, cancel)
     }
 }
 

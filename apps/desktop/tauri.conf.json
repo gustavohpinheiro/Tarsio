@@ -1,0 +1,32 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Tarsio",
+  "version": "0.1.0",
+  "identifier": "io.github.gustavohpinheiro.tarsio",
+  "build": {
+    "frontendDist": "../tizen_web/dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [],
+    "security": {
+      "csp": null,
+      "capabilities": []
+    }
+  },
+  "bundle": {
+    "active": true,
+    "useLocalToolsDir": true,
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "license": "GPL-3.0-or-later",
+    "licenseFile": "../../LICENSE",
+    "category": "Video",
+    "shortDescription": "IPTV player",
+    "resources": {
+      "../../LICENSE": "LICENSE",
+      "../../LICENSE-EXCEPTION": "LICENSE-EXCEPTION",
+      "../../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md"
+    },
+    "fileAssociations": []
+  }
+}

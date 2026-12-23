@@ -1,0 +1,5 @@
+# Copyright (C) 2026 gustavohpinheiro (GPL-3.0-or-later)
+target/
+gen/
+node_modules/
+vendor/

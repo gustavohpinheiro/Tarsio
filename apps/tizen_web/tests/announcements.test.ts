@@ -39,9 +39,10 @@ describe('avisos', () => {
 
   it('respeita plataforma, versão e datas', () => {
     const items = parseAnnouncements(file([entry(), entry({ id: 'future', starts_at: '2027-02-01T00:00:00Z' }), entry({ id: 'past', expires_at: '2026-12-31T00:00:00Z' }),
-      entry({ id: 'android', platforms: ['android'] }), entry({ id: 'newer', min_version: '0.2' }), entry({ id: 'older', max_version: '0.0.9' })]))!;
+      entry({ id: 'android', platforms: ['android'] }), entry({ id: 'computer', platforms: ['desktop'] }), entry({ id: 'newer', min_version: '0.2' }), entry({ id: 'older', max_version: '0.0.9' })]))!;
     expect(currentAnnouncements(items, 'tizen', '0.1.0', now).map(a => a.id)).toEqual(['a']);
     expect(currentAnnouncements(items, 'android', '0.2.0', now).map(a => a.id)).toEqual(['android']);
+    expect(currentAnnouncements(items, 'desktop', '0.1.0', now).map(a => a.id)).toEqual(['computer']);
     expect(compareVersions('0.10', '0.9')).toBe(1);
     expect(compareVersions('1.0', '1.0.0')).toBe(0);
   });

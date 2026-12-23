@@ -13,6 +13,9 @@ import { profile, setEconomy } from './ui/perfstate';
 import { App } from './ui/app';
 import { browserDeviceLang, resolveInitialLangState, setLang, tr, type Lang } from './ui/strings';
 import { applyTheme } from './ui/theme';
+import { isDesktopShell } from './core/net';
+import { installDesktop } from './ui/desktop';
+import { shellCall } from './ui/desktopmode';
 
 function buildStage(): void {
   const app = document.getElementById('app') as HTMLElement;
@@ -23,9 +26,18 @@ if (import.meta.env.DEV || __TN_TEST__) {
   void import('./devtools/snapshot').then((m) => m.installSnapshot());
 }
 
+/** Marca a interface de computador; a folha de estilo dela quem serve é a casca (nada pesa na TV). */
+async function markDesktop(): Promise<void> {
+  const preview = import.meta.env.DEV && new URLSearchParams(location.search).has('desktop');
+  if (!isDesktopShell() && !preview) return;
+  document.documentElement.classList.add('desktop');
+  if (preview) await import('./ui/desktop.css');
+}
+
 async function boot(): Promise<void> {
   try {
   installAndroidKeys();
+  await markDesktop();
   buildStage();
   document.addEventListener('visibilitychange', () => document.body.classList.toggle('page-hidden', document.hidden));
   const kvStore = new Store(createKV());
@@ -49,7 +61,9 @@ async function boot(): Promise<void> {
     bootMeasure(bridge ? 'núcleo nativo' : 'carregar wasm', wasmStart);
     const app = new App();
     (window as unknown as { __tarsio?: App }).__tarsio = app;
+    installDesktop(() => app.pressBack());
     await app.start(core);
+    shellCall('pageReady');
   } catch (e) {
     const detail = e instanceof BootTimeoutError ? tr('boot.timeout_error', tr('boot.core_stage')) : e instanceof Error ? e.message : String(e);
     try { App.splash(tr('boot.error', detail), false); }

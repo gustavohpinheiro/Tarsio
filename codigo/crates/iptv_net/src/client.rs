@@ -24,6 +24,41 @@ use crate::error::{map_io, map_ureq, NetError};
 const MAX_BODY: u64 = 512 * 1024 * 1024;
 const MAX_REDIRECTS: u32 = 5;
 
+/// Grupo de conexões que podem ser derrubadas de fora, mesmo com o pedido parado à espera de cabeçalhos ou de corpo:
+/// fecha os soquetes na hora, e clientes criados depois já nascem encerrados.
+#[derive(Default)]
+pub struct AbortGroup {
+    state: std::sync::Mutex<(bool, Vec<ureq::Agent>)>,
+}
+
+impl AbortGroup {
+    pub fn abort(&self) {
+        let agents = {
+            let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.0 = true;
+            std::mem::take(&mut state.1)
+        };
+        for agent in agents {
+            agent.shutdown();
+        }
+    }
+
+    fn register(&self, agent: &ureq::Agent) {
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.0 {
+            agent.clone().shutdown();
+        } else {
+            state.1.push(agent.clone());
+        }
+    }
+}
+
+impl std::fmt::Debug for AbortGroup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AbortGroup")
+    }
+}
+
 /// Configuração do cliente.
 #[derive(Debug, Clone)]
 pub struct NetConfig {
@@ -43,6 +78,8 @@ pub struct NetConfig {
     pub user_agent: String,
     /// DNS usado em todas as conexões (compartilhado: trocar o modo vale para todos os clientes).
     pub dns: DnsHandle,
+    /// Trabalho de fundo que a reprodução pode interromper: os clientes criados com o grupo entram nele.
+    pub abort: Option<Arc<AbortGroup>>,
 }
 
 impl Default for NetConfig {
@@ -55,6 +92,7 @@ impl Default for NetConfig {
             max_decoded: DecodedLimits::default(),
             user_agent: "iptv-player/0.1".to_string(),
             dns: DnsHandle::default(),
+            abort: None,
         }
     }
 }
@@ -214,6 +252,9 @@ impl HttpClient {
             ureq::unversioned::transport::DefaultConnector::default(),
             ConfigurableResolver::new(cfg.dns.clone()),
         );
+        if let Some(group) = &cfg.abort {
+            group.register(&agent);
+        }
         Self {
             agent,
             policy: NetPolicy::from_sources(sources),
@@ -430,6 +471,85 @@ impl HttpClient {
                 }
             };
             return Ok(Sent { status, content_range, encoded, content_encoding, reader, meta });
+        }
+        Err(NetError::TooManyRedirects)
+    }
+
+    /// Baixa uma playlist de reprodução inteira (até `limit` bytes) e devolve também o endereço final.
+    ///
+    /// Os hosts dos redirecionamentos são liberados: o player vai segui-los para o mesmo pedido do
+    /// usuário (servidores Xtream mandam o fluxo para outro endereço). O restante da política vale a
+    /// cada salto. O pedido vai com `Connection: close`: nada fica aberto quando a função retorna.
+    ///
+    /// `deadline` vale para tudo, saltos e corpo; um corpo parado desiste antes (2 s). Com `cancel`
+    /// ligado, desiste no próximo pedaço e fecha a conexão.
+    pub fn fetch_playlist(
+        &mut self,
+        url: &str,
+        opts: &RequestOpts,
+        limit: u64,
+        deadline: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<(String, Vec<u8>), NetError> {
+        const STALL: Duration = Duration::from_secs(2);
+        let started = std::time::Instant::now();
+        let give_up = || {
+            let left = deadline.saturating_sub(started.elapsed());
+            if cancel.load(Ordering::SeqCst) || left.is_zero() { Err(NetError::Timeout) } else { Ok(left) }
+        };
+        let mut current = self.check_url(url)?;
+        for _ in 0..=MAX_REDIRECTS {
+            let mut req = self
+                .agent
+                .get(current.as_str())
+                .config()
+                .timeout_global(Some(give_up()?))
+                .timeout_per_read(Some(STALL))
+                .build()
+                .header("Connection", "close");
+            if let Some(ua) = &opts.user_agent {
+                req = req.header("User-Agent", ua);
+            }
+            if let Some(referer) = &opts.referer {
+                req = req.header("Referer", referer);
+            }
+            let resp = req.call().map_err(map_ureq)?;
+            let status = resp.status().as_u16();
+            if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                let next = resp
+                    .headers()
+                    .get("location")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|location| current.join(location).ok())
+                    .filter(|next| matches!(next.scheme(), "http" | "https"))
+                    .ok_or_else(|| NetError::Parse("redirecionamento sem Location".into()))?;
+                if let Some(host) = host_of(&next) {
+                    // HTTP simples só continua liberado se o destino também não perder a criptografia
+                    if next.scheme() == "http" && current.scheme() == "https" {
+                        return Err(NetError::HostNotAllowed { host });
+                    }
+                    self.allow_host(&host);
+                }
+                current = self.check_url(next.as_str())?;
+                continue;
+            }
+            if !(200..300).contains(&status) {
+                return Err(NetError::Http(status));
+            }
+            let mut reader = resp.into_body().into_with_config().limit(limit.saturating_add(1)).reader();
+            let (mut body, mut piece) = (Vec::new(), [0u8; 8 * 1024]);
+            loop {
+                give_up()?;
+                let read = reader.read(&mut piece).map_err(|e| map_io(&e))?;
+                if read == 0 {
+                    break;
+                }
+                body.extend_from_slice(&piece[..read]);
+                if body.len() as u64 > limit {
+                    return Err(NetError::Parse("playlist maior que o limite".into()));
+                }
+            }
+            return Ok((current.to_string(), body));
         }
         Err(NetError::TooManyRedirects)
     }

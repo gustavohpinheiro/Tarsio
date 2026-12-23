@@ -52,7 +52,7 @@ export function parseAnnouncement(raw: unknown): Announcement | null {
   if (a.level !== 'info' && a.level !== 'important') return null;
   if (typeof a.starts_at !== 'string' || Number.isNaN(Date.parse(a.starts_at))) return null;
   if (typeof a.expires_at !== 'string' || Number.isNaN(Date.parse(a.expires_at))) return null;
-  if (!Array.isArray(a.platforms) || !a.platforms.every((p) => p === 'tizen' || p === 'android' || p === 'web')) return null;
+  if (!Array.isArray(a.platforms) || !a.platforms.every((p) => p === 'tizen' || p === 'android' || p === 'desktop' || p === 'web')) return null;
   if (!version(a.min_version) || !version(a.max_version)) return null;
   if (!isText(a.title, MAX_TITLE_CHARS) || !isText(a.body, MAX_BODY_CHARS)) return null;
   return {

@@ -72,6 +72,10 @@ class ThinWebShellActivity : WebShellActivity() {
         super.onDestroy()
     }
 
+    override fun holdNativeBackground() {
+        homeEngine?.webCall("epg_hold", "[]")
+    }
+
     override fun onWebReady(web: WebView) {
         val app = application as TarsioApp
         val engine = try {
@@ -128,6 +132,10 @@ class ThinWebShellActivity : WebShellActivity() {
                     engine.webCall("invalidate", "[]")
                     if (event is EngineEvent.SourceRefreshed) HomePublisher.refreshAsync(app, explicit = false)
                     main.post { web.evaluateJavascript("window.__tnThinChanged&&window.__tnThinChanged()", null) }
+                }
+                thinEpgScript(event)?.let { script ->
+                    engine.webCall("invalidate", "[]")
+                    main.post { web.evaluateJavascript(script, null) }
                 }
             }
         })
@@ -240,4 +248,11 @@ internal class PendingHomeLink {
         uri = null
         profile = null
     }
+}
+
+/** O que a página ouve sobre o guia: canais novos casados, ou o motivo de não ter chegado. */
+internal fun thinEpgScript(event: EngineEvent): String? = when (event) {
+    is EngineEvent.EpgImported -> "window.__tnThinChanged&&window.__tnThinChanged()"
+    is EngineEvent.EpgFailed -> "window.__tnThinEpgFailed&&window.__tnThinEpgFailed(${org.json.JSONObject.quote(event.message)})"
+    else -> null
 }

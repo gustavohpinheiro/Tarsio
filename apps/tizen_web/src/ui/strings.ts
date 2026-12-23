@@ -329,6 +329,11 @@ const S: Record<string, Row> = {
     'Notice: Tarsio is a neutral media player only — it does not provide, host, sell, index or recommend content, has no affiliation with providers, and does not circumvent DRM. Use only sources you have the right to access. Optional recording is disabled by default and used at your own risk (it may be prohibited by law or provider terms). No warranty (GPL-3.0-or-later, sections 15 and 16). Trademarks cited (Samsung, Tizen, Android, Android TV, Google Cast/Chromecast, TMDB, IMDb) belong to their owners, with no endorsement.',
     'Aviso: Tarsio es solo un reproductor neutro — no proporciona, aloja, vende, indexa ni recomienda contenido, no tiene vínculo con proveedores y no elude DRM. Usa solo fuentes a las que tengas derecho. La grabación opcional está desactivada por defecto y es bajo tu cuenta y riesgo (puede estar prohibida por ley o por los términos del proveedor). Sin garantía (GPL-3.0-or-later, secciones 15 y 16). Las marcas citadas (Samsung, Tizen, Android, Android TV, Google Cast/Chromecast, TMDB, IMDb) pertenecen a sus titulares, sin respaldo.',
   ],
+  'desktop.about': [
+    'Vídeo: libmpv (mpv, GPL-2.0-or-later) com FFmpeg e bibliotecas próprias, em partes GPL. Os textos LICENSE, LICENSE-EXCEPTION e THIRD_PARTY_NOTICES.md acompanham o programa, na pasta de instalação. Código-fonte: https://github.com/gustavohpinheiro/Tarsio (repositório e releases).',
+    'Video: libmpv (mpv, GPL-2.0-or-later) with FFmpeg and its own libraries, partly GPL. The LICENSE, LICENSE-EXCEPTION and THIRD_PARTY_NOTICES.md texts come with the program, in its installation folder. Source code: https://github.com/gustavohpinheiro/Tarsio (repository and releases).',
+    'Vídeo: libmpv (mpv, GPL-2.0-or-later) con FFmpeg y bibliotecas propias, en parte GPL. Los textos LICENSE, LICENSE-EXCEPTION y THIRD_PARTY_NOTICES.md acompañan al programa, en su carpeta de instalación. Código fuente: https://github.com/gustavohpinheiro/Tarsio (repositorio y releases).',
+  ],
   'ffmpeg.about': [
     'FFmpeg 6.0.1 (LGPL-2.1-or-later) e Media3 decoder_ffmpeg (Apache-2.0): decodificação de áudio por software em biblioteca dinâmica (libffmpegJNI.so). Código-fonte, script e instruções: https://github.com/gustavohpinheiro/Tarsio (repositório e releases). Texto da LGPL-2.1: COPYING.LGPLv2.1 nos pacotes de release ou https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html.',
     'FFmpeg 6.0.1 (LGPL-2.1-or-later) and Media3 decoder_ffmpeg (Apache-2.0): software audio decoding via dynamically linked library (libffmpegJNI.so). Source code, build script, and instructions: https://github.com/gustavohpinheiro/Tarsio (repository and releases). LGPL-2.1 text: COPYING.LGPLv2.1 in release packages or https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html.',
@@ -435,6 +440,13 @@ const S: Record<string, Row> = {
   'first.title': ['Boas-vindas ao Tarsio', 'Welcome to Tarsio', 'Te damos la bienvenida a Tarsio'],
   'first.subtitle': ['Traga a sua lista e assista na TV da sala', 'Bring your playlist and watch it on the living room TV', 'Trae tu lista y mírala en la tele del salón'],
   'first.phone': ['Cadastrar a lista pelo celular', 'Add the playlist from your phone', 'Añadir la lista desde el móvil'],
+  'desktop.open_file': ['Abrir arquivo M3U', 'Open an M3U file', 'Abrir un archivo M3U'],
+  'desktop.minimize': ['Minimizar', 'Minimize', 'Minimizar'],
+  'desktop.maximize': ['Maximizar', 'Maximize', 'Maximizar'],
+  'desktop.restore': ['Restaurar', 'Restore', 'Restaurar'],
+  'desktop.close': ['Fechar', 'Close', 'Cerrar'],
+  'desktop.volume': ['Volume', 'Volume', 'Volumen'],
+  'desktop.fullscreen': ['Tela cheia', 'Full screen', 'Pantalla completa'],
   'first.type': ['Digitar na TV', 'Type it on the TV', 'Escribir en la TV'],
   'first.account': ['Entrar na Conta Tarsio', 'Sign in to Tarsio Account', 'Entrar en la Cuenta Tarsio'],
   'first.retry': ['Tentar de novo', 'Try again', 'Reintentar'],
@@ -710,8 +722,6 @@ const S: Record<string, Row> = {
   'set.refresh_on_open': ['Ao abrir o app', 'When the app opens', 'Al abrir la app'],
   'set.refresh_manual': ['Só quando eu pedir', 'Only when I ask', 'Solo cuando yo lo pida'],
   'set.refresh_every': ['A cada {0} h', 'Every {0} h', 'Cada {0} h'],
-  'set.refresh_limit': ['Limite durante filmes e séries', 'Limit during movies and series', 'Límite durante películas y series'],
-  'set.refresh_limit_value': ['{0} KiB/s', '{0} KiB/s', '{0} KiB/s'],
   'set.refresh_invalid': ['Escolha um intervalo da lista.', 'Pick an interval from the list.', 'Elige un intervalo de la lista.'],
   'set.last_refresh': ['Última atualização: {0}', 'Last refresh: {0}', 'Última actualización: {0}'],
   'set.refresh_never': ['nunca', 'never', 'nunca'],
@@ -814,7 +824,7 @@ const S: Record<string, Row> = {
   'epg.warn_incomplete': ['Guia incompleto: foram importados os dados disponíveis.', 'Incomplete guide: available data was imported.', 'Guía incompleta: se importaron los datos disponibles.'],
   'epg.err_catalog_changed': ['O catálogo mudou durante a importação do guia.', 'The catalogue changed while importing the guide.', 'El catálogo cambió durante la importación de la guía.'],
   'epg.err_invalid_xml': ['O arquivo XMLTV está inválido ou corrompido.', 'The XMLTV guide file is invalid or corrupted.', 'El archivo XMLTV no es válido o está dañado.'],
-  'epg.err_too_large': ['O guia descomprimido passa do limite permitido (arquivo malicioso ou corrompido).', 'The decompressed guide exceeds the allowed limit (malicious or corrupted file).', 'La guía descomprimida supera el límite permitido (archivo malicioso o dañado).'],
+  'epg.err_too_large': ['O guia é grande demais para este aparelho; o guia anterior continua valendo.', 'The guide is too large for this device; the previous guide is kept.', 'La guía es demasiado grande para este dispositivo; se mantiene la guía anterior.'],
   'epg.err_io': ['Falha ao ler os dados da guia de programação.', 'Failed to read programme guide data.', 'Error al leer los datos de la guía.'],
   'cloud_backup.title': ['Backup na nuvem', 'Cloud backup', 'Copia en la nube'],
   'cloud_backup.now': ['Fazer backup agora', 'Back up now', 'Hacer copia ahora'],
@@ -889,6 +899,11 @@ const S: Record<string, Row> = {
   'rec.scheduled_prompt': ['Gravação agendada pronta: {0}. Trocar para o canal {1} para gravar? (Não abre conexão paralela.)', 'Scheduled recording ready: {0}. Switch to channel {1} to record? (No parallel connection.)', 'Grabación programada lista: {0}. ¿Cambiar al canal {1} para grabar? (No abre conexión paralela.)'],
   'rec.switch_to_record': ['Parar vídeo atual e gravar {0} (mantém 1 conexão)?', 'Stop current playback and record {0} (keeps 1 connection)?', '¿Detener la reproducción actual y grabar {0} (mantiene 1 conexión)?'],
   'rec.tizen_no_watch': ['Na TV Samsung (AVPlay), não é possível gravar e assistir ao mesmo tempo sem abrir uma segunda conexão com o provedor. Parar a reprodução e gravar este canal sem assistir?', 'On Samsung TV (AVPlay), recording while watching is not possible without opening a second connection to the provider. Stop playback and record without watching?', 'En TV Samsung (AVPlay), no es posible grabar y ver al mismo tiempo sin abrir una segunda conexión con el proveedor. ¿Detener la reproducción y grabar sin ver?'],
+  'update.deferred': ['A atualização será feita depois que a reprodução ou a gravação terminar.', 'The update will run after playback or recording ends.', 'La actualización se hará cuando termine la reproducción o la grabación.'],
+  'update.interrupted': [
+    'A lista {0} será baixada de novo quando o vídeo ou a gravação parar.',
+    'List {0} will be downloaded again when the video or recording stops.',
+    'La lista {0} se descargará de nuevo cuando se detenga el video o la grabación.'],
   'rec.blocked_playback': ['Gravação em andamento: pare a gravação antes de assistir para não abrir duas conexões.', 'Recording in progress: stop the recording before watching to avoid opening two connections.', 'Grabación en curso: detén la grabación antes de ver para no abrir dos conexiones.'],
   'rec.active_stop_first': ['Já existe uma gravação em andamento.', 'A recording is already in progress.', 'Ya hay una grabación en curso.'],
   'rec.exit_confirm': ['Há uma gravação em andamento. Parar a gravação e sair do player?', 'A recording is in progress. Stop recording and exit the player?', 'Hay una grabación en curso. ¿Detener la grabación y salir del reproductor?'],
@@ -1098,12 +1113,19 @@ export function readTizenLocale(cb: (locale: string | null) => void): void {
 
 const IDX: Record<Lang, 0 | 1 | 2> = { 'pt-BR': 0, en: 1, es: 2 };
 
+let overrides: Record<string, Row> = {};
+
+/** Textos próprios de uma plataforma (o computador não tem controle remoto). */
+export function overrideStrings(rows: Record<string, Row>): void {
+  overrides = rows;
+}
+
 /** Traduz uma chave; `{0}`, `{1}` ou `{nome}` recebem os parâmetros. */
 export function tr(key: string, ...params: (string | number)[]): string;
 export function tr(key: string, params: Record<string, string | number>): string;
 export function tr(key: string, ...rest: unknown[]): string {
-  const row = S[key];
-  let s = row ? row[IDX[current]] || row[1] : key;
+  const row = overrides[key] ?? S[key];
+  let s = row ? row[IDX[current]] ?? row[1] : key;
   const first = rest[0];
   const named = first && typeof first === 'object' ? first as Record<string, string | number> : undefined;
   // `{nome|singular|plural}`: escolhe a palavra pela quantidade

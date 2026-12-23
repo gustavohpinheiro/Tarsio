@@ -12,6 +12,8 @@ import { h, ICONS } from './dom';
 import { appendCover, type CoverKind } from './cover';
 import { releaseImages } from './img';
 import { ratingText } from '../core/imdb';
+import { isDesktopUi } from './desktopmode';
+import { DESKTOP_CAPTION_H, DESKTOP_CELL_GAP } from './virtual';
 import { tr } from './strings';
 
 export interface CardData {
@@ -40,6 +42,16 @@ export interface CardOpts {
   /** Largura/altura da área da imagem (px). */
   w: number;
   imgH: number;
+}
+
+/** Ajusta a célula de uma grade de capas e devolve o tamanho da imagem. */
+export function sizePosterCell(el: HTMLElement, view: { cellWidth: number; rowHeight: number }): CardOpts {
+  const desktop = isDesktopUi();
+  const w = view.cellWidth - (desktop ? DESKTOP_CELL_GAP : 24);
+  const h = view.rowHeight - 16;
+  el.style.width = `${w}px`;
+  el.style.height = `${h}px`;
+  return { w, imgH: desktop ? h - DESKTOP_CAPTION_H : 328 };
 }
 
 /** Preenche (ou reaproveita) o elemento do cartão. Idempotente: limpa o conteúdo anterior. */

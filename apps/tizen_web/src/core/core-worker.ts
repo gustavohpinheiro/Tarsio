@@ -50,8 +50,6 @@ function confirmShrink(oldCount: number, newCount: number): Promise<boolean> {
 let refreshAutomatic = false;
 let refreshPublishEarly = false;
 let refreshPaused = false;
-let refreshRate = 0;
-let refreshDeadline = 0;
 let epgMaintenance = false;
 const matchSamples = new TimingSamples();
 const guideEnc = new TextEncoder(); const guideDec = new TextDecoder();
@@ -63,11 +61,9 @@ function guideStore(): PackedBlobStore {
   return guideBlobs;
 }
 if (typeof self.addEventListener === 'function') self.addEventListener('message', (event: MessageEvent) => {
-  const value = event.data as { type?: string; paused?: boolean; bytesPerSecond?: number };
+  const value = event.data as { type?: string; paused?: boolean };
   if (value?.type !== 'refresh_control') return;
   refreshPaused = value.paused === true;
-  refreshRate = Math.max(0, Number(value.bytesPerSecond) || 0);
-  if (!refreshRate) refreshDeadline = 0;
 });
 async function waitRefreshReady(): Promise<void> {
   const pausedAt = refreshPaused && epgMaintenance ? performance.now() : 0;
@@ -76,17 +72,6 @@ async function waitRefreshReady(): Promise<void> {
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   if (pausedAt) recordTiming('epg.pause', performance.now() - pausedAt);
-}
-async function limitRefreshChunk(bytes: number): Promise<void> {
-  await waitRefreshReady();
-  if (!refreshRate) return;
-  refreshDeadline = Math.max(performance.now(), refreshDeadline) + bytes * 1000 / refreshRate;
-  while (performance.now() < refreshDeadline) {
-    if (operationSignal?.aborted) throw new DOMException('Cancelado', 'AbortError');
-    await new Promise(resolve => setTimeout(resolve, Math.min(100, Math.max(1, refreshDeadline - performance.now()))));
-    await waitRefreshReady();
-    if (!refreshRate) { refreshDeadline = 0; return; }
-  }
 }
 class MaintenanceNet extends Net {
   private captured: Uint8Array[] = [];
@@ -118,7 +103,6 @@ class MaintenanceNet extends Net {
     }
     const response = await super.open(url, options);
     if (!response.body?.getReader) {
-      if (response.status !== 304 && refreshRate > 0) throw new Error('fluxo necessário para limitar a rede');
       return response;
     }
     const record = ratingsFile && !this.useCachedRatings && response.ok;
@@ -132,7 +116,7 @@ class MaintenanceNet extends Net {
           await waitRefreshReady();
           const part = await reader.read();
           if (part.value?.length) {
-            await limitRefreshChunk(part.value.length);
+            await waitRefreshReady();
             if (record && !this.captureOverflow) {
               this.capturedBytes += part.value.length;
               if (this.capturedBytes > 16 * 1024 * 1024) { this.captured = []; this.captureOverflow = true; }
@@ -265,8 +249,6 @@ serveWorker(self as unknown as HostPort, {
         onCatalogPrepared: prepared => { postPrepared(self as unknown as { postMessage(message: unknown, transfer: Transferable[]): void }, prepared); },
         isPlaying: () => refreshPaused,
         beforeNetworkRead: waitRefreshReady,
-        beforeNetworkChunk: limitRefreshChunk,
-        requireNetworkStream: () => refreshAutomatic,
         onStatus: event => { if (event.diff) lastDiff = event.diff; // Sem total conhecido, o percentual negativo leva os bytes lidos.
           statusSink?.(event.phase, event.total ? 100 * (event.loaded ?? 0) / event.total : -(event.loaded ?? 0)); },
         ...(input.backgroundRefresh ? { onEpgUrls: (urls: string[]) => { refreshEpgUrls.push(...urls); } } : {}),
@@ -313,7 +295,7 @@ serveWorker(self as unknown as HostPort, {
     operationSignal = signal;
     refreshAutomatic = args[1] === false;
     refreshPublishEarly = args[2] === true;
-    if (!refreshAutomatic) { refreshPaused = false; refreshRate = 0; refreshDeadline = 0; }
+    if (!refreshAutomatic) refreshPaused = false;
     loader.beginGeneration(source.id);
     let published = false;
     try {

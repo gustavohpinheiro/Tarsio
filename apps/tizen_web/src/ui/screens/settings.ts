@@ -56,7 +56,7 @@ import { normalizeAltServer } from '../../core/altserver';
 import { applyEdit, losesHiddenSecret, editFields } from '../../core/source-edit';
 import { diagnosticKey } from '../../core/errors';
 import { isTizen } from '../../core/platform';
-import { isAndroidShell } from '../../core/net';
+import { isAndroidShell, isDesktopShell } from '../../core/net';
 import { exportPlayerPrefs, importPlayerPrefs, randomSalt, readBlobArrayBuffer, REFRESH_ON_OPEN, type Secrets } from '../../core/storage';
 import { fmtBytes, RECORDING_LIMIT_OPTIONS_MB } from '../../core/recorder';
 import type { Ctx } from '../ctx';
@@ -72,6 +72,7 @@ import { estimateMb, type ImdbState } from '../../core/imdb';
 import { TMDB_SITE } from '../../core/tmdb';
 import { epgErrorText, getLang, setLang, sourceErrorText, tr, browserDeviceLang, mapLocaleToLang, readTizenLocale, type Lang } from '../strings';
 import { applyTheme, THEME_PREFS, type ThemePref } from '../theme';
+import { isDesktopUi, shellCall } from '../desktopmode';
 import { VirtualView } from '../virtual';
 import QRCode from 'qrcode';
 import { isRelayConfigured } from '../../core/relay';
@@ -208,6 +209,7 @@ export function aboutRows(
     { label: tr('about.disclaimer'), note: true },
   ];
   if (isAndroidShell()) rows.push({ label: tr('ffmpeg.about'), note: true });
+  if (isDesktopShell()) rows.push({ label: tr('desktop.about'), note: true });
   rows.push(
     { label: tr('set.clear_cache'), run: clearCache },
     { label: tr('imdb.attribution'), note: true },
@@ -635,11 +637,6 @@ export class SettingsScreen extends MainScreen {
             color: { yellow: () => this.removeSource(s.id, s.name) },
           });
         }
-        rows.push({ label: tr('set.refresh_limit'), value: tr('set.refresh_limit_value', this.ctx.prefs().refreshLimitKiBps ?? 512), run: () => {
-          this.ctx.modal.choose<number>(tr('set.refresh_limit'), [128, 256, 512, 1024, 2048].map(n => ({ label: tr('set.refresh_limit_value', n), value: n })), n => {
-            this.ctx.savePrefs({ refreshLimitKiBps: n }); this.refresh();
-          });
-        } });
         if (snap.sources.length > 0) rows.push({
           label: tr('set.refresh_all'),
           run: () => { for (const source of enabledOnly(snap.sources, this.ctx.core.raw)) this.ctx.dispatch({ type: 'refresh_source', id: source.id }); },
@@ -1257,7 +1254,7 @@ export class SettingsScreen extends MainScreen {
   }
 
   private sectionHidden(i: number): boolean {
-    return SECTIONS[i]?.id === 'recording' && (this.ctx.recorder?.isChildProfile() ?? false);
+    return SECTIONS[i]?.id === 'recording' && (isDesktopShell() || (this.ctx.recorder?.isChildProfile() ?? false));
   }
 
   private stepSection(from: number, dir: -1 | 1): number {
@@ -1302,7 +1299,7 @@ export class SettingsScreen extends MainScreen {
       if (viewport.scrollTop > top) viewport.scrollTop = top;
       return;
     }
-    viewport.scrollTop = scrollPositionForFocus(viewport.scrollTop, viewport.clientHeight - MORE_H, top, target.offsetHeight);
+    viewport.scrollTop = scrollPositionForFocus(viewport.scrollTop, viewport.clientHeight - (isDesktopUi() ? 0 : MORE_H), top, target.offsetHeight);
   }
 
   private updateThumb(viewport: HTMLElement, thumb: HTMLElement): void {
@@ -1587,6 +1584,11 @@ export class SettingsScreen extends MainScreen {
 
   /** Arquivo local: em DEV por caminho do disco; fora da TV também por seletor de arquivo do navegador. */
   private addM3uFile(): void {
+    // no computador a casca abre o diálogo do sistema e importa a lista
+    if (isDesktopUi()) {
+      shellCall('openPlaylist');
+      return;
+    }
     const dev = this.ctx.net.dev;
     const fields = [{ key: 'name', label: tr('form.name'), required: true }];
     if (dev) fields.push({ key: 'path', label: tr('form.path'), required: false } as never);
@@ -1731,6 +1733,7 @@ export class SettingsScreen extends MainScreen {
     let idx = 0;
     const view = new VirtualView<(typeof all)[number]>({
       rowH: 60,
+      desktop: { rowH: 40 },
       viewportH: 700,
       render: (el, c) => {
         el.className = 'vcell row focusable';

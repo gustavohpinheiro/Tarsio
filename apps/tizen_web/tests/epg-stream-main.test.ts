@@ -109,4 +109,48 @@ describe('guia em fluxo sem Worker (fallback na thread principal)', () => {
     expect(mgr.sources()[0].programme_count).toBe(1);
     mgr.dispose(); raw.free();
   }, 30000);
+
+  it('guia encurtado é baixado inteiro de novo antes de acabar, mesmo sem mudança no servidor', async () => {
+    let now = 1_750_000_000;
+    const horizon = 18 * 3600;
+    const xml = `<tv><channel id="42"><display-name>Aurora</display-name></channel>`
+      + `<programme channel="42" start="${ts(now - 300)}" stop="${ts(now + 3300)}"><title>Jornal</title></programme></tv>`;
+    const seen: Array<Record<string, string> | undefined> = [];
+    const fetchImpl: FetchLike = async (_url, init) => {
+      seen.push(init?.headers);
+      if (init?.headers?.['If-None-Match'] === '"g1"') return new Response(null, { status: 304 }) as never;
+      return new Response(xml, { status: 200, headers: { ETag: '"g1"' } }) as never;
+    };
+    const store = new Store(new MemoryKV());
+    const raw = new wasm.Engine(); const core = new Core(raw, () => '');
+    // the core says it could only keep 18 hours of this guide
+    const finish = raw.epg_import_source_finish!.bind(raw);
+    let short = true;
+    raw.epg_import_source_finish = (at: number) => JSON.stringify({ ...JSON.parse(finish(at)), horizon_secs: short ? horizon : null });
+    const mgr = new EpgManager({ core, store, blobs: new MemBlobs(), nowSec: () => now, isPlaying: () => false, onUserDataChanged: () => {}, net: new Net({ fetchImpl }) });
+    const [source] = await mgr.addSource('Guia', 'http://guia.invalid/xmltv.php?x=1', false);
+    await mgr.refreshSource(source.id);
+    expect(mgr.shortGuideDue()).toBe(false);
+
+    now += horizon / 2 - 60;
+    await mgr.autoRefreshDue(false);
+    expect(seen).toHaveLength(1);
+
+    now += 120; // half of what was kept is gone, long before the daily refresh
+    expect(mgr.shortGuideDue()).toBe(true);
+    await mgr.autoRefreshDue(false);
+    expect(seen).toHaveLength(2);
+    expect(seen[1]?.['If-None-Match']).toBeUndefined();
+    expect(mgr.shortGuideDue()).toBe(false);
+
+    // the guide fits again: back to the usual revalidation
+    short = false;
+    now += horizon / 2;
+    await mgr.autoRefreshDue(false);
+    now += 25 * 3600;
+    await mgr.autoRefreshDue(false);
+    expect(seen[seen.length - 1]).toMatchObject({ 'If-None-Match': '"g1"' });
+    expect(mgr.shortGuideDue()).toBe(false);
+    mgr.dispose(); raw.free();
+  }, 30000);
 });

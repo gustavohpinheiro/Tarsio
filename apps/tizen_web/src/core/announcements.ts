@@ -17,7 +17,7 @@ const MAX_BODY = 1000;
 const MAX_SEEN = 200;
 const STORE_KEY = 'announcements';
 
-export type AnnouncementPlatform = 'tizen' | 'android' | 'web';
+export type AnnouncementPlatform = 'tizen' | 'android' | 'desktop' | 'web';
 export type AnnouncementLang = 'pt-BR' | 'en' | 'es';
 type Texts = Record<AnnouncementLang, string>;
 

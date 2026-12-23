@@ -6,6 +6,7 @@ import { MemoryBlobStore, MemoryKV, Store } from '../src/core/storage';
 import type { SourceRecord } from '../src/types';
 import { SourceLoader, waitForPreparedEpisodes } from '../src/core/sources';
 import { openWorkerOrFallback } from '../src/core/worker-rpc';
+import { resetWorkerGate } from '../src/core/worker-gate';
 import { DEFAULT_META } from '../src/core/imdb';
 
 vi.mock('../src/core/worker-rpc', async importOriginal => ({
@@ -20,7 +21,7 @@ function setup(worker: object, paused = false, playing?: () => boolean, video?: 
     snapshot: () => ({ counts: { live: 0, vod: 0, series: 0 }, sources: [source] }), dispatch: () => [] };
   const loader = new SourceLoader({ core: core as never, net: {} as never, blobs: new MemoryBlobStore(),
     store: new Store(new MemoryKV()), nowSec: () => 0, onStatus: () => {}, backgroundCore: true,
-    isPlaying: video, refreshControl: () => ({ paused: playing ? playing() : paused, bytesPerSecond: 0, allowDuringPlayback: true }) });
+    isPlaying: video, refreshControl: () => ({ paused: playing ? playing() : paused }) });
   return loader as unknown as { prepareInWorker(s: SourceRecord, manual: boolean, check: () => void): Promise<unknown> };
 }
 // A vaga única de worker troca `close` por um invólucro; `closed` guarda o espião original.
@@ -28,7 +29,8 @@ const fake = (call: ReturnType<typeof vi.fn>) => { const closed = vi.fn(); retur
   subscribeProgress: vi.fn(), onCatalogPrepared: vi.fn(), setRefreshControl: vi.fn() }; };
 
 describe('atualização em Worker', () => {
-  beforeEach(() => vi.clearAllMocks());
+  // um Worker preso de propósito não devolve a vaga única
+  beforeEach(() => { vi.clearAllMocks(); resetWorkerGate(); });
   it('executa a primeira passagem no worker e publica páginas no núcleo', async () => {
     let revision = 0;
     const raw = { user_json: () => '{}', imdb_state_counts: () => JSON.stringify({ revision }),
@@ -90,6 +92,78 @@ describe('atualização em Worker', () => {
     expect(call).not.toHaveBeenCalled();
     expect(worker.closed).not.toHaveBeenCalled();
   });
+  // Um Worker que só termina quando é cancelado, como um download preso.
+  const stuck = (answers: boolean) => vi.fn(async (method: string, _args: unknown[], options: { signal?: AbortSignal }) => {
+    if (method === 'restore') return { counts: { live: 0, vod: 0, series: 0 } };
+    return new Promise<never>((_resolve, reject) => {
+      if (answers) options.signal?.addEventListener('abort', () => reject(new DOMException('Cancelado', 'AbortError')));
+    });
+  });
+
+  it('o download pedido pelo usuário no Worker para antes de o vídeo conectar', async () => {
+    const call = stuck(true);
+    const worker = fake(call);
+    const loader = setup(worker) as unknown as SourceLoader;
+    const update = expect(loader.refresh(source, true)).rejects.toThrow('maintenance_deferred');
+    await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(2));
+    await loader.interruptForPlayback();
+    expect((call.mock.calls[1][2] as { signal: AbortSignal }).signal.aborted).toBe(true);
+    expect(worker.closed).toHaveBeenCalled();
+    await update;
+  });
+
+  it.each([
+    ['o alternativo já tinha entregue a lista recusada', true],
+    ['outra parte é baixada depois de uma interpretada', false],
+  ])('para o download no Worker quando %s', async (_name, alternate) => {
+    let attempts = 0;
+    let progress: (event: { stage: string; percent: number }) => void = () => {};
+    const call = vi.fn(async (method: string, _args: unknown[], options: { signal?: AbortSignal }) => {
+      if (method === 'restore') return { counts: { live: 0, vod: 0, series: 0 } };
+      progress({ stage: 'download', percent: 1 });
+      if (++attempts === 1) progress({ stage: 'parse', percent: 100 });
+      if (attempts === 1 && alternate) throw new Error('lista recusada');
+      if (!alternate) progress({ stage: 'download', percent: 50 });
+      return new Promise<never>((_resolve, reject) => {
+        options.signal?.addEventListener('abort', () => reject(new DOMException('Cancelado', 'AbortError')));
+      });
+    });
+    const worker = { ...fake(call), subscribeProgress: vi.fn((listener: typeof progress) => { progress = listener; return () => {}; }) };
+    const loader = setup(worker) as unknown as SourceLoader;
+    if (alternate) (loader as unknown as { d: { store: Store } }).d.store.save('prefs', { altServers: { s: 'http://alt.invalid' } });
+    let failure = '';
+    void loader.refresh(source, true).catch((error: Error) => { failure = error.message; });
+    await vi.waitFor(() => expect(call.mock.calls.filter(([method]) => method === 'refresh')).toHaveLength(alternate ? 2 : 1));
+    await loader.interruptForPlayback();
+    const last = call.mock.calls[call.mock.calls.length - 1];
+    expect((last[2] as { signal: AbortSignal }).signal.aborted).toBe(true);
+    await vi.waitFor(() => expect(failure).toBe('maintenance_deferred'));
+  });
+
+  it('encerra o Worker que não confirma o cancelamento', async () => {
+    const call = stuck(false);
+    const worker = fake(call);
+    const loader = setup(worker) as unknown as SourceLoader;
+    void loader.refresh(source, true).catch(() => {});
+    await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(2));
+    const started = Date.now();
+    await loader.interruptForPlayback();
+    expect(worker.closed).toHaveBeenCalled();
+    expect(Date.now() - started).toBeLessThan(2500);
+  });
+
+  it('com a lista já baixada o Worker segue gravando quando o vídeo abre', async () => {
+    let progress!: (event: { stage: string; percent: number }) => void;
+    const call = stuck(true);
+    const worker = { ...fake(call), subscribeProgress: vi.fn((listener: typeof progress) => { progress = listener; return () => {}; }) };
+    const loader = setup(worker) as unknown as SourceLoader;
+    void loader.refresh(source, true).catch(() => {});
+    await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(2));
+    progress({ stage: 'parse', percent: 0 });
+    expect(loader.interruptForPlayback()).toBeUndefined();
+    expect((call.mock.calls[1][2] as { signal: AbortSignal }).signal.aborted).toBe(false);
+  });
+
   it('retorna fallback se a restauração falhar antes de baixar', async () => {
     const worker = fake(vi.fn(async () => { throw new Error('cache inválido'); }));
     await expect(setup(worker).prepareInWorker(source, false, () => {})).resolves.toBeNull();
@@ -129,7 +203,7 @@ describe('atualização em Worker', () => {
     vi.spyOn(loader as never, 'readParsed' as never).mockResolvedValue(true as never);
     vi.spyOn(loader as never, 'retryEarlyCatalog' as never).mockResolvedValue(undefined as never);
     await expect((loader as unknown as { prepareInWorker(s: SourceRecord, manual: boolean, check: () => void): Promise<unknown> }).prepareInWorker(source, false, () => {})).rejects.toThrow('fim de teste');
-    expect(worker.setRefreshControl).toHaveBeenCalledWith(true, 0);
+    expect(worker.setRefreshControl).toHaveBeenCalledWith(true);
     expect(aborted).toBe(false);
   });
   it('aguarda o fim da reprodução antes de tentar recuperar a fonte', async () => {

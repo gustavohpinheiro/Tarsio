@@ -12,7 +12,7 @@ import { cancelDictation, dictate, voiceSupported } from '../../input/dictation'
 import { withVoiceNotice } from '../voice-notice';
 import { subscribeBootStages } from '../../core/boot-metrics';
 import type { Item } from '../../types';
-import { cardOfItem, fillCard, type CardData } from '../cards';
+import { cardOfItem, fillCard, sizePosterCell, type CardData } from '../cards';
 import type { Ctx } from '../ctx';
 import { h } from '../dom';
 import { emptyState } from '../empty';
@@ -73,7 +73,7 @@ export class SearchScreen extends MainScreen {
       },
       () => { this.info.textContent = ''; this.info.appendChild(loadingIndicator(tr('search.searching'), true)); },
     );
-    this.kbdBtn = h('span', { class: 'chip focusable', text: '⌨ ' + tr('search.kbd') });
+    this.kbdBtn = h('span', { class: 'chip focusable osk-open', text: '⌨ ' + tr('search.kbd') });
     this.kbdBtn.addEventListener('mouseenter', () => {
       this.enterContent();
       this.setZone2('kbd');
@@ -103,13 +103,12 @@ export class SearchScreen extends MainScreen {
       cellClass: 'poster focusable',
       showPosition: true,
       render: (el, it, i) => {
-        el.style.width = `${CELL_W - 24}px`;
-        el.style.height = `${CELL_H - 16}px`;
+        const size = sizePosterCell(el, this.view);
         if (!it) {
           el.textContent = '';
           return;
         }
-        fillCard(el, searchCard(it, cardOfItem(it, this.ctx.resume)), { w: CELL_W - 24, imgH: 328 });
+        fillCard(el, searchCard(it, cardOfItem(it, this.ctx.resume)), size);
       },
       onHover: (i) => {
         this.enterContent();
@@ -394,7 +393,7 @@ export class SearchScreen extends MainScreen {
           case 'down':
           case 'left':
           case 'right': {
-            const n = moveInGrid(v.focusIndex, k, COLS, v.itemCount);
+            const n = moveInGrid(v.focusIndex, k, v.columns, v.itemCount);
             if (n === null) {
               if (k === 'up') this.setZone2('field');
               else if (k === 'left') return false;

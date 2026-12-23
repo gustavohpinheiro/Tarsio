@@ -22,6 +22,7 @@ use serde_json::{json, Map, Value};
 
 use super::*;
 
+mod epg;
 pub(crate) mod versions;
 use iptv_core::model::SourceKind;
 use versions::{decode_source_id, encode_source_id, raw_cat_for_source, web_cat_id};
@@ -71,6 +72,14 @@ fn undef() -> String {
 /// Métodos de perfil, PIN e parental: um erro (ou método sem implementação) NUNCA vira `undefined`, que a página
 /// leria como sucesso. A resposta `x<motivo>` faz a página lançar a exceção, como o `Engine` wasm.
 const GUARDED_METHODS: &[&str] = &[
+    // a página mostra o motivo (endereço inválido, palavra vazia)
+    "epg_add_source",
+    "epg_add_wishlist",
+    "epg_set_source_enabled",
+    "epg_move_source",
+    "epg_set_source_offset",
+    "epg_remove_source",
+    "epg_clear_source_cache",
     "select_profile",
     "select_profile_with_pin",
     "add_profile",
@@ -514,6 +523,7 @@ impl Engine {
         let pid = self.profile_id();
         self.ensure_versions_bg();
         let versions_ready = self.web_versions_ready();
+        let epg = self.web_epg_counts();
         let counts = {
             let sources_kind = self.web_sources_with_kind();
             if sources_kind.is_empty() {
@@ -574,7 +584,7 @@ impl Engine {
             "sessions": s.sessions.len(),
             "last_channel": s.last_channel.as_ref().map(|c| c.id.clone()),
             "now_ms": s.now_ms,
-            "counts": {"live": counts.0, "vod": counts.1, "series": counts.2, "epg_channels": 0, "epg_matched": 0},
+            "counts": {"live": counts.0, "vod": counts.1, "series": counts.2, "epg_channels": epg.0, "epg_matched": epg.1},
             "has_pin": has_pin,
             "unlocked": self.web_session_unlocked(),
             "versions_ready": versions_ready,
@@ -787,7 +797,14 @@ impl Engine {
             other => return Err(format!("ação desconhecida: {other}")),
         };
         if let Some(a) = act {
+            let playing = iptv_app::selectors::active_session(&self.rt.snapshot()).map(|s| s.id.0);
             self.rt.dispatch(a);
+            // o player é da página: sessão fechada pelo núcleo precisa parar lá, senão segue tocando
+            if let Some(session) = playing {
+                if iptv_app::selectors::active_session(&self.rt.snapshot()).is_none() {
+                    effects.push(json!({"type": "stop", "session": session}));
+                }
+            }
         }
         serde_json::to_string(&effects).map_err(|e| e.to_string())
     }
@@ -797,7 +814,7 @@ impl Engine {
         let ck = mk.store_kind();
         let sources_kind = self.web_sources_with_kind();
         if sources_kind.is_empty() {
-            return Err("nenhuma fonte cadastrada".into());
+            return Ok("[]".into());
         }
         let _profile_guard = self.rt.profile_guard();
         let pid = self.profile_id();
@@ -862,7 +879,7 @@ impl Engine {
         let opts = PageOpts { by_rating, min_rating10: min10 };
         let sources_kind = self.web_sources_with_kind();
         if sources_kind.is_empty() {
-            return Err("nenhuma fonte cadastrada".into());
+            return Ok(json!({"total": 0, "items": []}).to_string());
         }
         let sources: Vec<String> = sources_kind.iter().map(|(s, _)| s.clone()).collect();
         let pid = self.profile_id();
@@ -1518,6 +1535,9 @@ impl Engine {
 
     fn web_dispatch(&self, method: &str, a: &[Value]) -> Result<String, String> {
         let nullable = |v: Option<Value>| s(v.map_or_else(|| "null".to_string(), |v| v.to_string()));
+        if let Some(reply) = self.web_epg(method, a) {
+            return reply;
+        }
         Ok(match method {
             // ---- estado reativo
             "snapshot_json" => s(self.web_snapshot().to_string()),
@@ -2156,8 +2176,11 @@ impl Engine {
             "favorites" => {
                 let limit = arg_u32(a, 0) as usize;
                 let mut all = Vec::new();
-                for k in [MediaKind::Live, MediaKind::Movie, MediaKind::Series] {
-                    all.extend(self.favorites(k).map_err(|e| e.to_string())?);
+                // sem nenhuma lista (primeiro uso pulado) a resposta é vazia: a página lê sempre um JSON
+                if self.active_source().is_ok() {
+                    for k in [MediaKind::Live, MediaKind::Movie, MediaKind::Series] {
+                        all.extend(self.favorites(k).map_err(|e| e.to_string())?);
+                    }
                 }
                 // favorito de categoria oculta/bloqueada por PIN some com a sessão travada (como o wasm)
                 all.retain(|m| self.web_item_visible(m));

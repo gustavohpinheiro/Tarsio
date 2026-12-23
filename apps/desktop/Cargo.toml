@@ -1,0 +1,57 @@
+# Copyright (C) 2026 gustavohpinheiro (GPL-3.0-or-later)
+[package]
+name = "tarsio-desktop"
+description = "Tarsio for Windows, Linux and macOS: the web interface over the native core and libmpv."
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+authors = ["gustavohpinheiro"]
+rust-version = "1.92"
+
+[[bin]]
+name = "tarsio"
+path = "src/main.rs"
+
+# Standalone on purpose: the core workspace in codigo/ does not need the desktop toolkit.
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+iptv_core = { path = "../../codigo/crates/iptv_core" }
+iptv_ffi = { path = "../../codigo/crates/iptv_ffi" }
+tauri = { version = "2", features = ["custom-protocol"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
+serde_json = "1"
+libloading = "0.8"
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+url = "2"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+flate2 = "1"
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Power",
+  "Win32_System_Threading",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 4
+panic = "unwind"

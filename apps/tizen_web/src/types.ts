@@ -628,6 +628,11 @@ export interface EngineApi {
   epg_memory_bytes?(): number;
   epg_rematch_incremental_begin?(prune_shadowed: boolean): boolean;
   epg_add_source?(name: string, url: string): string;
+  /** Só no casco fino: o núcleo nativo baixa o guia. */
+  epg_refresh_source?(id: string): void;
+  epg_refresh_all?(): void;
+  epg_refresh_if_stale?(): void;
+  epg_hold?(): void;
   epg_set_source_enabled?(id: string, enabled: boolean): string;
   epg_move_source?(id: string, delta: number): string;
   epg_set_source_offset?(id: string, offset_minutes: number): string;

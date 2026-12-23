@@ -17,6 +17,9 @@ pub const MAX_DECODED_M3U: u64 = 512 * 1024 * 1024;
 /// JSON de catálogo Xtream descomprimido: 384 MiB (listas muito grandes sem cortar em falsos positivos).
 pub const MAX_DECODED_JSON: u64 = 384 * 1024 * 1024;
 
+/// Programas de um guia guardados em memória antes de gravar (cerca de 500 MB no pior caso).
+pub const MAX_EPG_PROGRAMMES: usize = 1_000_000;
+
 /// Tipo de recurso baixado (decide o teto descomprimido).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResourceKind {
@@ -42,11 +45,13 @@ pub struct DecodedLimits {
     pub xmltv: u64,
     pub m3u: u64,
     pub json: u64,
+    /// Programas do guia dentro da janela guardada.
+    pub programmes: usize,
 }
 
 impl Default for DecodedLimits {
     fn default() -> Self {
-        Self { xmltv: MAX_DECODED_XMLTV, m3u: MAX_DECODED_M3U, json: MAX_DECODED_JSON }
+        Self { xmltv: MAX_DECODED_XMLTV, m3u: MAX_DECODED_M3U, json: MAX_DECODED_JSON, programmes: MAX_EPG_PROGRAMMES }
     }
 }
 

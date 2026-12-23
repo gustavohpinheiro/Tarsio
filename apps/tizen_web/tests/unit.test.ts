@@ -110,6 +110,8 @@ describe('guia', () => {
     const l = slotLayout({ s: 900, e: 4500 }, 1800)!;
     expect(l.left).toBe(0);
     expect(l.width).toBeGreaterThan(0);
+    // a escala da linha do tempo acompanha a largura da janela: meia hora a 4 px por minuto
+    expect(slotLayout({ s: 1800, e: 3600 }, 1800, 4)).toEqual({ left: 0, width: 116 });
   });
 });
 
@@ -192,6 +194,11 @@ describe('textos', () => {
     try {
       const tizenLabels = aboutRows(counts, () => undefined).map((x) => x.label);
       expect(tizenLabels.some((l) => l.includes('FFmpeg'))).toBe(false);
+
+      vi.stubGlobal('location', { origin: 'http://tarsio.localhost' });
+      const desktopLabels = aboutRows(counts, () => undefined).map((x) => x.label);
+      expect(desktopLabels.some((l) => l.includes('libmpv') && l.includes('THIRD_PARTY_NOTICES.md'))).toBe(true);
+      expect(desktopLabels.some((l) => l.includes('decoder_ffmpeg'))).toBe(false);
 
       vi.stubGlobal('location', { origin: 'https://appassets.androidplatform.net' });
       const androidLabels = aboutRows(counts, () => undefined).map((x) => x.label);

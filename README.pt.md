@@ -54,6 +54,10 @@ A sincronização opcional entre várias TVs (`Ajustes -> Conta Tarsio`) e o pai
 - **"Continuar conectado" no painel:** vem desmarcado. Se você marcar, aquele navegador guarda só o necessário para reabrir a conta (endereço, token de escrita, chave dos dados e usuário, nunca a senha), cifrado com uma chave WebCrypto não exportável no IndexedDB. O registro deixa de valer após 30 dias e é apagado quando o painel é aberto depois disso, ou enquanto está aberto. Quem usar o navegador nesse período entra na conta: não use em computador compartilhado. Sair ou trocar a senha apaga o registro.
 - **Base legal e contato do controlador:** execução de serviço solicitado pelo titular e legítimo interesse contra abusos. Dúvidas, solicitações de titular ou relatos de segurança podem ser enviados via **Issues** ou **Security Advisory privado** no repositório GitHub do projeto.
 
+## App para computador
+
+Há uma primeira versão para Windows, Linux e macOS; o vídeo atrás da interface por enquanto só funciona no Windows. Veja [`apps/desktop`](apps/desktop/README.pt.md).
+
 ## Avisos do projeto
 
 O app lê um arquivo estático, [`announcements.json`](https://gustavohpinheiro.github.io/Tarsio/announcements.json) (outro endereço pode ser definido no build com `VITE_ANNOUNCEMENTS_URL`), no máximo uma vez por dia e nunca durante a reprodução. Nenhum dado seu é enviado: há apenas o acesso normal a esse endereço, como a qualquer arquivo da web. A busca pode ser desligada em Ajustes > Avisos.

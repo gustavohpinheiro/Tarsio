@@ -4829,6 +4829,7 @@ impl Engine {
             "matched": self.guide.bindings.len(),
             "skipped_invalid": stats.skipped_invalid,
             "incomplete": stats.incomplete,
+            "horizon_secs": stats.horizon_secs,
         }))
     }
 

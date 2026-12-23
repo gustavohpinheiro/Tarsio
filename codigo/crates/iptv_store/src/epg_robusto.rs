@@ -209,6 +209,8 @@ impl Store {
                 .split("://")
                 .nth(1)
                 .and_then(|s| s.split('/').next())
+                // sem o usuário e a senha que o endereço possa trazer
+                .and_then(|s| s.rsplit('@').next())
                 .unwrap_or("EPG");
             self.conn.execute(
                 "INSERT INTO epg_sources
@@ -256,6 +258,8 @@ impl Store {
             url.split("://")
                 .nth(1)
                 .and_then(|s| s.split('/').next())
+                // sem o usuário e a senha que o endereço possa trazer
+                .and_then(|s| s.rsplit('@').next())
                 .unwrap_or("EPG")
                 .to_string()
         } else {
@@ -589,6 +593,8 @@ impl Store {
              WHERE id = ?1",
             params![epg_source_id, loaded_at, ch_count as i64, prog_count as i64],
         )?;
+        // o guia mudou: até a comparação abaixo terminar (ou se ela não terminar), nenhum canal conta como comparado
+        tx.execute("DELETE FROM epg_channel_scans", [])?;
         tx.commit()?;
         self.rebuild_all_epg_bindings(loaded_at)?;
         Ok((ch_count, prog_count))
@@ -1071,10 +1077,17 @@ impl Store {
         now: i64,
     ) -> Result<HashMap<String, ChannelBinding>> {
         let cached = self.cached_epg_bindings(source_id)?;
-        if !cached.is_empty() || !self.has_any_epg_source_programmes()? {
+        if !cached.is_empty() || !self.epg_match_pending(source_id)? {
             return Ok(cached);
         }
         self.compute_epg_bindings(source_id, now)
+    }
+
+    /// Se os canais da lista ainda não foram comparados com o guia. Depois de comparados, o
+    /// resultado vazio vale como qualquer outro: guia e lista refazem o cache quando mudam.
+    pub fn epg_match_pending(&self, source_id: &str) -> Result<bool> {
+        let scanned: bool = self.conn.query_row("SELECT EXISTS (SELECT 1 FROM epg_channel_scans WHERE source_id = ?1)", [source_id], |row| row.get(0))?;
+        Ok(!scanned && self.has_any_epg_source_programmes()?)
     }
 
     pub fn epg_candidates(

@@ -13,7 +13,7 @@ import { autoRefreshDelay, nextMaintenanceCheck } from '../core/boot-delay';
 import { bootMeasure, bootStart, bootTime, setBootStage, subscribeBootStages } from '../core/boot-metrics';
 import { BootStageWatchdog } from '../core/boot-watchdog';
 import { EffectExecutor } from '../core/effects';
-import { isAndroidShell, Net } from '../core/net';
+import { isAndroidShell, isDesktopShell, Net } from '../core/net';
 import { dnsParam } from '../core/dns';
 import { lightModeAfterMigration } from '../core/perf';
 import { isDevBrowser, isTizen } from '../core/platform';
@@ -50,6 +50,8 @@ import type { Ctx, Route, Screen } from './ctx';
 import { clear, h } from './dom';
 import { loadingIndicator, LoadingStages, setLoadingLabel, withLoading } from './loading';
 import { applyStage, keepForKeyboard, rectMapperFor, viewportSize } from './layout';
+import { isDesktopUi } from './desktopmode';
+import { FULLSCREEN } from '../player/adapter';
 import { ModalHost } from './modal';
 import { PlaybackController } from './playback';
 import { CatalogScreen } from './screens/catalog';
@@ -172,6 +174,8 @@ export class App implements Ctx {
   readonly cast = new CastClient(undefined, (n) => this.castNotice(n));
   private lastInteraction = performance.now();
   private autoRefreshTimer: number | undefined;
+  /** Lists to ask for again when nothing plays: id -> was it the user who asked. */
+  private readonly deferredLists = new Map<string, boolean>();
   private maintenanceRunning = false;
   private accessPreparing = false;
   private lightApplied: boolean | null = null;
@@ -341,7 +345,7 @@ export class App implements Ctx {
     const newsUrl = ((import.meta.env.VITE_ANNOUNCEMENTS_URL as string | undefined) || '').trim() || DEFAULT_ANNOUNCEMENTS_URL;
     this.announcements = new Announcements({
       store: this.store,
-      platform: isTizen() ? 'tizen' : isAndroidShell() ? 'android' : 'web',
+      platform: isTizen() ? 'tizen' : isAndroidShell() ? 'android' : isDesktopShell() ? 'desktop' : 'web',
       appVersion: APP_VERSION,
       nowSec: () => this.nowSec(),
       enabled: () => this.prefs().announcements !== false,
@@ -375,7 +379,9 @@ export class App implements Ctx {
       onChange: () => this.onTmdbChange(),
       autoAllowed: () => this.core.snapshot().screen !== 'player' && !this.exec.isLoading() && !['loading', 'buffering', 'playing', 'paused'].includes(this.playback?.state ?? 'idle') && performance.now() - this.lastInteraction >= 180_000,
     });
+    // gravação sem assistir também ocupa a conexão do provedor
     const isPlayingNow = () =>
+      (this.recorder?.isBlockingPlayback() ?? false) ||
       this.core.snapshot().screen === 'player' ||
       ['loading', 'buffering', 'playing', 'paused'].includes(this.playback?.state ?? 'idle');
     this.epg = new EpgManager({
@@ -387,6 +393,7 @@ export class App implements Ctx {
       isPlaying: isPlayingNow,
       listEnabled: (id) => isListEnabled(this.core.raw, id),
       onUserDataChanged: () => this.persistUser(),
+      onDeferred: () => this.toast(tr('update.deferred')),
       onUpdated: () => {
         this.wishlist?.poll(true);
         this.refresh();
@@ -431,15 +438,8 @@ export class App implements Ctx {
       isPlaying: isPlayingNow,
       isBusy: () => performance.now() - this.lastInteraction < 1200,
       providerImageBusy: () => images.providerLowActive(url => this.loader.isProviderUrl(url)),
-      refreshControl: () => {
-        const playing = isPlayingNow();
-        const live = this.playback?.live ?? true;
-        const buffering = playing && !['playing', 'paused'].includes(this.playback?.state ?? 'idle');
-        const configured = this.prefs().refreshLimitKiBps;
-        const limit = (Number.isFinite(configured) && (configured ?? 0) > 0 ? Math.max(128, Math.min(2048, configured!)) : 512) * 1024;
-        return { paused: playing && (live || buffering), bytesPerSecond: playing && !live ? limit : 0,
-          allowDuringPlayback: playing && !live && !buffering };
-      },
+      // the provider gets one connection: no maintenance download runs while something plays
+      refreshControl: () => ({ paused: isPlayingNow() }),
       isSourcePlaying: (id) => !!this.playback?.currentId?.startsWith(id + ':') && ['playing', 'paused', 'buffering'].includes(this.playback.state),
       sourceExists: (id) => this.core.snapshot().sources.some((source) => source.id === id),
       confirmShrink: (source, oldCount, newCount) => new Promise<boolean>((resolve) => {
@@ -477,6 +477,7 @@ export class App implements Ctx {
       core,
       net: this.net,
       adapter,
+      beforeStream: () => this.holdForConnection(),
       onVideoVisibilityChanged: visible => document.body.classList.toggle('native-video-visible', isNativeVideo(adapter.name) && visible),
       ensureSeriesInfo: (id, signal) => this.loader.ensureSeriesInfo(id, signal),
       initialAspect: this.prefs().aspect,
@@ -545,6 +546,7 @@ export class App implements Ctx {
       isPlayerBusy: () => this.playback.providerBusy() || this.playback.isPreview(),
       isAppHidden: () => typeof document !== 'undefined' && !!document.hidden,
       playingChannelId: () => this.playback.currentId,
+      beforeConnect: () => this.holdForConnection(),
       stopPlayer: () => {
         this.playback.stopAll(true);
         if (this.core.snapshot().screen === 'player' && !this.localRecordingOpen) {
@@ -598,6 +600,10 @@ export class App implements Ctx {
       onChange: () => this.refresh(),
       toast: (t) => this.toast(t === '!secret' ? tr('toast.secret') : t),
       failText: (name, err) => sourceFailureText(name, err, diagnosticKey(core.raw, err)),
+      onDeferred: (source, manual, announce) => {
+        this.deferredLists.set(source.id, manual || this.deferredLists.get(source.id) === true);
+        if (announce) this.toast(tr('update.interrupted', source.name));
+      },
       onSourceTask: (source, state) => {
         const id = 'source:' + source.id;
         if (state !== 'done') this.backgroundStages.begin(id, tr(state === 'queued' ? 'loading.source_queued' : 'loading.source', source.name));
@@ -678,6 +684,10 @@ export class App implements Ctx {
     window.addEventListener('keydown', (e) => this.onKeyDown(e));
     window.addEventListener('pointerdown', () => { this.lastInteraction = performance.now(); }, { passive: true });
     window.addEventListener('resize', () => this.fit());
+    // the computer shell asks before using letters as shortcuts (search, catalog and dialogs take them)
+    (window as unknown as { __tnTextExpected?: () => boolean }).__tnTextExpected = () =>
+      this.modal.open || !!(this.screen as { typeChar?: unknown } | null)?.typeChar;
+    (window as unknown as { __tnDialogOpen?: () => boolean }).__tnDialogOpen = () => this.modal.open;
     // mouse / ponteiro (PC e controle com ponteiro da Samsung): clique direito = voltar
     window.addEventListener(
       'mousemove',
@@ -725,7 +735,8 @@ export class App implements Ctx {
     const loadCatalog = () => {
     if (thin) {
       // catálogo no SQLite nativo: redesenha a tela montada sem recriar o DOM (sem IndexedDB, wasm ou Workers)
-      (window as unknown as { __tnThinChanged?: () => void }).__tnThinChanged = () => { this.userRev++; this.refresh(); };
+      (window as unknown as { __tnThinChanged?: () => void }).__tnThinChanged = () => { this.userRev++; this.refresh(); this.epg.maintainNative(); };
+      (window as unknown as { __tnThinEpgFailed?: (message: string) => void }).__tnThinEpgFailed = (message) => { this.toast(message); this.refresh(); };
       (window as unknown as { __tnThinAccessChanged?: (profile: string) => void }).__tnThinAccessChanged = (profile) => {
         this.dropHomeLinkForProfile(profile);
         this.playback.checkAccess();
@@ -741,6 +752,8 @@ export class App implements Ctx {
       this.refresh();
       console.info('[thin] catálogo pronto na página');
       thinMark('catalog_ready');
+      this.epg.maintainNative();
+      setInterval(() => this.epg.maintainNative(), 60_000);
       finishBootOverlay();
       offerAfterProfile();
       return;
@@ -828,7 +841,10 @@ export class App implements Ctx {
     setInterval(() => this.tick(), 500);
     setInterval(() => { void this.pollScheduledRecordings(); }, 15_000);
     // casco fino: as fontes são do núcleo nativo; a página não importa nada sozinha
-    if (!isThinShell()) setInterval(() => this.autoRefresh(this.store.load<SourceRecord[]>('sources', [])), 15 * 60_000);
+    if (!isThinShell()) setInterval(() => {
+      this.autoRefresh(this.store.load<SourceRecord[]>('sources', []));
+      if (this.epg.shortGuideDue()) void this.epg.autoRefreshDue(false).catch(() => {});
+    }, 15 * 60_000);
   }
 
   private dnsParamNow(): string {
@@ -842,7 +858,8 @@ export class App implements Ctx {
     if (this.modal.open || !this.prefs().reopenLastLive || snap.screen !== 'home' || snap.sources.length === 0) return;
     const l = this.resume.lastLive();
     if (!l || !this.core.item(l.id)) return;
-    this.modal.confirm(tr('resume.reopen_live', l.name), () => this.playItem(l.id), tr('resume.open'));
+    // reabrir não destrói nada: botão de ação, com o foco ainda em "Cancelar" para não abrir conexão sem querer
+    this.modal.confirm(tr('resume.reopen_live', l.name), () => this.playItem(l.id), tr('resume.open'), false, tr('common.cancel'), undefined, false);
   }
 
   private fitKey = '';
@@ -859,10 +876,12 @@ export class App implements Ctx {
     if (key === this.fitKey) return;
     const a = document.activeElement as HTMLElement | null;
     const typing = !!a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable);
-    if (keepForKeyboard(this.fitSize, v, typing)) return;
+    if (!isDesktopUi() && keepForKeyboard(this.fitSize, v, typing)) return;
     this.fitKey = key;
     this.fitSize = v;
     applyStage(this.stage, v.w, v.h);
+    // computador: o vídeo em tela cheia acompanha a janela
+    if (isDesktopUi() && this.playback && this.core.snapshot().screen === 'player') this.playback.setRect(FULLSCREEN);
   }
   private fitSize: { w: number; h: number } | null = null;
 
@@ -895,7 +914,7 @@ export class App implements Ctx {
     if (this.autoRefreshTimer) { clearTimeout(this.autoRefreshTimer); this.autoRefreshTimer = undefined; }
     const refreshStart = bootTime();
     const fetched = this.store.load<Record<string, number>>('fetched', {});
-    const playing = this.core.snapshot().screen === 'player' || ['loading', 'buffering', 'playing', 'paused'].includes(this.playback?.state ?? 'idle');
+    const playing = (this.recorder?.isBlockingPlayback() ?? false) || this.core.snapshot().screen === 'player' || ['loading', 'buffering', 'playing', 'paused'].includes(this.playback?.state ?? 'idle');
     const activity = playing ? (this.playback?.live === false ? 'vod' : 'live') : 'menu';
     const buffering = playing && !['playing', 'paused'].includes(this.playback?.state ?? 'idle');
     const idleMs = Math.max(0, performance.now() - this.lastInteraction);
@@ -911,7 +930,7 @@ export class App implements Ctx {
       const lastMs = last === undefined ? undefined : last * 1000;
       const worker = isTizen() && typeof Worker !== 'undefined' && source.kind === 'm3u_url';
       nextCheckMs = nextMaintenanceCheck(nextCheckMs, now, lastMs, source.refresh_hours ?? 24, worker);
-      const due = this.core.raw.refresh_in_window?.(source.refresh_hours, lastMs, Date.now(), activity, idleMs, buffering, true, worker)
+      const due = this.core.raw.refresh_in_window?.(source.refresh_hours, lastMs, Date.now(), activity, idleMs, buffering, false, worker)
         ?? this.core.raw.refresh_due?.(source.refresh_hours, lastMs, Date.now(), playing) ?? false;
       if (activity === 'vod' && buffering && worker && this.core.raw.refresh_due?.(source.refresh_hours, lastMs, now, false)) nextCheckMs = Math.min(nextCheckMs, 5000);
       const attempt = attempts[source.id];
@@ -926,14 +945,14 @@ export class App implements Ctx {
     }
     const notesAttempt = this.store.load<{ last: number; failures: number }>('imdb_attempt', { last: 0, failures: 0 });
     const notesRetry = this.core.raw.refresh_retry_due?.(24, notesAttempt.last || undefined, notesAttempt.failures, now) ?? false;
-    const notesDue = notesRetry && (this.core.raw.maintenance_notes_due?.(meta.auto, this.imdb.hasResume() ? 0 : meta.updatedAt * 1000, this.imdb.hasResume() ? 0 : meta.checkedAt * 1000, Date.now(), activity, idleMs, buffering, true, worker) ?? false);
-    if (activity === 'menu' && idleMs < 180_000 && this.core.raw.maintenance_notes_due?.(meta.auto, meta.updatedAt * 1000, meta.checkedAt * 1000, Date.now(), activity, 180_000, false, true, worker)) retryIdle = true;
+    const notesDue = notesRetry && (this.core.raw.maintenance_notes_due?.(meta.auto, this.imdb.hasResume() ? 0 : meta.updatedAt * 1000, this.imdb.hasResume() ? 0 : meta.checkedAt * 1000, Date.now(), activity, idleMs, buffering, false, worker) ?? false);
+    if (activity === 'menu' && idleMs < 180_000 && this.core.raw.maintenance_notes_due?.(meta.auto, meta.updatedAt * 1000, meta.checkedAt * 1000, Date.now(), activity, 180_000, false, false, worker)) retryIdle = true;
     if (meta.auto && this.imdb.hasResume() && activity === 'menu' && idleMs < 180_000) retryIdle = true;
     // itens novos ainda sem conferência (marca vencida ou playlist mudou): volta quando o menu ficar ocioso
     if ((meta.auto || this.tmdb.meta.auto) && !this.maintenanceFresh() && activity === 'menu' && idleMs < 180_000) retryIdle = true;
     if (this.tmdb.meta.auto && this.tmdb.hasResume() && activity === 'menu' && idleMs < 180_000) retryIdle = true;
     // Casamento de títulos e conferência de capas só rodam quando a playlist mudou (ou a marca venceu).
-    const queueDue = (!this.maintenanceFresh() || this.imdb.hasResume()) && notesRetry && (this.core.raw.maintenance_notes_due?.(meta.auto, 0, 0, now, activity, idleMs, buffering, true, worker) ?? false);
+    const queueDue = (!this.maintenanceFresh() || this.imdb.hasResume()) && notesRetry && (this.core.raw.maintenance_notes_due?.(meta.auto, 0, 0, now, activity, idleMs, buffering, false, worker) ?? false);
     if (dueSources.length || notesDue || queueDue || (this.tmdb.meta.auto && this.tmdb.hasResume() && activity === 'menu' && idleMs >= 180_000)) void this.runMaintenance(dueSources, notesDue, queueDue);
     if (retryIdle) nextCheckMs = Math.min(nextCheckMs, Math.max(1000, 180_000 - idleMs));
     this.autoRefreshTimer = window.setTimeout(() => {
@@ -1001,14 +1020,20 @@ export class App implements Ctx {
     if (fx.length) this.exec.execute(fx.filter((e) => e.type !== 'fetch_source'));
     const snap = this.core.snapshot();
     const playerOpen = snap.screen === 'player';
-    const playing = playerOpen || ['loading', 'buffering', 'playing', 'paused'].includes(this.playback?.state ?? 'idle');
+    const recording = this.recorder?.isBlockingPlayback() ?? false;
+    const playing = recording || playerOpen || ['loading', 'buffering', 'playing', 'paused'].includes(this.playback?.state ?? 'idle');
     if (playing) {
       this.imdb.interrupt();
       this.tmdb.interrupt();
+      this.epg.maintainNative();
     }
     if (playing) this.announcements?.abort();
     else this.pollAnnouncements(snap);
-    if (!playing && this.wasWatching) this.autoRefresh(this.store.load<SourceRecord[]>('sources', []));
+    if (!playing && this.wasWatching) {
+      this.autoRefresh(this.store.load<SourceRecord[]>('sources', []));
+      this.epg.maintainNative();
+    }
+    if (!playing && this.deferredLists.size) this.resumeDeferredLists();
     this.wasWatching = playing;
     if (playerOpen) {
       this.wishlist?.dismiss();
@@ -1190,8 +1215,36 @@ export class App implements Ctx {
       this.toast(String(e instanceof Error ? e.message : e));
       return;
     }
-    this.exec.execute(fx);
+    this.executeUnlessRecording(action, fx);
     this.refresh();
+  }
+
+  /** Before a video or a recording connects: every download in the background lets go of the provider first. */
+  private holdForConnection(): Promise<void> | undefined {
+    this.epg.holdForPlayback();
+    return this.loader.interruptForPlayback();
+  }
+
+  private resumeDeferredLists(): void {
+    const pending = Array.from(this.deferredLists);
+    this.deferredLists.clear();
+    const saved = this.store.load<SourceRecord[]>('sources', []);
+    for (const [id, manual] of pending) {
+      const source = saved.find(item => item.id === id);
+      if (manual) this.dispatch({ type: 'refresh_source', id });
+      else if (source) void this.exec.fetchSource(source, false);
+    }
+  }
+
+  /** Durante a gravação sem assistir nenhuma lista é baixada: o pedido fica para quando ela terminar. */
+  private executeUnlessRecording(action: Record<string, unknown>, fx: Effect[]): void {
+    if (!(this.recorder?.isBlockingPlayback() ?? false)) { this.exec.execute(fx); return; }
+    if (action.type === 'refresh_source' || action.type === 'add_source') this.toast(tr('update.deferred'));
+    this.exec.execute(fx.filter((effect) => {
+      if (effect.type !== 'fetch_source') return true;
+      this.deferredLists.set((effect as unknown as { source: { id: string } }).source.id, true);
+      return false;
+    }));
   }
 
   applyEffects(effects: Effect[]): void {
@@ -2263,7 +2316,7 @@ export class App implements Ctx {
     }
     if (this.modal.onRawKey(e)) { e.preventDefault(); return; }
     const active = document.activeElement;
-    const typing = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement;
+    const typing = (active instanceof HTMLInputElement && active.type !== 'range') || active instanceof HTMLTextAreaElement;
     const k = mapKey(this.core.raw, e, this.prefs().keyOverrides, detectKeyProfile(this.core.raw, navigator.userAgent));
     if (typing) {
       // dentro de um campo de texto só OK, Voltar (Esc/Return), cima/baixo e Sair são navegação;
@@ -2335,7 +2388,10 @@ export class App implements Ctx {
       if (!thin && password !== null) { const secrets = this.store.load<Secrets>('secrets', {}); secrets['src:' + id] = password; this.store.save('secrets', secrets); }
       if (!thin && upload !== null) await this.loader.storeUpload(id, new TextEncoder().encode(upload));
       const state = JSON.parse(this.core.raw.profiles()) as { active: string; profiles: { id: string; child: boolean }[] };
-      if (state.profiles.some(p => p.id === state.active && !p.child)) this.exec.execute(fx);
+      if (state.profiles.some(p => p.id === state.active && !p.child)) {
+        if (this.recorder?.isBlockingPlayback()) this.executeUnlessRecording({ type: 'add_source' }, fx);
+        else this.exec.execute(fx);
+      }
     } catch (e) { this.toast(String(e instanceof Error ? e.message : e)); ack('source', false, 'rejected'); return; }
     this.relay?.confirm();
     this.refresh();

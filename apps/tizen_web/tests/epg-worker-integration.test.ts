@@ -239,3 +239,31 @@ describe('credenciais e fontes dispensadas', () => {
     expect(mgr.sources()).toHaveLength(0);
   });
 });
+
+describe('janela que a página não consegue carregar', () => {
+  it('não vira a guardada: a anterior continua valendo e as páginas novas saem', async () => {
+    await boot();
+    let title = 'Jornal';
+    vi.stubGlobal('fetch', async () => new Response(xml.replace('Jornal', title), { status: 200, headers: { ETag: `"${title}"` } }));
+    const blobs = state.store as BlobStore; const store = new Store(new MemoryKV());
+    const raw = new wasm.Engine(); const core = new Core(raw, () => '');
+    raw.load_m3u('painel', new TextEncoder().encode(playlist), null);
+    const mgr = new EpgManager({ core, store, blobs, nowSec: () => now, isPlaying: () => false, onUserDataChanged: () => {}, net: new Net(), guideWorkers: fakeWorkers().pool });
+    const [source] = await mgr.addSource('Guia', guideUrl);
+    const stored = async () => new TextDecoder().decode((await blobs.get(`epg-window:${source.id}:manifest`))!);
+    const before = await stored();
+    const keys = async () => (await blobs.listKeys!(`epg-window:${source.id}:`)).sort();
+    const pages = await keys();
+
+    raw.epg_adopt_page = () => { throw new Error('epg_too_large: more than the page can hold'); };
+    title = 'Plantão';
+    await mgr.refreshSource(source.id).catch(() => undefined);
+
+    expect(await stored()).toBe(before);
+    expect(await keys()).toEqual(pages);
+    expect(mgr.sources().find(s => s.id === source.id)!.last_error).toContain('epg_too_large');
+    const first = core.page('live', '', 0, 1).items[0].id;
+    expect(core.nowNext([first], now)[first]?.now?.t).toBe('Jornal');
+    mgr.dispose();
+  }, 30000);
+});

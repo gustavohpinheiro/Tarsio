@@ -123,6 +123,21 @@ export function isAndroidShell(): boolean {
   }
 }
 
+/** Desktop shell: its own origin (`tarsio://localhost`, seen as `http://tarsio.localhost` on Windows). */
+export function isDesktopShell(): boolean {
+  try {
+    return typeof location !== 'undefined'
+      && (location.origin === 'http://tarsio.localhost' || (location.protocol === 'tarsio:' && location.hostname === 'localhost'));
+  } catch {
+    return false;
+  }
+}
+
+/** Shells with the native core and player: the `TarsioCore`/`TarsioNative` bridges and the `/__proxy` route. */
+export function isNativeShell(): boolean {
+  return isAndroidShell() || isDesktopShell();
+}
+
 export class Net {
   private readonly fetchImpl: FetchLike;
   readonly dev: boolean;
@@ -133,7 +148,7 @@ export class Net {
   constructor(opts: NetOptions = {}) {
     this.fetchImpl = opts.fetchImpl ?? ((u, i) => fetch(u, i as RequestInit) as unknown as Promise<ResponseLike>);
     this.dev = !!opts.dev;
-    this.proxy = this.dev || isAndroidShell();
+    this.proxy = this.dev || isNativeShell();
     this.defaultTimeoutMs = opts.defaultTimeoutMs ?? 30_000;
     this.dnsOf = opts.dns ?? (() => '');
   }

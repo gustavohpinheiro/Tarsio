@@ -48,6 +48,10 @@ La sincronización opcional entre varias TVs (`Ajustes -> Cuenta Tarsio`) y el p
 - **"Mantener la sesión" en el panel:** viene desmarcado. Si lo marcas, ese navegador guarda solo lo necesario para reabrir la cuenta (dirección, token de escritura, clave de datos y usuario, nunca la contraseña), cifrado con una clave WebCrypto no exportable en IndexedDB. El registro deja de valer a los 30 días y se borra al abrir el panel después, o mientras está abierto. Quien use el navegador en ese periodo entra en la cuenta: no lo uses en un ordenador compartido. Salir o cambiar la contraseña lo borra.
 - **Base legal y contacto del responsable:** prestación del servicio solicitado por el usuario e interés legítimo contra abusos. Puedes contactar mediante **GitHub Issues** o **Security Advisory privado** en el repositorio del proyecto.
 
+## App de escritorio
+
+Hay una primera versión para Windows, Linux y macOS; el vídeo detrás de la interfaz por ahora solo funciona en Windows. Vea [`apps/desktop`](apps/desktop/README.es.md).
+
 ## Avisos del proyecto
 
 La app lee un archivo estático, [`announcements.json`](https://gustavohpinheiro.github.io/Tarsio/announcements.json) (se puede definir otra dirección al compilar con `VITE_ANNOUNCEMENTS_URL`), como máximo una vez al día y nunca durante la reproducción. No se envía ningún dato tuyo: solo se hace el acceso normal a esa dirección, como a cualquier archivo de la web. La consulta se puede desactivar en Ajustes > Avisos.

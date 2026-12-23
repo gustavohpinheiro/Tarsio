@@ -84,6 +84,7 @@ video. Adding a platform means writing a new shell, not new logic.
 | `codigo/` | Rust workspace: `iptv_core`, `iptv_app`, `iptv_store`, `iptv_net`, `iptv_runtime`, `iptv_ratings`, `iptv_wasm`, `iptv_ffi`, `iptv_cli` |
 | `apps/tizen_web/` | Samsung Tizen web app (TypeScript, no framework) |
 | `apps/android_tv/` | Android TV / phone / tablet app: thin Kotlin shell running the same web UI in a WebView, native Rust core behind a bridge (the original Compose UI is frozen) |
+| `apps/desktop/` | Windows, Linux and macOS app: thin Tauri shell running the same web UI, native Rust core and libmpv |
 | `apps/relay/` | Optional Cloudflare Worker: E2E-encrypted pairing relay (Durable Objects `ROOMS` and `ADMISSION`) and uncached TMDb proxy |
 | `docs/images/` | Screenshots used in this README |
 
@@ -118,6 +119,10 @@ npm run build && npm run package:tizen    # stages build/wgt/, then sign and ins
 
 Packaging, certificate and `sdb` steps are described in [`apps/tizen_web/README.md`](apps/tizen_web/README.md)
 (currently in Portuguese; the commands are self-explanatory).
+
+### Windows, Linux and macOS
+
+A first version; video behind the interface works on Windows only so far. See [`apps/desktop`](apps/desktop/README.md).
 
 ### Android TV / phone / tablet
 

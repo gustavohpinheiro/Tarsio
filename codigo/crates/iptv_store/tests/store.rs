@@ -1322,3 +1322,23 @@ fn migracao_19_leva_series_marcadas_para_o_historico_de_recomendacoes() {
     st.set_recommendation_watched(DEFAULT_PROFILE_ID, "s", "vod", "m2", true, 100).unwrap();
     assert_eq!(st.recommendation_watched_at(DEFAULT_PROFILE_ID, "s", "vod", "m2").unwrap(), Some(501));
 }
+
+#[test]
+fn comparacao_sem_nenhum_vinculo_nao_e_refeita() {
+    let initial = Catalog { channels: vec![channel("s", "a", "Sem guia", None)], ..Catalog::default() };
+    let mut st = store_with("s", &initial);
+    let guide = st.add_manual_epg_source("guia", "https://example.invalid/guide").unwrap();
+    let xml_channels = vec![XmltvChannel { id: "g".into(), display_names: vec!["Aurora".into()], icon: None }];
+    let programmes = vec![Programme { channel_id: "g".into(), start: 100, stop: 200, title: "Jornal".into(), desc: None, category: None }];
+    st.replace_epg_source_data(&guide.id, xml_channels, programmes, 100).unwrap();
+    assert!(st.cached_epg_bindings("s").unwrap().is_empty());
+    assert!(!st.epg_match_pending("s").unwrap());
+    // uma lista que chega depois do guia ainda precisa ser comparada
+    st.add_source(&source("t")).unwrap();
+    st.refresh_source("t", &Catalog { channels: vec![channel("t", "a", "Aurora", None)], ..Catalog::default() }).unwrap();
+    assert!(st.epg_match_pending("t").unwrap());
+    assert_eq!(st.resolve_epg_bindings("t", 100).unwrap().len(), 1);
+    st.update_epg_bindings("t", 100).unwrap();
+    assert!(!st.epg_match_pending("t").unwrap());
+    assert_eq!(st.epg_binding_count("t").unwrap(), 1);
+}

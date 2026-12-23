@@ -11,6 +11,7 @@
  *   parando o player antes e impedindo nova reprodução enquanto grava).
  */
 
+import { isDesktopShell } from './net';
 import { getLang } from '../ui/strings';
 import { androidBridge, type NativeBridge, type NativeRecEvent } from '../player/android';
 import type {
@@ -614,6 +615,8 @@ export interface RecordingControllerDeps {
   isAppHidden?: () => boolean;
   playingChannelId: () => string | null;
   stopPlayer: () => void | Promise<void>;
+  /** Antes de a gravação abrir a própria conexão com o provedor. */
+  beforeConnect?: () => void | Promise<void>;
   backend?: RecordingBackend;
   onChange?: () => void;
   onFinished?: (entry: RecordingEntry, reason?: string) => void;
@@ -668,6 +671,8 @@ export class RecordingController {
   }
 
   isFeatureVisible(): boolean {
+    // the computer shell cannot record yet: no menu, button or settings section
+    if (isDesktopShell()) return false;
     const p = this.activeProfile();
     return !!p && !p.child && !p.authPending;
   }
@@ -902,6 +907,7 @@ export class RecordingController {
         return { ok: false, reason: 'parallel_connection_forbidden' };
       }
 
+      if (!opts.reusingPlayerConn) await this.d.beforeConnect?.();
       const res = opts.reusingPlayerConn
         ? await this.backend.startActive({
             id,

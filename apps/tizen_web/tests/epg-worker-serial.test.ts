@@ -52,7 +52,7 @@ function realHostWorkers() {
     call: (method: string, args: unknown[] = []) => new Promise((resolve, reject) => {
       const id = next++; replies.set(id, { resolve, reject }); dispatch({ type: 'call', id, method, args });
     }),
-    setRefreshControl: (paused: boolean, bytesPerSecond: number) => dispatch({ type: 'refresh_control', paused, bytesPerSecond }),
+    setRefreshControl: (paused: boolean) => dispatch({ type: 'refresh_control', paused }),
   } as unknown as WorkerRpc;
   const opens = { count: 0, inUse: 0 };
   return { port, worker, opens, pool: { use: async <T,>(run: (w: WorkerRpc) => Promise<T>) => { opens.count++; opens.inUse++; try { return await run(worker); } finally { opens.inUse--; } }, close: () => undefined } };

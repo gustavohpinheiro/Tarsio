@@ -1,0 +1,1130 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
+//! Tests against the real libmpv, without window or sound card: `vendor/libmpv-2.dll` on Windows
+//! (`npm run libmpv`), the system library elsewhere. A small HTTP server on the loopback plays the
+//! provider and counts requests and connections.
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use super::*;
+
+const CLIP: &[u8] = include_bytes!("../../tests/fixtures/clip.m2t");
+
+#[derive(Default)]
+struct Log {
+    paths: Vec<String>,
+    /// Most connections open at the moment a request arrived, itself included.
+    concurrent: usize,
+    /// Most bodies being sent at the same time.
+    transfers: usize,
+    sending: usize,
+    sockets: Vec<TcpStream>,
+}
+
+struct Server {
+    base: String,
+    log: Arc<Mutex<Log>>,
+}
+
+fn still_open(socket: &TcpStream) -> bool {
+    let _ = socket.set_nonblocking(true);
+    let open = match socket.peek(&mut [0]) {
+        Ok(read) => read > 0,
+        Err(e) => e.kind() == std::io::ErrorKind::WouldBlock,
+    };
+    let _ = socket.set_nonblocking(false);
+    open
+}
+
+/// One request of a connection: its path, the start of its `Range` and whether it asks to close
+/// afterwards; `None` = the client left.
+fn read_request(reader: &mut BufReader<TcpStream>) -> Option<(String, Option<usize>, bool)> {
+    let (mut path, mut offset, mut close) = (String::new(), None, false);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        if line.len() <= 2 {
+            return Some((path, offset, close));
+        }
+        if let Some(rest) = line.strip_prefix("GET ") {
+            path = rest.split(' ').next().unwrap_or("").to_string();
+        }
+        close |= line.to_ascii_lowercase().starts_with("connection: close");
+        if let Some(rest) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+            offset = rest.split('-').next().and_then(|n| n.parse::<usize>().ok());
+        }
+    }
+}
+
+/// Answers one request; `false` when the connection is gone. `done` runs before the last bytes go out:
+/// from then on the client may rightfully ask for something else.
+fn answer(socket: &mut TcpStream, body: Option<&[u8]>, offset: Option<usize>, slow: bool, done: impl FnOnce()) -> bool {
+    let Some(body) = body else {
+        done();
+        return socket.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").is_ok();
+    };
+    if let Some(location) = body.strip_prefix(b"REDIRECT ") {
+        let location = String::from_utf8_lossy(location);
+        done();
+        let head = format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n");
+        return socket.write_all(head.as_bytes()).is_ok();
+    }
+    let from = offset.unwrap_or(0).min(body.len());
+    let status = if offset.is_some() { "206 Partial Content" } else { "200 OK" };
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {from}-{}/{}\r\n\r\n",
+        body.len() - from,
+        body.len().saturating_sub(1),
+        body.len()
+    );
+    if socket.write_all(head.as_bytes()).is_err() {
+        return false;
+    }
+    let mut done = Some(done);
+    let mut pieces = body[from..].chunks(4096).peekable();
+    while let Some(piece) = pieces.next() {
+        if slow {
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        if pieces.peek().is_none() {
+            if let Some(done) = done.take() {
+                done();
+            }
+        }
+        if socket.write_all(piece).is_err() {
+            if let Some(done) = done.take() {
+                done();
+            }
+            return false;
+        }
+    }
+    if let Some(done) = done.take() {
+                done();
+            }
+    true
+}
+
+/// `files` by path; `slow` sends the body in pieces, so that a transfer is still running later.
+/// Connections are kept alive, as a provider keeps them, unless the request asks to close.
+fn serve(files: Vec<(&'static str, Vec<u8>)>, slow: bool) -> Server {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+    let base = format!("http://{}", listener.local_addr().expect("address"));
+    let log = Arc::new(Mutex::new(Log::default()));
+    let shared = Arc::clone(&log);
+    let files = Arc::new(files);
+    std::thread::spawn(move || {
+        for socket in listener.incoming().flatten() {
+            let (files, log) = (Arc::clone(&files), Arc::clone(&shared));
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(socket.try_clone().expect("clone"));
+                let mut socket = socket;
+                let mut first = true;
+                while let Some((path, offset, close)) = read_request(&mut reader) {
+                    {
+                        let mut log = lock(&log);
+                        log.sockets.retain(still_open);
+                        if first {
+                            log.sockets.push(socket.try_clone().expect("clone"));
+                            first = false;
+                        }
+                        log.concurrent = log.concurrent.max(log.sockets.len());
+                        log.sending += 1;
+                        log.transfers = log.transfers.max(log.sending);
+                        log.paths.push(path.clone());
+                    }
+                    let body = files.iter().find(|(name, _)| *name == path).map(|(_, body)| body.as_slice());
+                    let alive = answer(&mut socket, body, offset, slow, || lock(&log).sending -= 1);
+                    if close {
+                        let _ = socket.shutdown(std::net::Shutdown::Both);
+                    }
+                    if !alive || close {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    Server { base, log }
+}
+
+/// FFmpeg has one log callback per process: with two libmpv instances alive, the messages of one go
+/// to the other. The application has a single instance; these tests take turns.
+fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    lock(&TURN)
+}
+
+fn libmpv() -> PathBuf {
+    let vendor = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor");
+    if cfg!(windows) {
+        assert!(vendor.join("libmpv-2.dll").is_file(), "run `npm run libmpv` first");
+    }
+    vendor
+}
+
+const SILENT: [(&str, &str); 2] = [("vo", "null"), ("ao", "null")];
+
+struct Outcome {
+    video: bool,
+    audio_tracks: usize,
+    messages: String,
+}
+
+/// Opens `url` with the application options plus `extra`; returns whether video was decoded and the
+/// messages libmpv logged.
+fn try_open(url: &str, extra: &[(&'static str, String)]) -> (bool, String) {
+    let outcome = inspect(url, false, extra);
+    (outcome.video, outcome.messages)
+}
+
+/// Opens `url` as the player would (`live` picks FFmpeg's HTTP, otherwise libcurl) plus `extra`.
+fn inspect(url: &str, live: bool, extra: &[(&'static str, String)]) -> Outcome {
+    let mut settings = options(None);
+    settings.extend(SILENT.map(|(name, value)| (name, value.to_string())));
+    let mpv = Mpv::open(&mpv::library_candidates(&libmpv()), &settings).expect("libmpv");
+    for (name, value) in stream_settings(url, live) {
+        mpv.set(name, &value);
+    }
+    for (name, value) in extra {
+        mpv.set(name, value);
+    }
+    mpv.command(&["loadfile", url, "replace"]).expect("loadfile");
+    let started = Instant::now();
+    let mut messages = String::new();
+    let mut video = false;
+    while started.elapsed() < Duration::from_secs(8) && !video {
+        match mpv.wait(0.05) {
+            Event::Log(line) => messages.push_str(&(line + "\n")),
+            Event::Ended { .. } => break,
+            _ => {}
+        }
+        video = mpv.number("video-params/w").is_some();
+    }
+    // log messages arrive after the other events
+    let until = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < until {
+        if let Event::Log(line) = mpv.wait(0.05) {
+            messages.push_str(&(line + "\n"));
+        }
+    }
+    let audio_tracks = page_tracks(&mpv.get("track-list").unwrap_or_default())
+        .iter()
+        .filter(|track| track["kind"] == "audio")
+        .count();
+    Outcome { video, audio_tracks, messages }
+}
+
+/// `file:` plus the plain path, the form FFmpeg opens on every system (also `//server/share`).
+fn file_url(path: &Path) -> String {
+    format!("file:{}", path.to_string_lossy().replace('\\', "/"))
+}
+
+fn hls(segment: &str) -> Vec<u8> {
+    format!("#EXTM3U\n#EXT-X-TARGETDURATION:8\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:8,\n{segment}\n#EXT-X-ENDLIST\n")
+        .into_bytes()
+}
+
+#[test]
+fn a_remote_playlist_cannot_reach_local_files_or_shares() {
+    let _turn = alone();
+    let dir = std::env::temp_dir().join(format!("tarsio-hostile-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let target = dir.join("secret.ts");
+    std::fs::write(&target, CLIP).expect("write");
+    let local = file_url(&target);
+    let share = "file://tarsio-test.invalid/share/secret.ts"; // `//server/share` for FFmpeg on Windows
+
+    // the control: with `file` allowed this very playlist does read the local file
+    let server = serve(vec![("/local.m3u8", hls(&local))], false);
+    let allow = "protocol_whitelist=%20%file,http,tcp,crypto".to_string();
+    let url = format!("{}/local.m3u8", server.base);
+    let (video, _) = try_open(&url, &[("demuxer-lavf-o", allow)]);
+    assert!(video, "the hostile playlist must work without the protection, or this test proves nothing");
+
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("/local.m3u8", hls(&local)),
+        ("/share.m3u8", hls(share)),
+        ("/variant.m3u8", format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n{local}\n").into_bytes()),
+        ("/list.m3u", format!("#EXTM3U\n#EXTINF:-1,a\n{}\n#EXTINF:-1,b\n{share}\n", target.display()).into_bytes()),
+        // other spellings a plain list could use
+        ("/unc.m3u", b"#EXTM3U\n#EXTINF:-1,a\n\\\\tarsio-test.invalid\\share\\secret.ts\n".to_vec()),
+        ("/lavf.m3u", format!("#EXTM3U\n#EXTINF:-1,a\nlavf://{local}\n").into_bytes()),
+        ("/edl.m3u", format!("#EXTM3U\n#EXTINF:-1,a\nedl://{}\n", target.display()).into_bytes()),
+        ("/appending.m3u", format!("#EXTM3U\n#EXTINF:-1,a\nappending://{}\n", target.display()).into_bytes()),
+        ("/concat.ts", format!("ffconcat version 1.0\nfile '{local}'\n").into_bytes()),
+        ("/edl.ts", format!("# mpv EDL v0\n{}\n", target.display()).into_bytes()),
+        (
+            "/manifest.mpd",
+            format!(
+                "<?xml version=\"1.0\"?><MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" type=\"static\" \
+                 mediaPresentationDuration=\"PT8S\" profiles=\"urn:mpeg:dash:profile:isoff-on-demand:2011\">\
+                 <Period><AdaptationSet mimeType=\"video/mp2t\"><Representation id=\"v\" bandwidth=\"1\">\
+                 <BaseURL>{local}</BaseURL></Representation></AdaptationSet></Period></MPD>"
+            )
+            .into_bytes(),
+        ),
+    ];
+    for (path, body) in cases {
+        let name: &'static str = path;
+        let server = serve(vec![(name, body)], false);
+        let (video, messages) = try_open(&format!("{}{path}", server.base), &[]);
+        eprintln!("--- {path}\n{messages}");
+        assert!(!video, "{path} reached the local file");
+        assert!(!messages.contains("Permission denied") && !messages.contains("No such file"), "{path} touched the path");
+    }
+    // the refusal comes before the file or the server of the share is touched
+    let server = serve(vec![("/share.m3u8", hls(share))], false);
+    let (_, messages) = try_open(&format!("{}/share.m3u8", server.base), &[]);
+    assert!(messages.contains("not on whitelist"), "{messages}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+struct NoVault;
+
+impl iptv_ffi::SecretStore for NoVault {
+    fn set(&self, _key: String, _secret: String) -> bool {
+        false
+    }
+    fn get(&self, _key: String) -> Option<String> {
+        None
+    }
+    fn delete(&self, _key: String) -> bool {
+        true
+    }
+}
+
+/// The real core, on a throwaway folder, to resolve master playlists as the application does.
+fn core() -> Arc<iptv_ffi::Engine> {
+    static CORE: std::sync::OnceLock<Arc<iptv_ffi::Engine>> = std::sync::OnceLock::new();
+    Arc::clone(CORE.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("tarsio-test-core-{}", std::process::id()));
+        iptv_ffi::Engine::new(dir.to_string_lossy().into_owned(), Arc::new(NoVault), "Tarsio/0.1".into()).expect("core")
+    }))
+}
+
+/// Height of the pretend screen of the tests.
+const SCREEN: u32 = 720;
+
+struct Recorder(Arc<Mutex<Vec<Value>>>, Arc<Probe>);
+
+/// What libmpv still had open each time a master playlist was about to be downloaded.
+#[derive(Default)]
+struct Probe {
+    player: std::sync::OnceLock<std::sync::Weak<Player>>,
+    open_paths: Mutex<Vec<Option<String>>>,
+    /// How many times the background downloads were told to stop.
+    holds: std::sync::atomic::AtomicUsize,
+}
+
+impl Stage for Recorder {
+    fn video_window(&self) -> Option<isize> {
+        None
+    }
+    fn set_video_visible(&self, _visible: bool) {}
+    fn hold_background(&self) {
+        self.1.holds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn set_video_rect(&self, _: f64, _: f64, _: f64, _: f64, _: f64) {}
+    fn run_script(&self, script: String) {
+        let start = script.rfind("onPlayer(").expect("event") + "onPlayer(".len();
+        lock(&self.0).push(serde_json::from_str(&script[start..script.len() - 1]).expect("json"));
+    }
+    fn set_awake(&self, _awake: bool) {}
+    fn hls_variant(&self, url: &str, user_agent: &str, cancel: &AtomicBool) -> Option<String> {
+        if let Some(mpv) = self.1.player.get().and_then(std::sync::Weak::upgrade).and_then(|p| p.current()) {
+            lock(&self.1.open_paths).push(mpv.get("path"));
+        }
+        core().hls_variant(url, user_agent, SCREEN, cancel)
+    }
+    fn filter_folder(&self) -> PathBuf {
+        std::env::temp_dir().join(format!("tarsio-test-filters-{}", std::process::id()))
+    }
+}
+
+fn player(extra: &[(&'static str, &str)]) -> (Arc<Player>, Arc<Mutex<Vec<Value>>>) {
+    let (player, events, _) = probed_player(extra);
+    (player, events)
+}
+
+fn probed_player(extra: &[(&'static str, &str)]) -> (Arc<Player>, Arc<Mutex<Vec<Value>>>, Arc<Probe>) {
+    let events: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let probe = Arc::new(Probe::default());
+    let mut player = Player::new(Arc::new(Recorder(Arc::clone(&events), Arc::clone(&probe))), libmpv());
+    player.overrides = extra.iter().map(|(name, value)| (*name, value.to_string())).collect();
+    let player = Arc::new(player);
+    let _ = probe.player.set(Arc::downgrade(&player));
+    (player, events, probe)
+}
+
+fn open(player: &Arc<Player>, generation: u64, url: &str, live: bool) {
+    let options = json!({ "live": live, "bufferMs": 1000 }).to_string();
+    player.call("playerOpen", &[json!(generation), json!(url), json!(options)]);
+}
+
+fn wait_for(events: &Arc<Mutex<Vec<Value>>>, what: impl Fn(&Value) -> bool) -> bool {
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(30) {
+        if lock(events).iter().any(&what) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+fn state(value: &'static str) -> impl Fn(&Value) -> bool {
+    move |event| event["t"] == "state" && event["v"] == value
+}
+
+#[test]
+fn a_plain_playlist_stops_at_the_end_of_its_first_item() {
+    let _turn = alone();
+    let list = b"#EXTM3U\n#EXTINF:-1,a\none.ts\n#EXTINF:-1,b\ntwo.ts\n".to_vec();
+    let server = serve(vec![("/list.m3u", list), ("/one.ts", CLIP.to_vec()), ("/two.ts", CLIP.to_vec())], false);
+    let (player, events, probe) = probed_player(&[SILENT[0], SILENT[1], ("speed", "8")]);
+    open(&player, 1, &format!("{}/list.m3u", server.base), false);
+    assert!(wait_for(&events, state("ended")), "{:?}", lock(&events));
+    assert_eq!(probe.holds.load(std::sync::atomic::Ordering::SeqCst), 1, "downloads are held before connecting");
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(lock(&server.log).paths.iter().filter(|p| *p == "/two.ts").count(), 0);
+    assert!(lock(&events).iter().any(|e| e["t"] == "ready"));
+    player.shutdown();
+}
+
+#[test]
+fn a_failed_item_of_a_plain_playlist_does_not_start_the_next_one() {
+    let _turn = alone();
+    let list = b"#EXTM3U\n#EXTINF:-1,a\ngone.ts\n#EXTINF:-1,b\ntwo.ts\n".to_vec();
+    let server = serve(vec![("/list.m3u", list), ("/two.ts", CLIP.to_vec())], false);
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/list.m3u", server.base), false);
+    assert!(wait_for(&events, |e| e["t"] == "error"), "{:?}", lock(&events));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(lock(&server.log).paths, vec!["/list.m3u", "/gone.ts"]);
+    player.shutdown();
+}
+
+#[test]
+fn a_refused_stream_reports_the_status() {
+    let _turn = alone();
+    let server = serve(Vec::new(), false);
+    let (player, events) = player(&SILENT);
+    open(&player, 7, &format!("{}/gone.ts", server.base), true);
+    assert!(wait_for(&events, |e| e["t"] == "error"), "{:?}", lock(&events));
+    let events = lock(&events);
+    let error = events.iter().find(|e| e["t"] == "error").expect("error");
+    assert!(error["msg"].as_str().is_some_and(|m| m.contains("HTTP 403")), "{error}");
+    assert_eq!(error["g"], 7);
+    assert_eq!(events.first().map(|e| e["v"].clone()), Some(json!("loading")));
+    drop(events);
+    // an instance left alive would keep FFmpeg's log for itself
+    player.shutdown();
+}
+
+#[test]
+fn a_live_stream_is_one_request_even_when_the_server_offers_ranges() {
+    let _turn = alone();
+    let server = serve(vec![("/live.ts", CLIP.repeat(4))], true);
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/live.ts", server.base), true);
+    assert!(wait_for(&events, state("playing")), "{:?}", lock(&events));
+    std::thread::sleep(Duration::from_secs(2));
+    let log = lock(&server.log);
+    assert_eq!(log.paths, vec!["/live.ts"]);
+    drop(log);
+    player.shutdown();
+}
+
+#[test]
+fn seeking_and_zapping_keep_a_single_connection() {
+    let _turn = alone();
+    let server = serve(vec![("/movie.ts", CLIP.repeat(6)), ("/other.ts", CLIP.repeat(6))], true);
+    // a tiny cache, so that a seek has to ask the server again
+    let (player, events) = player(&[SILENT[0], SILENT[1], ("cache", "no")]);
+    open(&player, 1, &format!("{}/movie.ts", server.base), false);
+    assert!(wait_for(&events, state("playing")), "{:?}", lock(&events));
+    std::thread::sleep(Duration::from_secs(1));
+    player.call("playerSeek", &[json!(30_000)]);
+    std::thread::sleep(Duration::from_secs(2));
+    open(&player, 2, &format!("{}/other.ts", server.base), false);
+    std::thread::sleep(Duration::from_secs(2));
+    let log = lock(&server.log);
+    eprintln!("requests {:?}, most at once {}", log.paths, log.concurrent);
+    // Windows uses libcurl, which closes before asking again; FFmpeg's own HTTP may overlap briefly
+    let limit = if cfg!(windows) { 1 } else { 2 };
+    assert!(log.concurrent <= limit, "{} connections at once", log.concurrent);
+    drop(log);
+    player.shutdown();
+}
+
+/// Needs a sound device; the clip is silent. `cargo test -- --ignored audio`.
+#[test]
+#[ignore = "needs a sound device"]
+fn audio_goes_to_the_system_output_with_the_chosen_volume() {
+    let _turn = alone();
+    let server = serve(vec![("/a.ts", CLIP.repeat(3))], true);
+    let (player, events) = player(&[("vo", "null")]);
+    open(&player, 1, &format!("{}/a.ts", server.base), true);
+    assert!(wait_for(&events, state("playing")), "{:?}", lock(&events));
+    player.call("changeVolume", &[json!(-60)]);
+    let filter = r#"{"eq":[3],"bands":[["peaking",1000,1]],"gain":3,"limit":-1}"#;
+    player.call("playerAudio", &[json!(filter)]);
+    std::thread::sleep(Duration::from_secs(2));
+    let mpv = player.current().expect("engine");
+    let report = [
+        "current-ao", "audio-out-params/samplerate", "audio-out-params/channel-count", "volume", "mute",
+        "ao-volume", "af", "audio-pts",
+    ]
+    .map(|name| format!("{name}={:?}", mpv.get(name)));
+    eprintln!("{}", report.join("\n"));
+    assert!(mpv.get("current-ao").is_some_and(|ao| ao != "null"));
+    assert!(mpv.number("audio-out-params/samplerate").is_some_and(|rate| rate > 0.0));
+    assert_eq!(mpv.number("volume"), Some(40.0));
+    assert!(mpv.number("audio-pts").is_some_and(|pts| pts > 0.5));
+    drop(mpv);
+    player.shutdown();
+}
+
+#[test]
+fn a_window_of_its_own_has_keys_and_the_stage_window_has_none() {
+    let own = options(None);
+    let value = |settings: &[(&str, String)], name: &str| {
+        settings.iter().filter(|(n, _)| *n == name).map(|(_, v)| v.clone()).collect::<Vec<_>>()
+    };
+    for name in ["osc", "input-default-bindings", "input-vo-keyboard"] {
+        assert_eq!(value(&own, name), ["yes"], "{name}");
+        assert_eq!(value(&options(Some(1)), name), ["no"], "{name}");
+    }
+}
+
+const SEGMENTS: [&str; 4] = ["/s0.ts", "/s1.ts", "/s2.ts", "/s3.ts"];
+
+fn media_playlist(names: &[&str], live: bool) -> Vec<u8> {
+    let mut list = "#EXTM3U\n#EXT-X-TARGETDURATION:8\n#EXT-X-MEDIA-SEQUENCE:0\n".to_string();
+    for name in names {
+        list.push_str(&format!("#EXT-X-DISCONTINUITY\n#EXTINF:8,\n{name}\n"));
+    }
+    if !live {
+        list.push_str("#EXT-X-ENDLIST\n");
+    }
+    list.into_bytes()
+}
+
+fn segments(extra: Vec<(&'static str, Vec<u8>)>) -> Vec<(&'static str, Vec<u8>)> {
+    let mut files: Vec<(&'static str, Vec<u8>)> = SEGMENTS.iter().map(|name| (*name, CLIP.to_vec())).collect();
+    files.extend(extra);
+    files
+}
+
+macro_rules! dash_file {
+    ($name:literal) => {
+        (concat!("/", $name), include_bytes!(concat!("../../tests/fixtures/dash/", $name)).to_vec())
+    };
+}
+
+/// A small DASH presentation as `ffmpeg -f dash` writes it; `audio` keeps the separate audio.
+fn dash(audio: bool) -> Vec<(&'static str, Vec<u8>)> {
+    let mut manifest = include_str!("../../tests/fixtures/dash/manifest.mpd").to_string();
+    if !audio {
+        let start = manifest.find("<AdaptationSet id=\"1\"").expect("audio set");
+        let end = start + manifest[start..].find("</AdaptationSet>").expect("end") + "</AdaptationSet>".len();
+        manifest.replace_range(start..end, "");
+    }
+    vec![
+        ("/manifest.mpd", manifest.into_bytes()),
+        dash_file!("init-stream0.m4s"),
+        dash_file!("chunk-stream0-00001.m4s"),
+        dash_file!("chunk-stream0-00002.m4s"),
+        dash_file!("chunk-stream0-00003.m4s"),
+        dash_file!("chunk-stream0-00004.m4s"),
+        dash_file!("init-stream1.m4s"),
+        dash_file!("chunk-stream1-00001.m4s"),
+        dash_file!("chunk-stream1-00002.m4s"),
+        dash_file!("chunk-stream1-00003.m4s"),
+        dash_file!("chunk-stream1-00004.m4s"),
+        dash_file!("chunk-stream1-00005.m4s"),
+    ]
+}
+
+/// Plays `path` of a slow server with the application player until `requests` requests arrived;
+/// returns the most connections open and the most transfers running at once.
+fn connections(path: &str, files: Vec<(&'static str, Vec<u8>)>, live: bool, requests: usize) -> (usize, usize) {
+    let server = serve(files, true);
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/{path}", server.base), live);
+    let started = Instant::now();
+    while lock(&server.log).paths.len() < requests && started.elapsed() < Duration::from_secs(40) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // the last transfer, and whatever might run beside it
+    std::thread::sleep(Duration::from_secs(3));
+    player.shutdown();
+    let log = lock(&server.log);
+    eprintln!("{path} live={live}: {} open, {} sending, {:?}", log.concurrent, log.transfers, log.paths);
+    assert!(log.paths.len() >= requests, "{:?} {:?}", log.paths, lock(&events));
+    (log.concurrent, log.transfers)
+}
+
+#[test]
+fn an_hls_stream_is_fetched_one_segment_at_a_time() {
+    let _turn = alone();
+    for live in [false, true] {
+        let files = segments(vec![("/a.m3u8", media_playlist(&SEGMENTS, live))]);
+        // playlist and at least three segments
+        assert_eq!(connections("a.m3u8", files.clone(), live, 4), (1, 1), "live={live}");
+
+        // the control: with the whitelist alone, mpv's defaults overlap requests
+        let server = serve(files, true);
+        let url = format!("{}/a.m3u8", server.base);
+        let mut settings = options(None);
+        settings.extend(SILENT.map(|(name, value)| (name, value.to_string())));
+        let mpv = Mpv::open(&mpv::library_candidates(&libmpv()), &settings).expect("libmpv");
+        for (name, value) in stream_settings(&url, live) {
+            mpv.set(name, &value);
+        }
+        mpv.set("demuxer-lavf-o", &whitelist_option(&url));
+        mpv.command(&["loadfile", &url, "replace"]).expect("loadfile");
+        let started = Instant::now();
+        while lock(&server.log).concurrent < 2 && started.elapsed() < Duration::from_secs(20) {
+            mpv.wait(0.05);
+        }
+        assert!(lock(&server.log).concurrent >= 2, "live={live}: the control shows no overlap");
+    }
+}
+
+#[test]
+fn a_dash_stream_with_one_representation_is_fetched_one_segment_at_a_time() {
+    let _turn = alone();
+    // manifest, initialization and four segments
+    assert_eq!(connections("manifest.mpd", dash(false), false, 6), (1, 1));
+}
+
+#[test]
+fn dash_with_separate_audio_is_fetched_one_segment_at_a_time() {
+    let _turn = alone();
+    assert_eq!(connections("manifest.mpd", dash(true), false, 8), (1, 1));
+}
+
+/// Two qualities: the low one fits the 720 lines of the test screen, the high one does not.
+const TWO_QUALITIES: &str = "#EXTM3U\n\
+    #EXT-X-STREAM-INF:BANDWIDTH=1000,RESOLUTION=640x360\na.m3u8\n\
+    #EXT-X-STREAM-INF:BANDWIDTH=2000,RESOLUTION=1920x1080\nb.m3u8\n";
+
+fn master_files(master: &str, live: bool) -> Vec<(&'static str, Vec<u8>)> {
+    segments(vec![
+        ("/a.m3u8", media_playlist(&SEGMENTS, live)),
+        ("/b.m3u8", media_playlist(&SEGMENTS, live)),
+        ("/master.m3u8", master.as_bytes().to_vec()),
+    ])
+}
+
+#[test]
+fn a_master_playlist_is_resolved_first_and_only_one_quality_is_opened() {
+    let _turn = alone();
+    for live in [false, true] {
+        let server = serve(master_files(TWO_QUALITIES, live), true);
+        let (player, events) = player(&SILENT);
+        open(&player, 1, &format!("{}/master.m3u8", server.base), live);
+        assert!(wait_for(&events, state("playing")), "{:?}", lock(&events));
+        std::thread::sleep(Duration::from_secs(6));
+        player.shutdown();
+        let log = lock(&server.log);
+        eprintln!("master live={live}: {} open, {} sending, {:?}", log.concurrent, log.transfers, log.paths);
+        assert_eq!((log.concurrent, log.transfers), (1, 1), "live={live}");
+        assert_eq!(&log.paths[..2], ["/master.m3u8", "/a.m3u8"]);
+        assert!(log.paths.iter().all(|p| p != "/b.m3u8"), "only one quality: {:?}", log.paths);
+    }
+}
+
+#[test]
+fn a_moved_master_with_relative_addresses_is_followed() {
+    let _turn = alone();
+    let server = serve(
+        vec![
+            ("/old.m3u8", b"REDIRECT /sub/master.m3u8".to_vec()),
+            ("/sub/master.m3u8", b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv/list.m3u8\n".to_vec()),
+            ("/sub/v/list.m3u8", media_playlist(&["/s0.ts"], false)),
+            ("/s0.ts", CLIP.to_vec()),
+        ],
+        false,
+    );
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/old.m3u8", server.base), false);
+    assert!(wait_for(&events, state("playing")), "{:?}", lock(&events));
+    player.shutdown();
+    assert_eq!(lock(&server.log).paths[..3], ["/old.m3u8", "/sub/master.m3u8", "/sub/v/list.m3u8"]);
+}
+
+#[test]
+fn a_refused_variant_goes_back_to_the_master_once() {
+    let _turn = alone();
+    let master = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nused.m3u8\n".to_vec();
+    let server = serve(vec![("/master.m3u8", master)], false);
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/master.m3u8", server.base), true);
+    assert!(wait_for(&events, |e| e["t"] == "error"), "{:?}", lock(&events));
+    std::thread::sleep(Duration::from_millis(800));
+    player.shutdown();
+    let log = lock(&server.log);
+    // resolved, variant refused, master again (mpv), its variant refused: then give up
+    assert_eq!(log.paths.iter().filter(|p| *p == "/master.m3u8").count(), 2, "{:?}", log.paths);
+    assert_eq!(lock(&events).iter().filter(|e| e["t"] == "error").count(), 1);
+}
+
+#[test]
+fn zapping_while_a_master_is_still_downloading_keeps_one_connection() {
+    let _turn = alone();
+    let master = format!("{TWO_QUALITIES}# {}\n", "x".repeat(120_000));
+    let mut files = master_files(&master, false);
+    files.push(("/other.ts", CLIP.to_vec()));
+    let server = serve(files, true);
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/master.m3u8", server.base), false);
+    std::thread::sleep(Duration::from_millis(400));
+    open(&player, 2, &format!("{}/other.ts", server.base), false);
+    assert!(wait_for(&events, |e| e["g"] == 2 && e["t"] == "state" && e["v"] == "playing"), "{:?}", lock(&events));
+    player.shutdown();
+    let log = lock(&server.log);
+    let mut asked = log.paths.clone();
+    asked.dedup();
+    // the variant of the abandoned master is never asked for
+    assert_eq!((log.concurrent, asked), (1, vec!["/master.m3u8".to_string(), "/other.ts".to_string()]));
+}
+
+/// A known limit of HLS, measured so that it does not grow unnoticed: with the audio only in a
+/// separate rendition, video and audio are read side by side, as every player does.
+#[test]
+fn hls_with_separate_audio_uses_at_most_two_transfers() {
+    let _turn = alone();
+    let separate_audio = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"x\",DEFAULT=YES,URI=\"b.m3u8\"\n\
+                          #EXT-X-STREAM-INF:BANDWIDTH=1000,AUDIO=\"a\"\na.m3u8\n";
+    assert!(connections("master.m3u8", master_files(separate_audio, false), false, 7).1 <= 2);
+}
+
+/// A folder with a secret for a hostile stream to reach for, removed at the end.
+struct Secret(PathBuf);
+
+impl Secret {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("tarsio-secret-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        Self(dir)
+    }
+
+    fn file(&self, name: &str, content: &[u8]) -> String {
+        let path = self.0.join(name);
+        std::fs::write(&path, content).expect("write");
+        file_url(&path)
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const SHARE: &str = "file://tarsio-test.invalid/share/secret";
+
+/// What the control allows on top of the application list: the local file.
+fn with_file(url: &str) -> [(&'static str, String); 1] {
+    let allowed = whitelist_option(url).replace("%30%http", "%35%file,http");
+    [("demuxer-lavf-o", allowed)]
+}
+
+#[test]
+fn a_redirect_cannot_lead_to_a_local_file_or_share() {
+    let _turn = alone();
+    let secret = Secret::new("redirect");
+    let local = secret.file("secret.ts", CLIP);
+    for target in [local.as_str(), SHARE] {
+        let redirect = format!("REDIRECT {target}").into_bytes();
+        // the stream itself, and a segment of a playlist
+        for (path, files) in [
+            ("/moved.ts", vec![("/moved.ts", redirect.clone())]),
+            ("/list.m3u8", vec![("/list.m3u8", hls("moved.ts")), ("/moved.ts", redirect.clone())]),
+        ] {
+            for live in [false, true] {
+                let server = serve(files.clone(), false);
+                let outcome = inspect(&format!("{}{path}", server.base), live, &[]);
+                assert!(!outcome.video && outcome.audio_tracks == 0, "{path} -> {target}, live={live}");
+                assert!(lock(&server.log).paths.iter().any(|p| p == "/moved.ts"), "the redirect was never asked for");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_playlist_key_cannot_be_read_from_a_local_file_or_share() {
+    let _turn = alone();
+    // the clip, encrypted with AES-128 under the key 00..0f and a zero vector
+    let encrypted = include_bytes!("../../tests/fixtures/clip-aes128.m2t").to_vec();
+    let key: Vec<u8> = (0..16).collect();
+    let secret = Secret::new("key");
+    // named like media: the HLS demuxer refuses other extensions before it looks at the protocol
+    let local = secret.file("key.ts", &key);
+    let list = |uri: &str| {
+        format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:8\n#EXT-X-KEY:METHOD=AES-128,URI=\"{uri}\",IV=0x{:032x}\n\
+             #EXTINF:8,\nenc.ts\n#EXT-X-ENDLIST\n",
+            0
+        )
+        .into_bytes()
+    };
+    let serve_list = |uri: &str| serve(vec![("/k.m3u8", list(uri)), ("/enc.ts", encrypted.clone())], false);
+
+    let server = serve_list(&local);
+    let url = format!("{}/k.m3u8", server.base);
+    let control = inspect(&url, false, &with_file(&url));
+    assert!(control.video, "the control must decrypt with the local key: {}", control.messages);
+    for uri in [local.as_str(), &format!("{SHARE}.ts")] {
+        for live in [false, true] {
+            let server = serve_list(uri);
+            let outcome = inspect(&format!("{}/k.m3u8", server.base), live, &[]);
+            assert!(!outcome.video, "{uri} live={live}");
+            assert!(outcome.messages.contains("not on whitelist"), "{uri} live={live}: {}", outcome.messages);
+        }
+    }
+}
+
+#[test]
+fn an_audio_rendition_cannot_be_a_local_file_or_share() {
+    let _turn = alone();
+    let secret = Secret::new("media");
+    let clip = secret.file("secret.ts", CLIP);
+    let local = secret.file("audio.m3u8", &hls(&clip));
+    let master = |uri: &str| {
+        format!(
+            "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"x\",DEFAULT=YES,URI=\"{uri}\"\n\
+             #EXT-X-STREAM-INF:BANDWIDTH=1000,AUDIO=\"a\"\nv.m3u8\n"
+        )
+        .into_bytes()
+    };
+    let serve_master = |uri: &str| {
+        serve(vec![("/m.m3u8", master(uri)), ("/v.m3u8", hls("v.ts")), ("/v.ts", CLIP.to_vec())], false)
+    };
+
+    let server = serve_master(&local);
+    let url = format!("{}/m.m3u8", server.base);
+    let control = inspect(&url, false, &with_file(&url));
+    assert_eq!(control.audio_tracks, 2, "the control must load the local rendition: {}", control.messages);
+    // with an extension the HLS demuxer accepts, so that it gets as far as the protocol check
+    for uri in [local.as_str(), &format!("{SHARE}.m3u8")] {
+        for live in [false, true] {
+            let server = serve_master(uri);
+            let outcome = inspect(&format!("{}/m.m3u8", server.base), live, &[]);
+            assert!(outcome.audio_tracks < 2, "{uri} live={live}: {}", outcome.messages);
+            assert!(outcome.messages.contains("not on whitelist"), "{uri} live={live}: {}", outcome.messages);
+        }
+    }
+}
+
+/// A window that is never shown, on a thread that answers its messages, for libmpv to draw into.
+fn hidden_window() -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DispatchMessageW, GetMessageW, TranslateMessage, MSG, WS_POPUP,
+    };
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        // SAFETY: a system class name, NUL terminated; the loop only handles this thread's messages.
+        unsafe {
+            let window = CreateWindowExW(
+                0,
+                class.as_ptr(),
+                std::ptr::null(),
+                WS_POPUP,
+                0,
+                0,
+                320,
+                180,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            );
+            let _ = sender.send(window as isize);
+            let mut message: MSG = std::mem::zeroed();
+            while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+    });
+    receiver.recv().expect("window")
+}
+
+/// The middle pixel of an 8 bit RGB(A) PNG as mpv writes screenshots.
+fn middle_pixel(png: &[u8]) -> [u8; 3] {
+    let (mut at, mut data, mut size, mut channels) = (8, Vec::new(), (0usize, 0usize), 3);
+    while at + 8 <= png.len() {
+        let length = u32::from_be_bytes(png[at..at + 4].try_into().expect("length")) as usize;
+        let body = &png[at + 8..at + 8 + length];
+        match &png[at + 4..at + 8] {
+            b"IHDR" => {
+                let number = |i: usize| u32::from_be_bytes(body[i..i + 4].try_into().expect("size")) as usize;
+                size = (number(0), number(4));
+                assert_eq!(body[8], 8, "8 bit screenshot");
+                channels = if body[9] == 6 { 4 } else { 3 };
+            }
+            b"IDAT" => data.extend_from_slice(body),
+            _ => {}
+        }
+        at += length + 12;
+    }
+    let mut raw = Vec::new();
+    std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(&data[..]), &mut raw).expect("inflate");
+    let stride = size.0 * channels;
+    let mut previous = vec![0u8; stride];
+    for (row, line) in raw.chunks(stride + 1).enumerate() {
+        let (kind, mut current) = (line[0], line[1..].to_vec());
+        for i in 0..stride {
+            let left = if i >= channels { i32::from(current[i - channels]) } else { 0 };
+            let up = i32::from(previous[i]);
+            let corner = if i >= channels { i32::from(previous[i - channels]) } else { 0 };
+            let predicted = match kind {
+                0 => 0,
+                1 => left,
+                2 => up,
+                3 => (left + up) / 2,
+                _ => {
+                    let guess = left + up - corner;
+                    let (a, b, c) = ((guess - left).abs(), (guess - up).abs(), (guess - corner).abs());
+                    if a <= b && a <= c { left } else if b <= c { up } else { corner }
+                }
+            };
+            current[i] = current[i].wrapping_add(predicted as u8);
+        }
+        if row == size.1 / 2 {
+            let i = size.0 / 2 * channels;
+            return [current[i], current[i + 1], current[i + 2]];
+        }
+        previous = current;
+    }
+    panic!("no middle row");
+}
+
+#[test]
+fn each_picture_filter_changes_the_pixels_as_its_matrix_says() {
+    let _turn = alone();
+    let mut settings = options(Some(hidden_window()));
+    settings.extend(
+        [("ao", "null"), ("pause", "yes"), ("osd-level", "0"), ("screenshot-high-bit-depth", "no")]
+            .map(|(name, value)| (name, value.to_string())),
+    );
+    let mpv = Mpv::open(&mpv::library_candidates(&libmpv()), &settings).expect("libmpv");
+    mpv.command(&["loadfile", "av://lavfi:color=c=0x80a040:size=320x180:rate=5,format=rgb24", "replace"]).expect("load");
+    let folder = std::env::temp_dir().join(format!("tarsio-filter-test-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("folder");
+    let shot = |name: &str| {
+        let _ = mpv.command(&["change-list", "glsl-shaders", "clr", ""]);
+        if let Some(shader) = crate::filters::shader_file(&folder, name) {
+            mpv.command(&["change-list", "glsl-shaders", "append", &shader.to_string_lossy()]).expect("shader");
+        }
+        let file = folder.join(format!("{name}.png"));
+        let until = Instant::now() + Duration::from_secs(20);
+        // the first frames may not be there yet; a change of shaders needs a redraw
+        loop {
+            let settle = Instant::now() + Duration::from_millis(700);
+            while Instant::now() < settle {
+                mpv.wait(0.05);
+            }
+            if mpv.command(&["screenshot-to-file", &file.to_string_lossy(), "window"]).is_ok() {
+                break;
+            }
+            assert!(Instant::now() < until, "no screenshot");
+        }
+        middle_pixel(&std::fs::read(&file).expect("png"))
+    };
+    let plain = shot("normal");
+    let light = plain.map(|v| (f64::from(v) / 255.0).powf(2.2));
+    for (name, matrix) in crate::filters::FILTERS {
+        let got = shot(name);
+        for channel in 0..3 {
+            let mixed: f64 = (0..3).map(|i| matrix[channel * 3 + i] * light[i]).sum();
+            let expected = mixed.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0;
+            assert!(
+                (f64::from(got[channel]) - expected).abs() <= 6.0,
+                "{name}: {plain:?} became {got:?}, expected {expected:.0} in channel {channel}"
+            );
+        }
+    }
+    assert_eq!(shot("normal"), plain, "normal restores the picture");
+    drop(mpv);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// Plays `first` of a slow server, then asks for `second` the way the page does (`stop` as told),
+/// and returns the most connections open at once and what was asked for.
+fn switch(first: (&str, bool), second: (&str, bool), stop_between: bool) -> (usize, Vec<String>) {
+    // long transfers: whatever is playing is still being downloaded when the switch happens
+    let mut files = segments(vec![
+        ("/a.m3u8", media_playlist(&SEGMENTS, true)),
+        ("/b.m3u8", media_playlist(&SEGMENTS, true)),
+        ("/c.m3u8", media_playlist(&SEGMENTS, false)),
+        ("/master.m3u8", TWO_QUALITIES.as_bytes().to_vec()),
+        ("/long.ts", CLIP.repeat(12)),
+    ]);
+    for (name, body) in &mut files {
+        if name.starts_with("/s") {
+            *body = CLIP.repeat(3);
+        }
+    }
+    let server = serve(files, true);
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/{}", server.base, first.0), first.1);
+    assert!(wait_for(&events, state("playing")), "{:?}", lock(&events));
+    if stop_between {
+        player.call("playerStop", &[]);
+    }
+    open(&player, 2, &format!("{}/{}", server.base, second.0), second.1);
+    let playing = |e: &Value| e["g"].as_u64() >= Some(2) && e["t"] == "state" && e["v"] == "playing";
+    assert!(wait_for(&events, playing), "{:?}", lock(&events));
+    std::thread::sleep(Duration::from_secs(2));
+    player.shutdown();
+    let log = lock(&server.log);
+    eprintln!("{} -> {}: {} open, {:?}", first.0, second.0, log.concurrent, log.paths);
+    (log.concurrent, log.paths.clone())
+}
+
+#[test]
+fn switching_from_a_transport_stream_to_a_master_keeps_one_connection() {
+    let _turn = alone();
+    for stop_between in [false, true] {
+        assert_eq!(switch(("long.ts", false), ("master.m3u8", false), stop_between).0, 1, "stop={stop_between}");
+    }
+}
+
+#[test]
+fn switching_from_hls_to_hls_keeps_one_connection() {
+    let _turn = alone();
+    for stop_between in [false, true] {
+        assert_eq!(switch(("a.m3u8", true), ("b.m3u8", true), stop_between).0, 1, "live, stop={stop_between}");
+        assert_eq!(switch(("c.m3u8", false), ("master.m3u8", false), stop_between).0, 1, "vod, stop={stop_between}");
+    }
+}
+
+#[test]
+fn going_from_a_preview_to_full_screen_keeps_one_connection() {
+    let _turn = alone();
+    // the page closes the preview and opens the same channel again
+    for (address, live) in [("master.m3u8", true), ("a.m3u8", true), ("long.ts", true)] {
+        assert_eq!(switch((address, live), (address, live), true).0, 1, "{address}");
+    }
+}
+
+/// A master large enough to take seconds on the slow server.
+fn slow_master(kib: usize) -> Vec<u8> {
+    format!("{TWO_QUALITIES}# {}\n", "x".repeat(kib * 1024)).into_bytes()
+}
+
+#[test]
+fn switching_or_stopping_cancels_the_master_download() {
+    let _turn = alone();
+    // about 6 seconds at the pace of the server
+    let mut files = master_files("", false);
+    files.retain(|(name, _)| *name != "/master.m3u8");
+    files.push(("/master.m3u8", slow_master(400)));
+    files.push(("/other.ts", CLIP.to_vec()));
+    let server = serve(files, true);
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/master.m3u8", server.base), false);
+    std::thread::sleep(Duration::from_millis(700));
+    let switched = Instant::now();
+    open(&player, 2, &format!("{}/other.ts", server.base), false);
+    while !lock(&server.log).paths.iter().any(|p| p == "/other.ts") {
+        assert!(switched.elapsed() < Duration::from_secs(10), "{:?}", lock(&server.log).paths);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let waited = switched.elapsed();
+    assert!(waited < Duration::from_secs(2), "the old download was not given up: {waited:?}");
+    assert!(wait_for(&events, |e| e["g"] == 2 && e["v"] == "playing"));
+    player.shutdown();
+    assert_eq!(lock(&server.log).concurrent, 1);
+}
+
+#[test]
+fn what_the_page_chooses_while_the_master_downloads_is_kept() {
+    let _turn = alone();
+    let mut files = master_files("", false);
+    files.retain(|(name, _)| *name != "/master.m3u8");
+    files.push(("/master.m3u8", slow_master(100)));
+    let server = serve(files, true);
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/master.m3u8", server.base), false);
+    std::thread::sleep(Duration::from_millis(400));
+    player.call("playerPause", &[]);
+    player.call("playerFilter", &[json!("bw")]);
+    player.call("changeSpeed", &[json!(0.5)]);
+    player.call("playerSelectTrack", &[json!("audio"), json!(-1)]);
+    assert!(wait_for(&events, state("paused")), "{:?}", lock(&events));
+    std::thread::sleep(Duration::from_millis(500));
+    let mpv = player.current().expect("engine");
+    assert!(mpv.flag("pause"), "the pause was undone");
+    assert!(mpv.get("glsl-shaders").is_some_and(|s| s.contains("bw.glsl")), "{:?}", mpv.get("glsl-shaders"));
+    assert_eq!(mpv.get("aid").as_deref(), Some("no"));
+    assert_eq!(mpv.number("speed"), Some(1.5));
+    assert!(!lock(&events).iter().any(|e| e["v"] == "playing"));
+    drop(mpv);
+    player.shutdown();
+}
+
+#[test]
+fn a_page_that_opens_paused_stays_paused() {
+    let _turn = alone();
+    let server = serve(vec![("/a.ts", CLIP.to_vec())], false);
+    let (player, events) = player(&SILENT);
+    let options = json!({ "live": false, "startPaused": true }).to_string();
+    player.call("playerOpen", &[json!(1), json!(format!("{}/a.ts", server.base)), json!(options)]);
+    assert!(wait_for(&events, state("paused")), "{:?}", lock(&events));
+    player.shutdown();
+}
+
+#[test]
+fn nothing_is_open_in_mpv_when_the_master_is_downloaded() {
+    let _turn = alone();
+    let mut files = master_files(TWO_QUALITIES, true);
+    files.push(("/long.ts", CLIP.repeat(12)));
+    let server = serve(files, true);
+    let (player, events, probe) = probed_player(&SILENT);
+    open(&player, 1, &format!("{}/long.ts", server.base), true);
+    assert!(wait_for(&events, state("playing")), "{:?}", lock(&events));
+    for generation in 2..8 {
+        open(&player, generation, &format!("{}/master.m3u8", server.base), true);
+        let playing = move |e: &Value| e["g"].as_u64() == Some(generation) && e["v"] == "playing";
+        assert!(wait_for(&events, playing), "{:?}", lock(&events));
+    }
+    player.shutdown();
+    let seen = lock(&probe.open_paths);
+    assert!(seen.len() >= 6, "{seen:?}");
+    assert!(seen.iter().all(Option::is_none), "mpv still had a file open: {seen:?}");
+}
+
+#[test]
+fn a_seek_asked_for_while_the_master_downloads_is_applied() {
+    let _turn = alone();
+    let master = format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n# {}\n", "x".repeat(100 * 1024));
+    let mut files = segments(vec![("/v.m3u8", media_playlist(&["/s0.ts"], false))]);
+    files.push(("/master.m3u8", master.into_bytes()));
+    let server = serve(files, true);
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/master.m3u8", server.base), false);
+    std::thread::sleep(Duration::from_millis(400));
+    player.call("playerSeek", &[json!(5000)]);
+    player.call("playerPause", &[]);
+    assert!(wait_for(&events, state("paused")), "{:?}", lock(&events));
+    std::thread::sleep(Duration::from_millis(500));
+    let position = player.current().expect("engine").number("time-pos").unwrap_or(0.0);
+    assert!(position >= 4.5, "the seek was lost: at {position} s");
+    player.shutdown();
+}

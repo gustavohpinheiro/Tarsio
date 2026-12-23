@@ -277,6 +277,9 @@ describe('gravação (aviso, regras de rede, perfil infantil e EPG)', () => {
     const core = loadCore();
     core.raw.profiles();
     const backend = mockBackend({ kind: 'tizen', supportsLiveTap: false, supportsBackground: true });
+    const order: string[] = [];
+    const connect = backend.startBackground.bind(backend);
+    backend.startBackground = (args) => { order.push('connect'); return connect(args); };
     const rec = new RecordingController({
       core,
       nowSec: () => 1000,
@@ -286,11 +289,14 @@ describe('gravação (aviso, regras de rede, perfil infantil e EPG)', () => {
       playingChannelId: () => null,
       stopPlayer: () => {},
       backend,
+      beforeConnect: () => { order.push('hold'); },
     });
     rec.acceptNotice();
     rec.savePrefs({ enabled: true });
     const ch: Item = { id: 's1:1', kind: 'live', name: 'Canal 1' };
     expect((await rec.startRecording({ item: ch, reusingPlayerConn: false, playUrl: 'http://x.invalid/1.ts' })).ok).toBe(true);
+    // os downloads de fundo param antes de a gravação conectar
+    expect(order).toEqual(['hold', 'connect']);
     expect(rec.isBlockingPlayback()).toBe(true);
 
     let openCalls = 0;

@@ -21,7 +21,7 @@ import { toggleWatched } from '../watched';
 import { ratingText, votesText } from '../../core/imdb';
 import { fmtDuration, getLang, tr } from '../strings';
 import { moveInGrid, VirtualView } from '../virtual';
-import { cardOfItem, fillCard } from '../cards';
+import { cardOfItem, fillCard, sizePosterCell } from '../cards';
 import { verticalElement } from '../spatial';
 
 /** Preserva a ordem do núcleo e distingue filme e série com o mesmo identificador. */
@@ -690,9 +690,9 @@ export class DetailScreen implements Screen {
       rowH: 424, cellW: 250, cols: 6, viewportH: 848,
       cellClass: 'poster focusable', showPosition: true,
       render: (el, it) => {
-        el.style.width = '226px'; el.style.height = '408px';
+        const size = sizePosterCell(el, grid);
         if (!it) { el.textContent = ''; return; }
-        fillCard(el, cardOfItem(it, this.ctx.resume), { w: 226, imgH: 328 });
+        fillCard(el, cardOfItem(it, this.ctx.resume), size);
       },
       onHover: i => grid.setFocus(i, false),
       onPick: i => { grid.setFocus(i, false); this.openActorItem(i); },
@@ -877,6 +877,7 @@ export class DetailScreen implements Screen {
     const ev = new VirtualView<Item>({
       rowH,
       viewportH: hasRichEps ? 416 : 380,
+      desktop: { rowH: hasRichEps ? 84 : 44 },
       render: (el, e) => {
         el.className = 'vcell row focusable detail-ep-row';
         releaseImages(el);
@@ -1028,7 +1029,7 @@ export class DetailScreen implements Screen {
       }
       const grid = this.actorView;
       if (grid && (k === 'up' || k === 'down' || k === 'left' || k === 'right')) {
-        const next = moveInGrid(grid.focusIndex, k, 6, grid.itemCount);
+        const next = moveInGrid(grid.focusIndex, k, grid.columns, grid.itemCount);
         if (next !== null) grid.setFocus(next);
       } else if (grid && k === 'ok') this.openActorItem(grid.focusIndex);
       return true;

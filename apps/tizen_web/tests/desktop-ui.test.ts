@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { FULLSCREEN } from '../src/player/adapter';
+import { DESKTOP_STRINGS, releaseAfterUse } from '../src/ui/desktop';
+import { ignoreCarriedClicks, isDesktopUi, shellCall } from '../src/ui/desktopmode';
+import { LiveScreen } from '../src/ui/screens/live';
+import { applyStage } from '../src/ui/layout';
+import { overrideStrings, setLang, tr } from '../src/ui/strings';
+import { fitGrid } from '../src/ui/virtual';
+
+const computer = () => vi.stubGlobal('document', { documentElement: { classList: { contains: (name: string) => name === 'desktop' } } });
+const stage = () => ({ style: {} as Record<string, string> }) as unknown as HTMLElement;
+
+describe('interface de computador', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    overrideStrings({});
+    setLang('pt-BR');
+    FULLSCREEN.w = 1920;
+    FULLSCREEN.h = 1080;
+  });
+
+  it('o controle de volume solta o foco depois do mouse', () => {
+    const control = Object.assign(new EventTarget(), { blur: vi.fn() });
+    releaseAfterUse(control as unknown as HTMLElement);
+    control.dispatchEvent(new Event('pointerup'));
+    control.dispatchEvent(new Event('change'));
+    expect(control.blur).toHaveBeenCalledTimes(2);
+  });
+
+  it('o segundo clique de um duplo clique iniciado em outra tela não pausa o que abriu', () => {
+    const el = new EventTarget();
+    const reset = ignoreCarriedClicks(el as unknown as HTMLElement);
+    const seen: string[] = [];
+    for (const type of ['click', 'dblclick']) el.addEventListener(type, () => seen.push(type));
+    const fire = (type: string, detail: number) => el.dispatchEvent(Object.assign(new Event(type), { detail }));
+    fire('click', 2);
+    fire('dblclick', 2);
+    expect(seen).toEqual([]);
+    // duplo clique inteiro no player continua valendo
+    fire('click', 1);
+    fire('click', 2);
+    fire('dblclick', 2);
+    expect(seen).toEqual(['click', 'click', 'dblclick']);
+    reset();
+    fire('click', 2);
+    expect(seen).toHaveLength(3);
+  });
+
+  it('sair da tela ao vivo esquece o canal pedido pelo clique', () => {
+    const screen = { pickedId: 'c1', loading: { dispose: vi.fn() }, field: { stopEdit: vi.fn() }, ctx: { playback: { stopPreview: vi.fn() } } };
+    LiveScreen.prototype.onHide.call(screen as unknown as LiveScreen);
+    expect(screen.pickedId).toBe('');
+  });
+
+  it('só vale com a marca da casca', () => {
+    expect(isDesktopUi()).toBe(false);
+    computer();
+    expect(isDesktopUi()).toBe(true);
+  });
+
+  it('o palco é a janela, sem escala nem faixas, e o vídeo em tela cheia a acompanha', () => {
+    computer();
+    const el = stage();
+    expect(applyStage(el, 2560, 1080)).toEqual({ scale: 1, offsetX: 0, offsetY: 0 });
+    expect([el.style.width, el.style.height, el.style.transform]).toEqual(['2560px', '1080px', '']);
+    expect([FULLSCREEN.w, FULLSCREEN.h]).toEqual([2560, 1080]);
+  });
+
+  it('na TV o palco continua escalado', () => {
+    const el = stage();
+    expect(applyStage(el, 1280, 800).offsetY).toBe(40);
+    expect(el.style.transform).toContain('scale(');
+    expect(el.style.width).toBeUndefined();
+  });
+
+  it('a grade ganha colunas com a largura e a capa mantém 2:3', () => {
+    // 1200 / 170 = 7 colunas de 171 px; capa de 155 x 233 mais legenda (52) e margem (16)
+    expect(fitGrid(1200, 170)).toEqual({ cols: 7, cellW: 171, rowH: 301 });
+    expect(fitGrid(2200, 170).cols).toBe(12);
+    expect(fitGrid(100, 170).cols).toBe(1);
+  });
+
+  it('os textos de computador substituem chaves que existem e não falam em controle remoto', () => {
+    for (const [key, row] of Object.entries(DESKTOP_STRINGS)) {
+      expect(tr(key), key).not.toBe(key);
+      for (const text of row) expect(text, key).not.toMatch(/\bTV\b|\bOK\b|[Vv]ermelh|[Aa]marel|\bRed key\b|[Tt]ecla [Vv]oltar/);
+    }
+    overrideStrings(DESKTOP_STRINGS);
+    setLang('pt-BR');
+    expect(tr('first.type')).toBe('Adicionar a lista');
+    setLang('en');
+    expect(tr('first.type')).toBe('Add the playlist');
+  });
+
+  it('um clique num canal pede a prévia; o segundo, mesmo antes de ela começar, vai para a tela cheia', () => {
+    computer();
+    let focused = { id: 'c1' };
+    const screen = {
+      pickedId: '', focused: () => focused, chView: { itemCount: 2 }, cats: [{}], catView: { focusIndex: 0 },
+      ctx: { snap: () => ({ settings: { preview: true } }), playback: { currentId: '', state: 'idle' } },
+      updateSide: vi.fn(), schedulePreview: vi.fn(),
+    };
+    const click = () => (LiveScreen.prototype as unknown as { previewPicked(this: unknown): boolean }).previewPicked.call(screen);
+    expect(click()).toBe(true);
+    expect(click()).toBe(false);
+    focused = { id: 'c2' };
+    expect(click()).toBe(true);
+    // prévia que falhou: o clique tenta de novo em vez de abrir a tela cheia
+    screen.ctx.playback = { currentId: 'c2', state: 'error' };
+    expect(click()).toBe(true);
+    expect(screen.schedulePreview).toHaveBeenCalledTimes(3);
+  });
+
+  it('fora do app do computador não há chamada à casca', () => {
+    expect(shellCall('toggleMaximize')).toBeNull();
+    const call = vi.fn(() => 'ok');
+    vi.stubGlobal('window', { TarsioShell: { call } });
+    expect(shellCall('minimizeWindow', 1)).toBe('ok');
+    expect(call).toHaveBeenCalledWith('minimizeWindow', [1]);
+  });
+});
+
+it('a Início rola abaixo da barra de título, nunca por trás dos botões da janela', () => {
+  const css = readFileSync(new URL('../src/ui/desktop.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const rule = 'html.desktop body .screen-home .content { margin-top: var(--title-h); padding-top: 8px; }';
+  expect(css).toContain(rule);
+  // vale mesmo com um aviso de tarefa na tela, cuja regra tem o mesmo peso e precisa vir antes
+  expect(css.indexOf(rule)).toBeGreaterThan(css.indexOf('body.background-task-active .content'));
+});

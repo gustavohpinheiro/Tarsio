@@ -5,7 +5,7 @@
 
 import type { LogicalKey } from '../../input/keys';
 import type { ResumeEntry } from '../../core/resume';
-import { cardOfContinue, fillCard, resolveContinueItem } from '../cards';
+import { cardOfContinue, fillCard, sizePosterCell, resolveContinueItem } from '../cards';
 import type { Ctx } from '../ctx';
 import { h } from '../dom';
 import { emptyState } from '../empty';
@@ -38,15 +38,14 @@ export class ContinueScreen extends MainScreen {
       cellClass: 'poster focusable',
       showPosition: true,
       render: (el, e, i) => {
-        el.style.width = `${CELL_W - 24}px`;
-        el.style.height = `${CELL_H - 16}px`;
+        const size = sizePosterCell(el, this.grid);
         if (!e) {
           el.textContent = '';
           return;
         }
         const item = resolveContinueItem(this.ctx.core, e);
         const card = cardOfContinue(e, item, this.ctx.resume);
-        fillCard(el, card, { w: CELL_W - 24, imgH: 328 });
+        fillCard(el, card, size);
         el.appendChild(h('span', { class: card.toggle ? 'card-x card-x-paired' : 'card-x', text: '✕', attrs: { title: tr('cont.remove') } }));
         if (item) {
           el.appendChild(h('span', { class: card.toggle ? 'card-i card-i-paired' : 'card-i', text: 'i', attrs: { title: tr('cont.details') } }));
@@ -147,14 +146,14 @@ export class ContinueScreen extends MainScreen {
       case 'down':
       case 'left':
       case 'right': {
-        const n = moveInGrid(g.focusIndex, k, COLS, g.itemCount);
+        const n = moveInGrid(g.focusIndex, k, g.columns, g.itemCount);
         if (n === null) return k !== 'left';
         g.setFocus(n);
         return true;
       }
       case 'ch_up':
       case 'ch_down':
-        g.setFocus(g.focusIndex + (k === 'ch_up' ? -COLS * 2 : COLS * 2));
+        g.setFocus(g.focusIndex + (k === 'ch_up' ? -g.columns * 2 : g.columns * 2));
         return true;
       case 'ok':
         this.resumeAt(g.focusIndex);

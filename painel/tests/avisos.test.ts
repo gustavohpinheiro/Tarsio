@@ -31,6 +31,11 @@ describe('Avisos', () => {
     expect(new Set(file.items.map((entry: { id: string }) => entry.id)).size).toBe(file.items.length);
   });
 
+  it('accepts a notice for the computer app, instead of dropping it whole', () => {
+    expect(parseAnnouncement({ ...item, platforms: ['desktop', 'web'] })?.platforms).toEqual(['desktop', 'web']);
+    expect(parseAnnouncement({ ...item, platforms: ['fridge'] })).toBeNull();
+  });
+
   it('limits the file, title, body and number of items like the app does', () => {
     const text = (n: number) => ({ 'pt-BR': 'a'.repeat(n), en: 'a', es: 'a' });
     expect(parseAnnouncement({ ...item, title: text(120), body: text(1000) })).not.toBeNull();

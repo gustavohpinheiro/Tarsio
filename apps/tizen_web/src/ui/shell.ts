@@ -3,6 +3,7 @@
 
 /** Base das telas principais: menu lateral + área de conteúdo, alternando o foco entre os dois. */
 
+import { isDesktopShell } from '../core/net';
 import type { LogicalKey } from '../input/keys';
 import type { Ctx, Route, Screen } from './ctx';
 import { h, ICONS, LOGO_SVG } from './dom';
@@ -40,7 +41,7 @@ export abstract class MainScreen implements Screen {
   ) {
     const profileState = JSON.parse(ctx.core.raw.profiles()) as { active: string; profiles: { id: string; name: string; child?: boolean; has_pin: boolean; avatar?: Avatar }[] };
     const profile = profileState.profiles.find(p => p.id === profileState.active);
-    this.visibleMenu = MENU.filter((m) => !(m.route === 'recordings' && profile?.child));
+    this.visibleMenu = MENU.filter((m) => !(m.route === 'recordings' && (profile?.child || isDesktopShell())));
     this.menuIdx = Math.max(0, this.visibleMenu.findIndex((m) => m.route === route));
     this.content = h('div', { class: 'content' });
     const menu = h('div', { class: 'menu' }, h('div', { class: 'brand', html: `${LOGO_SVG}<span class="brand-words"><strong>TARSIO</strong><small>OPEN IPTV PLAYER</small></span>` }));
@@ -73,7 +74,7 @@ export abstract class MainScreen implements Screen {
       back.addEventListener('click', () => this.ctx.pressBack());
       menu.appendChild(back);
     }
-    this.el = h('div', { class: compactMenu ? 'screen compact-menu' : 'screen' }, menu, this.content);
+    this.el = h('div', { class: `screen screen-${route}${compactMenu ? ' compact-menu' : ''}` }, menu, this.content);
     // mouse: sair do menu recolhido o fecha (o foco volta ao conteúdo)
     if (compactMenu) menu.addEventListener('mouseleave', () => this.enterContent());
     if (startInMenu) this.zone = 'menu';

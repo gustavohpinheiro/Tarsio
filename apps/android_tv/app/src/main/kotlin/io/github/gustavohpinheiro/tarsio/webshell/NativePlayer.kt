@@ -54,6 +54,8 @@ class NativePlayer(
     private val renderersFactory: (Context, List<AudioProcessor>, Boolean, Boolean) -> TarsioRenderersFactory = { ctx, procs, pass, sw ->
         TarsioRenderersFactory(ctx, procs, pass, sw)
     },
+    /** Antes de conectar ao provedor (vídeo ou gravação): solta os downloads de fundo do núcleo nativo. */
+    private val holdBackground: () -> Unit = {},
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val capturer = FrameCapturer(main)
@@ -245,6 +247,7 @@ class NativePlayer(
                 emitEvent("error", "\"msg\":\"recording_active\"")
                 return
             }
+            holdBackground()
             release(keepFrame = false)
             recorder.resetPlaybackDrm()
             generation = gen
@@ -409,6 +412,7 @@ class NativePlayer(
         if (player != null) return "{\"ok\":false,\"error\":\"parallel_connection_forbidden\"}"
         val o = try { JSONObject(optsJson) } catch (_: Exception) { JSONObject() }
         val ua = o.optString("userAgent", "").ifEmpty { "Tarsio/0.1" }
+        holdBackground()
         return recorder.startBackground(id, url, ua, storageId.ifBlank { null }, titleHint, maxWriteBytes.toLong().coerceAtLeast(0L), reserveBytes.toLong().coerceAtLeast(0L)).toString()
     }
 

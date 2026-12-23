@@ -25,7 +25,7 @@ function rowLines(winStart: number): Fake[] {
   const screen = Object.create(GuideScreen.prototype) as any;
   Object.assign(screen, {
     head: fake('div'), winStart, view: { focusIndex: -1 }, programmes: () => [],
-    ctx: { nowSec: () => 1800 },
+    ctx: { nowSec: () => 1800 }, slotsW: 1180,
   });
   screen.drawHead();
   const row = { ...fake('div'), className: '', textContent: '' };

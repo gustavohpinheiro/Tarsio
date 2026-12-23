@@ -5,7 +5,7 @@
 
 import type { LogicalKey } from '../../input/keys';
 import type { Item } from '../../types';
-import { cardOfItem, fillCard } from '../cards';
+import { cardOfItem, fillCard, sizePosterCell } from '../cards';
 import type { Ctx } from '../ctx';
 import { h } from '../dom';
 import { emptyState } from '../empty';
@@ -41,13 +41,12 @@ export class FavoritesScreen extends MainScreen {
       cellClass: 'poster focusable',
       showPosition: true,
       render: (el, it, i) => {
-        el.style.width = `${CELL_W - 24}px`;
-        el.style.height = `${CELL_H - 16}px`;
+        const size = sizePosterCell(el, this.grid);
         if (!it) {
           el.textContent = '';
           return;
         }
-        fillCard(el, cardOfItem(it, this.ctx.resume), { w: CELL_W - 24, imgH: 328 });
+        fillCard(el, cardOfItem(it, this.ctx.resume), size);
         if (this.selecting) el.appendChild(h('span', { class: 'badge', text: this.selected.has(it.id) ? '✓' : '○' }));
       },
       onHover: (i) => {
@@ -163,14 +162,14 @@ export class FavoritesScreen extends MainScreen {
       case 'down':
       case 'left':
       case 'right': {
-        const n = moveInGrid(g.focusIndex, k, COLS, g.itemCount);
+        const n = moveInGrid(g.focusIndex, k, g.columns, g.itemCount);
         if (n === null) return k !== 'left';
         g.setFocus(n);
         return true;
       }
       case 'ch_up':
       case 'ch_down':
-        g.setFocus(g.focusIndex + (k === 'ch_up' ? -COLS * 2 : COLS * 2));
+        g.setFocus(g.focusIndex + (k === 'ch_up' ? -g.columns * 2 : g.columns * 2));
         return true;
       case 'ok': {
         const it = this.favs[g.focusIndex];
