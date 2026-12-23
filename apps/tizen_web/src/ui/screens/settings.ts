@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 gustavohpinheiro
 
+import { isThinShell, thinSourceAction } from '../../core/thin';
 import { announcementText } from '../../core/announcements';
 import { showAnnouncement } from '../announcement-modal';
 import { clampPercent } from '../../core/progress';
@@ -1377,9 +1378,9 @@ export class SettingsScreen extends MainScreen {
       ...[6, 12, 24, 48].map((hours) => ({ label: tr('set.refresh_every', hours), value: hours })),
       { label: tr('set.refresh_manual'), value: 0 },
     ], (hours) => {
-      const sources = this.ctx.store.load<SourceRecord[]>('sources', []);
+      const sources = isThinShell() ? this.ctx.snap().sources as SourceRecord[] : this.ctx.store.load<SourceRecord[]>('sources', []);
       const next = sources.map((source) => source.id === id ? { ...source, refresh_hours: hours } : source);
-      this.ctx.store.save('sources', next);
+      if (!isThinShell()) this.ctx.store.save('sources', next);
       this.ctx.dispatch({ type: 'sources_loaded', sources: next });
       this.refresh();
     });
@@ -1391,14 +1392,22 @@ export class SettingsScreen extends MainScreen {
    */
   editSource(id: string, focusKey?: string): void {
     if (!this.ctx.core.raw.sensitive_allowed()) { this.ctx.toast(tr('profile.child_pin_required')); return; }
-    const rec = this.ctx.store.load<SourceRecord[]>('sources', []).find((s) => s.id === id);
+    const rec = this.sourceRecord(id);
     if (!rec) return;
-    const hasPass = !!(rec.secret_ref && this.ctx.store.load<Secrets>('secrets', {})[rec.secret_ref]);
+    // no casco fino a senha guardada não vem para a página: basta saber que existe
+    const stored: Secrets = isThinShell()
+      ? (rec.secret_ref ? { [rec.secret_ref]: '*' } : {})
+      : this.ctx.store.load<Secrets>('secrets', {});
+    const hasPass = !!(rec.secret_ref && stored[rec.secret_ref]);
     const fields = editFields(rec, hasPass, (this.ctx.prefs().altServers ?? {})[id]).map((f) => ({ key: f.key, label: tr(f.labelKey), type: f.type, value: f.value, required: f.required }));
     this.ctx.modal.form(`${tr('set.edit_source')} — ${rec.name}`, fields, tr('common.save'), (v) => {
-      const r = applyEdit(rec, v, this.ctx.store.load<Secrets>('secrets', {}));
+      const r = applyEdit(rec, v, isThinShell() ? stored : this.ctx.store.load<Secrets>('secrets', {}));
       if ('error' in r) return tr(r.error);
-      if (r.next.secret_ref && r.secrets[r.next.secret_ref] !== undefined) this.ctx.store.save('secrets', r.secrets);
+      const ref = r.next.secret_ref;
+      if (isThinShell()) {
+        // só a senha nova fica na página, e apenas até a ação levá-la ao cofre
+        if (ref && v.pass) this.ctx.store.save('secrets', { ...this.ctx.store.load<Secrets>('secrets', {}), [ref]: v.pass });
+      } else if (ref && r.secrets[ref] !== undefined) this.ctx.store.save('secrets', r.secrets);
       if (r.alt !== undefined) this.setAlt(id, r.alt);
       this.commitSource(r.next);
       this.ctx.toast(tr('set.source_saved'));
@@ -1468,9 +1477,21 @@ export class SettingsScreen extends MainScreen {
     return this.ctx.snap().screen === 'player' || ['loading', 'buffering', 'playing', 'paused'].includes(this.ctx.playback?.state ?? 'idle');
   }
 
-  private commitSource(src: SourceRecord): void {
+  /** Registro da lista para editar: no casco fino quem guarda é o núcleo (endereço sem segredos). */
+  private sourceRecord(id: string): SourceRecord | undefined {
+    if (!isThinShell()) return this.ctx.store.load<SourceRecord[]>('sources', []).find((s) => s.id === id);
+    const found = this.ctx.snap().sources.find((s) => s.id === id) as SourceRecord | undefined;
+    return found && { ...found, secret_ref: found.kind === 'xtream' ? 'src:' + id : null };
+  }
+
+  private commitSource(src: SourceRecord, content?: string): void {
     void withLoading(tr('loading.add_source'), () => {
-      this.ctx.dispatch({ type: 'add_source', source: src });
+      if (isThinShell()) {
+        const secrets = this.ctx.store.load<Secrets>('secrets', {});
+        const thin = thinSourceAction(src, secrets, content);
+        if (thin.secretsChanged) this.ctx.store.save('secrets', secrets);
+        this.ctx.dispatch(thin.action);
+      } else this.ctx.dispatch({ type: 'add_source', source: src });
       this.ctx.refresh();
     }).catch((e) => this.ctx.toast(String(e instanceof Error ? e.message : e)));
   }
@@ -1533,8 +1554,9 @@ export class SettingsScreen extends MainScreen {
       if (!f) return;
       void withLoading(tr('loading.read_file'), async () => {
         const buf = await readBlobArrayBuffer(f);
-        await this.ctx.loader.storeUpload(id, new Uint8Array(buf));
-        this.commitSource({ id, name, kind: 'm3u_file', url: f.name, username: null, secret_ref: null, user_agent: null, refresh_hours: REFRESH_ON_OPEN });
+        const content = isThinShell() ? new TextDecoder().decode(new Uint8Array(buf)) : undefined;
+        if (content === undefined) await this.ctx.loader.storeUpload(id, new Uint8Array(buf));
+        this.commitSource({ id, name, kind: 'm3u_file', url: f.name, username: null, secret_ref: null, user_agent: null, refresh_hours: REFRESH_ON_OPEN }, content);
       }).catch((e) => this.ctx.toast(String(e instanceof Error ? e.message : e)));
     };
     document.body.appendChild(input);

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 gustavohpinheiro
 
 import { describe, expect, it } from 'vitest';
-import { createThinRaw, loadThinCore, thinDevice, thinDeviceClass, thinImageUrl, type ThinBridge } from '../src/core/thin';
+import { createThinRaw, loadThinCore, thinDevice, thinDeviceClass, thinImageUrl, thinSourceAction, type ThinBridge } from '../src/core/thin';
 import { parseDeviceClass, perfProfile } from '../src/core/perf';
 import { imageUrl, setImageUrlRewriter } from '../src/ui/img';
 import { PageCache } from '../src/ui/virtual';
@@ -137,5 +137,20 @@ describe('cursor sequencial e versions_ready', () => {
       { offset: 4, cursor: 'cur-2' },
       { offset: 8, cursor: undefined },
     ]);
+  });
+});
+
+describe('casco fino: cadastro de lista', () => {
+  it('manda a senha e o arquivo na própria ação e tira a senha da página', () => {
+    const secrets = { 'src:a': 'segredo', outra: 'x' };
+    const source = { id: 'a', secret_ref: 'src:a' };
+    expect(thinSourceAction(source, secrets)).toEqual({ action: { type: 'add_source', source, password: 'segredo' }, secretsChanged: true });
+    expect(secrets).toEqual({ outra: 'x' });
+    expect(thinSourceAction({ id: 'f' }, secrets, '#EXTM3U').action).toEqual({ type: 'add_source', source: { id: 'f' }, content: '#EXTM3U' });
+  });
+
+  it('ação recusada pelo nativo vira erro com o motivo', () => {
+    const raw = createThinRaw(bridge({ dispatch: 'edispatch: PIN necessário' }));
+    expect(() => raw.dispatch('{}')).toThrow('PIN necessário');
   });
 });

@@ -28,7 +28,7 @@ import { TmdbManager } from '../core/tmdb';
 import { WishlistBanner } from './wishlist_banner';
 import { PackedBlobStore, tick } from '../core/blobs';
 import { createBlobStore, createKV, loadPrefs, migrateSourceRefresh, effectiveRefreshHours, isReopen, REFRESH_ON_OPEN, Store, type Prefs } from '../core/storage';
-import { isThinShell, thinMark } from '../core/thin';
+import { isThinShell, thinMark, thinSourceAction } from '../core/thin';
 import {
   parseSmartHubActionData,
   readTizenAppControlPayload,
@@ -2324,10 +2324,12 @@ export class App implements Ctx {
       source = { ...common, kind: 'xtream', url: m.url.replace(/\/+$/, ''), username: m.username, secret_ref: 'src:' + id }; password = m.password;
     } else { ack('source', false, 'invalid'); return; }
     try {
-      const fx = this.core.dispatch({ type: 'add_source', source });
+      // no casco fino a senha e o arquivo vão na própria ação, direto para o núcleo
+      const thin = isThinShell() ? thinSourceAction(source, password !== null ? { ['src:' + id]: password } : {}, upload ?? undefined) : null;
+      const fx = this.core.dispatch(thin ? thin.action : { type: 'add_source', source });
       if (!this.core.snapshot().sources.some(s => s.id === id)) throw new Error(tr('form.required'));
-      if (password !== null) { const secrets = this.store.load<Secrets>('secrets', {}); secrets['src:' + id] = password; this.store.save('secrets', secrets); }
-      if (upload !== null) await this.loader.storeUpload(id, new TextEncoder().encode(upload));
+      if (!thin && password !== null) { const secrets = this.store.load<Secrets>('secrets', {}); secrets['src:' + id] = password; this.store.save('secrets', secrets); }
+      if (!thin && upload !== null) await this.loader.storeUpload(id, new TextEncoder().encode(upload));
       const state = JSON.parse(this.core.raw.profiles()) as { active: string; profiles: { id: string; child: boolean }[] };
       if (state.profiles.some(p => p.id === state.active && !p.child)) this.exec.execute(fx);
     } catch (e) { this.toast(String(e instanceof Error ? e.message : e)); ack('source', false, 'rejected'); return; }
