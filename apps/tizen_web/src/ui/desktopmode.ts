@@ -3,7 +3,7 @@
 
 /** Interface de computador: só a casca do computador marca `<html class="desktop">`. Na TV e no Android nada muda. */
 export function isDesktopUi(): boolean {
-  return typeof document !== 'undefined' && !!document.documentElement?.classList?.contains('desktop');
+  return typeof document !== 'undefined' && !!document.documentElement?.classList?.contains?.('desktop');
 }
 
 /** Chamadas da casca que o controle remoto não tem (janela, volume); `null` fora do app do computador. */
