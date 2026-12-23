@@ -173,21 +173,34 @@ describe('Painel estático (wasm + fluxos)', () => {
 
     let draft = copy(sala);
     removeFromDrawer(draft, 'source', 's1', true);
+    expect(draft.deletions![0]).toMatchObject({ waiting: true, item: { name: 'Canais' } });
     await saveDrawerPayload(wasm, session, sala, draft);
     expect(pendingDeletions(session.drawers[sala].payload, 'source')).toMatchObject([{ id: 's1', name: 'Canais' }]);
 
     // a cópia da outra TV não devolve a lista nem leva a marca
     const back = await transferBetweenTvs(wasm, session, sala, quarto, { mode: 'full' });
+    expect(back.skipped).toEqual(['Canais']);
     expect(back.payload?.config.sources).toEqual([]);
     expect(back.payload?.deletions).toHaveLength(1);
     const forward = await transferBetweenTvs(wasm, session, quarto, sala, { mode: 'full' });
     expect(forward.payload?.deletions).toBeUndefined();
 
     draft = copy(sala);
-    undoDeletion(draft, 'source', 's1');
+    undoDeletion(draft, pendingDeletions(draft, 'source')[0]);
     await saveDrawerPayload(wasm, session, sala, draft);
     expect(session.drawers[sala].payload?.config.sources.map((x) => x.id)).toEqual(['s1']);
     expect(pendingDeletions(session.drawers[sala].payload, 'source')).toEqual([]);
+
+    // a TV sincroniza pela primeira vez entre a leitura e a gravação: não se grava por cima
+    const waiting = session.index.devices.find((d) => d.id === quarto)!;
+    waiting.last_sync_at = 0;
+    await expect(saveDrawerPayload(wasm, session, quarto, copy(quarto))).rejects.toThrow('account.conflict');
+    waiting.last_sync_at = 100;
+
+    // computador com o relógio atrasado: vale a data do servidor
+    draft = copy(sala);
+    removeFromDrawer(draft, 'source', 's1', true, 9_999_999_999);
+    expect(draft.deletions![0].at).toBe(9_999_999_999);
 
     // aparelho que nunca sincronizou não tem o que confirmar
     draft = copy(sala);

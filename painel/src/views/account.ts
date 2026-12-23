@@ -125,6 +125,7 @@ export function privacyContent(): HTMLElement {
     h('p', { text: t('privacy.p1') }),
     h('p', { text: t('privacy.p2') }),
     h('p', { text: t('privacy.p3') }),
+    h('p', { text: t('privacy.undo') }),
     h('details', { class: 'tech' }, h('summary', { text: t('common.tech') }), h('p', { class: 'pre', text: t('privacy.details') }))
   );
 }

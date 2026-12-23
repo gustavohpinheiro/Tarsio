@@ -51,6 +51,8 @@ export interface DrawerFavorite {
 
 export interface DrawerProfile {
   id: string;
+  /** Identidade estável do perfil em qualquer TV. */
+  gid?: string | null;
   name: string;
   child: boolean;
   ask_pin_on_open?: boolean;
@@ -65,9 +67,12 @@ export interface DrawerProfile {
 export interface DrawerDeletion {
   kind: 'source' | 'profile';
   id: string;
+  gid?: string | null;
   name: string;
   at: number;
-  /** Cópia do item tirado pelo painel, para "Desfazer". */
+  /** Pedida aqui e ainda sem resposta da TV. */
+  waiting?: boolean;
+  /** Cópia do item, para "Desfazer"; as mais antigas podem ser descartadas para a gaveta caber. */
   item?: ExportedSource | DrawerProfile | null;
 }
 
@@ -88,37 +93,63 @@ export interface DrawerPayload {
   deletions?: DrawerDeletion[];
 }
 
-const sameId = (mark: DrawerDeletion, kind: DrawerDeletion['kind'], id: string): boolean => mark.kind === kind && mark.id === id;
+type DeletionKind = DrawerDeletion['kind'];
+type Item = { id: string; name: string; gid?: string | null };
 
-function itemsOf(draft: DrawerPayload, kind: DrawerDeletion['kind']): { id: string; name: string }[] {
+/** Ids de perfil como "2" se repetem entre TVs: vale a identidade; sem ela, id e nome juntos. */
+export function isMarked(mark: DrawerDeletion, kind: DeletionKind, item: Item): boolean {
+  if (mark.kind !== kind) return false;
+  if (kind === 'source') return mark.id === item.id;
+  if (mark.gid && item.gid) return mark.gid === item.gid;
+  return mark.id === item.id && mark.name.trim().toLowerCase() === item.name.trim().toLowerCase();
+}
+
+function itemsOf(draft: DrawerPayload, kind: DeletionKind): Item[] {
   return kind === 'source' ? draft.config.sources : draft.profiles || [];
 }
 
-/** Marcas que a TV ainda não confirmou: as que guardam a cópia do item ou cujo item continua na TV. */
-export function pendingDeletions(payload: DrawerPayload | null | undefined, kind: DrawerDeletion['kind']): DrawerDeletion[] {
+/** Marcas que a TV ainda não confirmou: as pedidas aqui e as que a TV adiou (o item continua nela). */
+export function pendingDeletions(payload: DrawerPayload | null | undefined, kind: DeletionKind): DrawerDeletion[] {
   if (!payload) return [];
-  return (payload.deletions || []).filter((m) => m.kind === kind && (m.item || itemsOf(payload, kind).some((i) => i.id === m.id)));
+  return (payload.deletions || []).filter((m) => m.kind === kind && (m.waiting || itemsOf(payload, kind).some((i) => isMarked(m, kind, i))));
 }
 
-/** Tira o item. Numa TV que já sincronizou fica a marca, para ela pedir confirmação e apagar. */
-export function removeFromDrawer(draft: DrawerPayload, kind: DrawerDeletion['kind'], id: string, tvHasSynced: boolean): void {
+/** Dá para desfazer quando o item ainda está na gaveta ou há a cópia dele. */
+export function canUndo(payload: DrawerPayload, mark: DrawerDeletion): boolean {
+  return Boolean(mark.item) || itemsOf(payload, mark.kind).some((i) => isMarked(mark, mark.kind, i));
+}
+
+/**
+ * Tira o item. Numa TV que já sincronizou fica a marca, para ela pedir confirmação e apagar. `serverNow` é a última
+ * data que o servidor informou: protege a marca de um relógio atrasado neste computador.
+ */
+export function removeFromDrawer(draft: DrawerPayload, kind: DeletionKind, id: string, tvHasSynced: boolean, serverNow = 0): void {
   const item = itemsOf(draft, kind).find((i) => i.id === id);
   if (!item) return;
   if (kind === 'source') draft.config.sources = draft.config.sources.filter((s) => s.id !== id);
   else draft.profiles = draft.profiles.filter((p) => p.id !== id);
   if (!tvHasSynced) return;
-  draft.deletions = (draft.deletions || []).filter((m) => !sameId(m, kind, id));
-  draft.deletions.push({ kind, id, name: item.name, at: Math.floor(Date.now() / 1000), item: item as ExportedSource | DrawerProfile });
+  draft.deletions = (draft.deletions || []).filter((m) => !isMarked(m, kind, item));
+  draft.deletions.push({
+    kind,
+    id,
+    gid: item.gid,
+    name: item.name,
+    at: Math.max(Math.floor(Date.now() / 1000), serverNow),
+    waiting: true,
+    item: item as ExportedSource | DrawerProfile,
+  });
 }
 
 /** "Desfazer": tira a marca e devolve o item. */
-export function undoDeletion(draft: DrawerPayload, kind: DrawerDeletion['kind'], id: string): void {
-  const mark = (draft.deletions || []).find((m) => sameId(m, kind, id));
-  if (!mark) return;
-  draft.deletions = (draft.deletions || []).filter((m) => m !== mark);
-  if (!mark.item || itemsOf(draft, kind).some((i) => i.id === id)) return;
-  if (kind === 'source') draft.config.sources.push(mark.item as ExportedSource);
-  else draft.profiles.push(mark.item as DrawerProfile);
+export function undoDeletion(draft: DrawerPayload, mark: DrawerDeletion): void {
+  const same = (m: DrawerDeletion): boolean => m.kind === mark.kind && m.id === mark.id && m.gid === mark.gid;
+  const found = (draft.deletions || []).find(same);
+  if (!found) return;
+  draft.deletions = (draft.deletions || []).filter((m) => m !== found);
+  if (!found.item || itemsOf(draft, found.kind).some((i) => isMarked(found, found.kind, i))) return;
+  if (found.kind === 'source') draft.config.sources.push(found.item as ExportedSource);
+  else draft.profiles.push(found.item as DrawerProfile);
 }
 
 export interface DrawerHistoryEntry {
@@ -604,10 +635,12 @@ export async function refreshAllDrawers(
  * entrar, ou outra aba ter gravado). Protege também enquanto o servidor não recusar toda versão velha.
  */
 async function assertUnchanged(wasm: WasmCore, session: PanelSession, drawerId: string, version: number): Promise<void> {
+  const seen = session.index.devices.find((d) => d.id === drawerId)?.last_sync_at;
   const remote = await fetchAccount(session.relayUrl, session.accountId, session.writeToken);
-  const listed = openIndex(wasm, remote.envelope, session.dekB64).devices.some((d) => d.id === drawerId);
+  const listed = openIndex(wasm, remote.envelope, session.dekB64).devices.find((d) => d.id === drawerId);
   const current = remote.drawers.find((d) => d.drawer_id === drawerId)?.version || 0;
-  if (!listed || current !== version) throw new Error('account.conflict');
+  // a TV pode ter acabado de sincronizar: o que se decidiu com "nunca sincronizou" deixa de valer
+  if (!listed || current !== version || listed.last_sync_at !== seen) throw new Error('account.conflict');
 }
 
 export async function saveDrawerPayload(
@@ -622,7 +655,8 @@ export async function saveDrawerPayload(
   const waiting = session.index.devices.find((d) => d.id === drawerId)?.last_sync_at === 0;
   if (waiting || opts.reread) await assertUnchanged(wasm, session, drawerId, cur.version);
   const baseVersion = cur.version;
-  const now = Math.floor(Date.now() / 1000);
+  // a data do servidor, quando este computador está atrasado em relação a ela
+  const now = Math.max(Math.floor(Date.now() / 1000), cur.updated_at || 0);
   // O relógio segue só o do próprio destino: o que veio de outra TV ou de uma versão antiga não conta.
   const nextClock = Math.max((cur.logical_clock || 0) + 1, (session.maxSeenClocks[drawerId] || 0) + 1);
   const nextPayload: DrawerPayload = {
@@ -694,7 +728,7 @@ export async function transferBetweenTvs(
     | { mode: 'sources'; source_ids?: string[] }
     | { mode: 'profiles' }
     | { mode: 'profile_favorites'; profile_name: string }
-): Promise<LoadedDrawer> {
+): Promise<LoadedDrawer & { skipped: string[] }> {
   const src = session.drawers[sourceId]?.payload;
   if (!src) throw new Error('tv.unreadable');
   const dev = session.index.devices.find((d) => d.id === targetId);
@@ -706,7 +740,28 @@ export async function transferBetweenTvs(
   const merged = JSON.parse(
     wasm.account_transfer_drawer(JSON.stringify(tgt), JSON.stringify(from), JSON.stringify(scope), now)
   ) as DrawerPayload;
-  return await saveDrawerPayload(wasm, session, targetId, merged, { reread: true });
+  const saved = await saveDrawerPayload(wasm, session, targetId, merged, { reread: true });
+  return { ...saved, skipped: deletedAtTarget(tgt, from, scope) };
+}
+
+/** Nomes do que a cópia pediu e ficou de fora por ter sido apagado no destino. */
+function deletedAtTarget(
+  target: DrawerPayload,
+  source: DrawerPayload,
+  scope: { mode: string; source_ids?: string[]; profile_name?: string }
+): string[] {
+  const marks = target.deletions || [];
+  const lists = scope.mode === 'full' || scope.mode === 'sources'
+    ? source.config.sources.filter((s) => !scope.source_ids || scope.source_ids.includes(s.id))
+    : [];
+  const wanted = scope.profile_name?.trim().toLowerCase();
+  const profiles = scope.mode === 'sources'
+    ? []
+    : source.profiles.filter((p) => wanted === undefined || p.name.trim().toLowerCase() === wanted);
+  return [
+    ...lists.filter((s) => marks.some((m) => isMarked(m, 'source', s))),
+    ...profiles.filter((p) => marks.some((m) => isMarked(m, 'profile', p))),
+  ].map((item) => item.name);
 }
 
 /** Envia uma lista a várias TVs; a falha de uma não interrompe as outras. Repetir com o mesmo id não duplica. */
