@@ -214,6 +214,7 @@ export class OnboardingScreen implements Screen {
     return h('div', { class: 'first-run' },
       h('div', { class: 'first-main' },
         h('div', { class: 'first-head' }, panel ? h('div', { class: 'first-logo', html: LOGO_SVG }) : null, h('h1', { text: tr('first.title') })),
+        h('p', { class: 'first-sub', text: tr('first.subtitle') }),
         h('ol', { class: 'onboarding-steps' }, ...steps.map((key, i) => h('li', { text: `${i + 1}. ${tr(key)}` }))),
         h('div', { class: 'first-actions' }, ...btns.filter((_, i) => !acts[i].small)),
         h('div', { class: 'first-more' }, ...btns.filter((_, i) => acts[i].small)),

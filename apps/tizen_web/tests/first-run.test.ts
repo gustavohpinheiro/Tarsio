@@ -50,6 +50,12 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('primeira abertura', () => {
+  it('começa pelo nome do app e uma linha de boas-vindas', () => {
+    const texts = setup().root.all().map(n => n.textContent);
+    expect(texts).toContain('Boas-vindas ao Tarsio');
+    expect(texts).toContain('Traga a sua lista e assista na TV da sala');
+  });
+
   it('sugere o celular primeiro e só cria a sala quando escolhido', async () => {
     const t = setup();
     expect(t.focused()).toBe('Cadastrar a lista pelo celular');
