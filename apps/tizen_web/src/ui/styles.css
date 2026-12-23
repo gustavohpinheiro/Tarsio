@@ -2964,3 +2964,7 @@ body.theme-light:not(.anonymous) .primary.focus { background: #004a5c; border-co
 
 /* logos ficam sobre a superfície da paleta, não sobre preto */
 .pc-img.logo, body.theme-light .pc-img.logo { background: var(--raised); }
+
+/* casco Android: a navegação por setas da WebView põe o foco do DOM num item qualquer; o anel é o da classe .focus */
+html.android-shell .focusable:focus,
+html.android-shell .pbtn:focus { outline: none; }
