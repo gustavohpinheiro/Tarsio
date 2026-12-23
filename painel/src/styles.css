@@ -340,3 +340,7 @@ select.lang { width: auto; min-height: 44px; padding: 6px 10px; font-size: 0.875
   *, *::before, *::after { transition: none !important; animation: none !important; }
   .spinner { border-top-color: var(--accent); }
 }
+
+.pending-rows .chip {
+  align-self: flex-start;
+}
