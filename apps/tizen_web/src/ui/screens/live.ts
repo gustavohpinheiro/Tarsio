@@ -314,6 +314,7 @@ export class LiveScreen extends MainScreen {
     if (this.timer) clearTimeout(this.timer);
     this.field.stopEdit();
     this.ctx.playback.stopPreview();
+    this.pickedId = '';
   }
 
   protected zoneChanged(): void {

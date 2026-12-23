@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FULLSCREEN } from '../src/player/adapter';
 import { DESKTOP_STRINGS, releaseAfterUse } from '../src/ui/desktop';
-import { isDesktopUi, shellCall } from '../src/ui/desktopmode';
+import { ignoreCarriedClicks, isDesktopUi, shellCall } from '../src/ui/desktopmode';
 import { LiveScreen } from '../src/ui/screens/live';
 import { applyStage } from '../src/ui/layout';
 import { overrideStrings, setLang, tr } from '../src/ui/strings';
@@ -28,6 +28,31 @@ describe('interface de computador', () => {
     control.dispatchEvent(new Event('pointerup'));
     control.dispatchEvent(new Event('change'));
     expect(control.blur).toHaveBeenCalledTimes(2);
+  });
+
+  it('o segundo clique de um duplo clique iniciado em outra tela não pausa o que abriu', () => {
+    const el = new EventTarget();
+    const reset = ignoreCarriedClicks(el as unknown as HTMLElement);
+    const seen: string[] = [];
+    for (const type of ['click', 'dblclick']) el.addEventListener(type, () => seen.push(type));
+    const fire = (type: string, detail: number) => el.dispatchEvent(Object.assign(new Event(type), { detail }));
+    fire('click', 2);
+    fire('dblclick', 2);
+    expect(seen).toEqual([]);
+    // duplo clique inteiro no player continua valendo
+    fire('click', 1);
+    fire('click', 2);
+    fire('dblclick', 2);
+    expect(seen).toEqual(['click', 'click', 'dblclick']);
+    reset();
+    fire('click', 2);
+    expect(seen).toHaveLength(3);
+  });
+
+  it('sair da tela ao vivo esquece o canal pedido pelo clique', () => {
+    const screen = { pickedId: 'c1', loading: { dispose: vi.fn() }, field: { stopEdit: vi.fn() }, ctx: { playback: { stopPreview: vi.fn() } } };
+    LiveScreen.prototype.onHide.call(screen as unknown as LiveScreen);
+    expect(screen.pickedId).toBe('');
   });
 
   it('só vale com a marca da casca', () => {

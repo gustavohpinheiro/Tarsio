@@ -22,7 +22,7 @@ import type { Item } from '../../types';
 import { fmtBytes, fmtRecDuration } from '../../core/recorder';
 import type { Ctx, Screen } from '../ctx';
 import { h, ICONS, LOGO_SVG } from '../dom';
-import { isDesktopUi } from '../desktopmode';
+import { isDesktopUi, ignoreCarriedClicks } from '../desktopmode';
 import { decoratePlayer } from '../desktop';
 import { loadingIndicator, setLoadingLabel } from '../loading';
 import { fmtClock, fmtDuration, tr, trackLanguage } from '../strings';
@@ -35,6 +35,8 @@ const MINI_GUIDE_ROWS = 8;
 
 export class PlayerScreen implements Screen {
   readonly el: HTMLElement;
+  /** Zera a contagem de cliques próprios; a tela nova começa sem nenhum. */
+  private forgetClicks: () => void;
   private osd: HTMLElement;
   private clock: HTMLElement;
   private entry: HTMLElement;
@@ -275,6 +277,7 @@ export class PlayerScreen implements Screen {
     this.recBadge.style.display = 'none';
     this.el = h('div', { class: 'player' }, this.shade, this.subtitle, this.clock, this.recBadge, this.entry, this.status, this.cornerNote, this.skipHint, this.nextCard, this.miniGuide, this.osd, this.pauseOverlay);
     // mouse: mexer mostra o OSD; clicar no vídeo pausa/retoma (VOD) ou mostra o OSD (ao vivo)
+    this.forgetClicks = ignoreCarriedClicks(this.el);
     this.el.addEventListener('mousemove', () => this.pokeOsd());
     this.el.addEventListener('click', () => {
       if (this.miniGuideOpen) { this.closeMiniGuide(); return; }
@@ -287,6 +290,7 @@ export class PlayerScreen implements Screen {
   }
 
   onShow(): void {
+    this.forgetClicks();
     this.active = true;
     if (isDesktopUi()) document.body.classList.add('in-player');
     this.showOsd();
