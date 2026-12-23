@@ -17,6 +17,8 @@ import { makeRelayBackend } from './relay-backend';
 const { Engine } = createRequire(import.meta.url)('./wasm-node/iptv_wasm.js');
 
 afterEach(() => {
+  vi.useRealTimers();
+  setConfirmForTest(null);
   setWasmForTest(null);
   resetSession();
   state.banner = null;
@@ -225,5 +227,42 @@ describe('Uma TV só', () => {
     await render();
     expect(ctx.root.findAll((e) => e.textContent === t('tv.single', 'Sala'))).toHaveLength(1);
     expect(ctx.root.findAll((e) => /^pick-/.test(e.attrs.id || ''))).toHaveLength(0);
+  });
+});
+
+const pause = (ms = 200) => new Promise((r) => setTimeout(r, ms));
+
+describe('Confirmação depois de sair', () => {
+  it('sends nothing when the session ended while the question was open', async () => {
+    const ctx = await open();
+    const session = state.session!;
+    const id = session.index.devices[0].id;
+    const wasm = new Engine();
+    const draft = emptyDrawer(id, 'Sala', 1);
+    await saveDrawerPayload(wasm, session, id, draft);
+    await saveDrawerPayload(wasm, session, id, JSON.parse(JSON.stringify(session.drawers[id].payload)));
+    const history = await fetchDrawerHistory(session, id);
+    const relay = globalThis.fetch;
+    const writes: string[] = [];
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (init?.method && init.method !== 'GET') writes.push(String(url));
+      return relay(url, init);
+    });
+    setConfirmForTest(async () => {
+      resetSession();
+      return true;
+    });
+    const questions: [Page, RegExp][] = [['history', /^restore-/], ['tvs', /^remove-/]];
+    for (const [page, id_] of questions) {
+      state.session = session;
+      state.selectedTvId = id;
+      state.history = { items: history, loading: false };
+      state.page = page;
+      await render();
+      ctx.root.findAll((e) => id_.test(e.attrs.id || ''))[0].click();
+      await pause();
+      expect(writes, page).toEqual([]);
+    }
+    setConfirmForTest(null);
   });
 });

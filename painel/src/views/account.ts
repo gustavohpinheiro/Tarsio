@@ -15,8 +15,8 @@ import {
 import { t } from '../i18n';
 import { forgetSession } from '../remember';
 import { announceSignOut } from '../tabs';
-import { go, invalid, rerender, resetSession, run, setBanner, state } from '../state';
-import { button, confirmDialog, field, h, icon } from '../ui';
+import { confirmFor, go, invalid, rerender, resetSession, run, setBanner, state } from '../state';
+import { button, field, h, icon } from '../ui';
 import { strengthMeter } from './auth';
 import { brand, languagePicker, pageHead } from './common';
 
@@ -53,7 +53,7 @@ export function accountView(wasm: WasmCore, session: PanelSession): HTMLElement 
   });
 
   const rotate = button(t('account.rotate_btn'), () => {
-    void confirmDialog({ title: t('account.rotate_title'), body: t('account.rotate_body'), confirm: t('account.rotate_btn') }).then((ok) => {
+    void confirmFor(session, { title: t('account.rotate_title'), body: t('account.rotate_body'), confirm: t('account.rotate_btn') }).then((ok) => {
       if (!ok) return;
       return run(t('common.saving'), async (alive) => {
         const res = await rotateRecoveryCodePanel(wasm, session);
@@ -75,7 +75,7 @@ export function accountView(wasm: WasmCore, session: PanelSession): HTMLElement 
   }, { id: 'export' });
 
   const remove = button(t('account.delete_all'), () => {
-    void confirmDialog({
+    void confirmFor(session, {
       title: t('account.delete_title'),
       body: t('account.delete_confirm'),
       confirm: t('account.delete_all'),

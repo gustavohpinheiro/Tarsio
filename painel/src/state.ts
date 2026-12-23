@@ -6,7 +6,7 @@
 import { refreshPanelSession, type DrawerHistoryEntry, type PanelSession, type WasmCore } from './api';
 import type { Announcement } from './announcements';
 import { hasText, t } from './i18n';
-import { fieldErrors } from './ui';
+import { confirmDialog, fieldErrors, type ConfirmOptions } from './ui';
 
 export type AuthTab = 'signin' | 'create' | 'recover';
 export type Page = 'tvs' | 'lists' | 'profiles' | 'transfer' | 'account' | 'history' | 'privacy';
@@ -102,6 +102,11 @@ export function offerUndo(text: string, label: string, undo: () => void): void {
     // só tira o aviso: redesenhar a tela moveria o cursor de quem está digitando
     document.querySelector?.('.banner.toast')?.remove?.();
   }, UNDO_MS);
+}
+
+/** Pergunta antes de agir; a resposta só vale se a mesma sessão continuar aberta. */
+export async function confirmFor(session: PanelSession, opts: ConfirmOptions): Promise<boolean> {
+  return (await confirmDialog(opts)) && state.session === session;
 }
 
 /** Executa uma ação que fala com o servidor, mostrando o andamento e o resultado. */

@@ -23,8 +23,8 @@ import {
   type WasmCore,
 } from '../api';
 import { t } from '../i18n';
-import { errorText, go, invalid, offerUndo, reloadAfterConflict, rerender, run, state } from '../state';
-import { button, confirmDialog, emptyState, field, h, icon, segmented, selectField } from '../ui';
+import { confirmFor, errorText, go, invalid, offerUndo, reloadAfterConflict, rerender, run, state } from '../state';
+import { button, emptyState, field, h, icon, segmented, selectField } from '../ui';
 import { mascotUrl, noTv, pageHead, selectedTv, tvPicker } from './common';
 
 function draftFor(session: PanelSession, dev: AccountDevice): DrawerPayload {
@@ -91,7 +91,7 @@ function hostOf(url: string): string {
 function sourceRow(wasm: WasmCore, session: PanelSession, dev: AccountDevice, source: ExportedSource): HTMLElement {
   const badge = source.kind === 'xtream' ? 'Xtream' : source.kind === 'm3u_file' ? t('list.kind_file') : 'M3U';
   const remove = button('', () => {
-    void confirmDialog({
+    void confirmFor(session, {
       title: t('list.delete_title', source.name),
       body: t(hasSynced(dev) ? 'list.delete_body' : 'list.delete_body_new'),
       confirm: t('common.delete'),
@@ -299,7 +299,7 @@ function profileCard(wasm: WasmCore, session: PanelSession, dev: AccountDevice, 
       h('span', { class: `avatar a${position % 4}`, 'aria-hidden': 'true', text: (profile.name.trim()[0] || '?').toUpperCase() }),
       h('div', { class: 'row-main' }, h('h2', { text: profile.name }), h('span', { class: 'muted small', text: n === 1 ? t('profile.favorites_one') : t('profile.favorites', n) })),
       button('', () => {
-        void confirmDialog({
+        void confirmFor(session, {
           title: t('profile.delete_title', profile.name),
           body: t(hasSynced(dev) ? 'profile.delete_body' : 'profile.delete_body_new'),
           confirm: t('common.delete'),
@@ -432,7 +432,7 @@ export function transferView(wasm: WasmCore, session: PanelSession): HTMLElement
     const source = devices.find((d) => d.id === state.form['tr.from']);
     const target = devices.find((d) => d.id === state.form['tr.to']);
     if (!source || !target) return;
-    void confirmDialog({
+    void confirmFor(session, {
       title: t('transfer.confirm_title', source.name, target.name),
       body: t(scopes.find((s) => s[0] === scope)![2]),
       confirm: t('transfer.run'),

@@ -17,8 +17,8 @@ import {
   type WasmCore,
 } from '../api';
 import { getLang, t } from '../i18n';
-import { errorText, formatDate, go, invalid, rerender, run, setBanner, state } from '../state';
-import { button, confirmDialog, emptyState, field, h, icon, technicalDetails } from '../ui';
+import { confirmFor, errorText, formatDate, go, invalid, rerender, run, setBanner, state } from '../state';
+import { button, emptyState, field, h, icon, technicalDetails } from '../ui';
 import { mascotUrl, pageHead, selectedTv } from './common';
 
 /** Sincronização até há este tempo conta como recente (ponto verde). */
@@ -64,7 +64,7 @@ function tvCard(wasm: WasmCore, session: PanelSession, dev: AccountDevice): HTML
   const unreadable = isUnreadable(session, dev.id);
 
   const remove = async (): Promise<void> => {
-    const ok = await confirmDialog({
+    const ok = await confirmFor(session, {
       title: t('tv.remove_confirm_title', dev.name),
       body: t('tv.remove_confirm'),
       confirm: t('tv.remove'),
@@ -227,7 +227,7 @@ async function restoreVersion(wasm: WasmCore, session: PanelSession, dev: Accoun
   });
   const loaded = version;
   if (!loaded || state.session !== session) return;
-  const ok = await confirmDialog({
+  const ok = await confirmFor(session, {
     title: t('history.restore_title', when),
     body: `${t('history.has', summaryOf(loaded))}\n${t('history.now', summaryOf(session.drawers[dev.id]?.payload))}\n\n${t('history.restore_body')}`,
     confirm: t('history.restore'),
