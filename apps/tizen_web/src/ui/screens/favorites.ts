@@ -26,6 +26,7 @@ export class FavoritesScreen extends MainScreen {
   private selected = new Set<string>();
   private grid: VirtualView<Item>;
   private empty: HTMLElement;
+  private organizeBtn!: HTMLElement;
   private hint: HTMLElement;
   private sig = '';
 
@@ -63,9 +64,9 @@ export class FavoritesScreen extends MainScreen {
     this.empty = emptyState(tr('favorites.empty_title'), tr('favorites.empty'));
     this.hint = h('div', { class: 'muted hint-line', text: tr('favorites.hint') });
     this.content.appendChild(h('h1', { text: tr('nav.favorites') }));
-    const organize = h('div', { class: 'btn focusable', text: tr('favorites.organize') });
-    organize.addEventListener('click', () => this.organize());
-    this.content.appendChild(organize);
+    this.organizeBtn = h('div', { class: 'btn focusable', text: tr('favorites.organize') });
+    this.organizeBtn.addEventListener('click', () => this.organize());
+    this.content.appendChild(this.organizeBtn);
     this.content.appendChild(this.grid.el);
     this.content.appendChild(this.empty);
     this.content.appendChild(this.hint);
@@ -83,6 +84,8 @@ export class FavoritesScreen extends MainScreen {
     this.empty.style.display = this.favs.length ? 'none' : 'flex';
     this.grid.el.style.display = this.favs.length ? '' : 'none';
     this.hint.style.display = this.favs.length ? '' : 'none';
+    // dentro de uma pasta vazia ainda é preciso poder trocar ou apagar a pasta
+    this.organizeBtn.style.display = this.favs.length || this.folder ? '' : 'none';
     this.grid.setActive(this.zone === 'content');
     this.settleFocus();
   }
