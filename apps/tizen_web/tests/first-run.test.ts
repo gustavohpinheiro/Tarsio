@@ -61,6 +61,16 @@ describe('primeira abertura', () => {
     expect(t.root.all().find(n => n.className === 'first-qr')?.attributes.src).toBe('data:qr');
   });
 
+  it('sair enquanto a sala ainda está sendo criada cancela o pareamento', async () => {
+    const t = setup();
+    t.screen.onKey('ok');
+    t.relay.provisional = false; // o par ainda não existe
+    t.screen.onHide();
+    await flush();
+    expect(t.revoke).toHaveBeenCalledTimes(1);
+    expect(t.root.all().some(n => n.className === 'first-qr')).toBe(false);
+  });
+
   it('falha mostra mensagem e Tentar de novo', async () => {
     const t = setup({ fail: true });
     t.screen.onKey('ok');

@@ -105,7 +105,8 @@ export class OnboardingScreen implements Screen {
 
   /** Saiu das boas-vindas sem nada vindo do celular (digitou, demonstração, pulou): revoga. Com lista ou conta, o par fica. */
   onHide(): void {
-    if (this.ctx.relay?.provisional !== false) this.closePhone();
+    // durante a criação o par ainda não existe (ou ainda não é provisório para o relé): cancela também
+    if (this.phone === 'creating' || this.ctx.relay?.provisional !== false) this.closePhone();
   }
 
   private firstRun(): boolean {
