@@ -386,7 +386,6 @@ export class ModalHost {
     const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '⌫', '0', 'OK'];
     let value = '';
     let idx = 0;
-    let byNumbers = false; // quem digitou nos números do controle confirma com OK direto
     const box = h('div', { class: 'search-box pin-slots' });
     const msg = h('div', { class: 'warn' });
     const buttons = keys.map((label) => h('span', { class: 'key focusable', text: label }));
@@ -412,6 +411,7 @@ export class ModalHost {
       if (typeof err === 'string' && err) {
         msg.textContent = err;
         value = '';
+        idx = 0;
       } else this.closeTop();
     };
     const press = (label: string) => (label === 'OK' ? submit() : label === '⌫' ? erase() : type(label));
@@ -423,20 +423,20 @@ export class ModalHost {
     paint();
     this.show({
       el,
+      // o OK que abriu o diálogo, ainda segurado, não pode digitar
+      onRawKey: (e) => e.repeat && e.keyCode === 13,
       onKey: (k) => {
         if (isDigit(k)) {
           type(k);
-          byNumbers = true;
+          idx = keys.length - 1; // quem digita nos números do controle confirma com o OK já em foco
           paint();
           return true;
         }
         if (k === 'ok') {
-          if (byNumbers) submit();
-          else press(keys[idx]);
+          press(keys[idx]);
           paint();
           return true;
         }
-        byNumbers = false;
         if (k === 'left') idx = idx % 3 ? idx - 1 : idx;
         else if (k === 'right') idx = idx % 3 < 2 ? idx + 1 : idx;
         else if (k === 'up') idx = idx >= 3 ? idx - 3 : idx;

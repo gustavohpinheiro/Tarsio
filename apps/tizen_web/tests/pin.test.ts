@@ -47,8 +47,9 @@ describe('PIN pelas setas', () => {
 
   it('não sai da grade nas bordas e a seta para a esquerda não apaga', () => {
     const pin = open();
-    pin.keys('5', 'left', 'up');
+    pin.keys('left', 'up');
     expect(pin.focused()).toBe('1');
+    pin.keys('ok', 'left');
     expect(pin.box.textContent).toBe('● ○ ○ ○');
   });
 
@@ -75,7 +76,7 @@ describe('PIN pelas setas', () => {
     const pin = open(() => {}, cancel);
     pin.keys('1', '2', 'back');
     expect(pin.box.textContent).toBe('● ○ ○ ○');
-    pin.keys('down', 'down', 'down', 'ok');
+    pin.keys('left', 'left', 'ok');
     expect(pin.box.textContent).toBe('○ ○ ○ ○');
     pin.keys('back');
     expect(cancel).toHaveBeenCalled();
@@ -88,5 +89,26 @@ describe('PIN pelas setas', () => {
     expect(pin.message.textContent).toBe('PIN incorreto');
     expect(pin.box.textContent).toBe('○ ○ ○ ○');
     expect(pin.host.open).toBe(true);
+  });
+});
+
+describe('PIN depois dos números e com OK segurado', () => {
+  it('o foco fica em OK enquanto se digita pelos números e volta ao começo no PIN errado', () => {
+    const done = vi.fn(() => 'PIN incorreto');
+    const pin = open(done);
+    pin.keys('1', '2', '3', '4');
+    expect(pin.focused()).toBe('OK');
+    pin.keys('ok');
+    expect(pin.focused()).toBe('1');
+    pin.keys('ok');
+    expect(pin.box.textContent).toBe('● ○ ○ ○');
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignora a repetição do OK segurado, mas não a das setas', () => {
+    const pin = open();
+    expect(pin.host.onRawKey({ repeat: true, keyCode: 13 } as KeyboardEvent)).toBe(true);
+    expect(pin.host.onRawKey({ repeat: false, keyCode: 13 } as KeyboardEvent)).toBe(false);
+    expect(pin.host.onRawKey({ repeat: true, keyCode: 39 } as KeyboardEvent)).toBe(false);
   });
 });
