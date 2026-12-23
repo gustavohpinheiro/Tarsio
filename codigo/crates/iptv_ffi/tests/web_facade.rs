@@ -2870,6 +2870,7 @@ fn fachada_web_conta_tarsio_guarda_chaves_no_cofre_e_exige_pin() {
     let sealed_reply = call(&src_engine, "account_tv_seal_drawer", &serde_json::json!(["", device_id, "Sala", 2, 1780000050, r#"{"theme":"light"}"#, "{}", ""]).to_string());
     assert!(sealed_reply.starts_with('s'), "{sealed_reply}");
     let sealed: Value = serde_json::from_str(&sealed_reply[1..]).unwrap();
+    assert!(sealed.get("payload").is_none(), "{sealed_reply}");
     let blob_b64 = sealed["blob_b64"].as_str().unwrap().to_string();
 
     // Segundo aparelho (Keystore próprio) entra pela senha, vincula aparelho, previsualiza e aplica
@@ -2909,7 +2910,12 @@ fn fachada_web_conta_tarsio_guarda_chaves_no_cofre_e_exige_pin() {
     assert!(again.starts_with('s'), "{again}");
     assert_eq!(serde_json::from_str::<Value>(&again[1..]).unwrap()["publish"], true);
     let mine = call(&dst_engine, "account_tv_seal_drawer", &serde_json::json!(["", device_id, "Quarto", 3, unix_secs(), "", "{}", ""]).to_string());
+    assert!(!mine.contains("segredo-conta"), "a senha da lista não volta para a página: {mine}");
     let mine: Value = serde_json::from_str(&mine[1..]).unwrap();
+    let session: Value = serde_json::from_str(&iptv_ffi::SecretStore::get(&*vault2, "account:session".to_string()).unwrap()).unwrap();
+    let dek = iptv_core::account::decode_dek_b64(session["dek_b64"].as_str().unwrap()).unwrap();
+    let opened = iptv_core::account::open_drawer_base64(&dek, session["device_id"].as_str().unwrap(), mine["blob_b64"].as_str().unwrap()).unwrap();
+    let mine = serde_json::json!({ "payload": opened });
     assert!(mine["payload"]["config"]["sources"].as_array().unwrap().iter().all(|s| s["id"] != xt.as_str()), "{mine}");
     assert_eq!(mine["payload"]["deletions"][0]["id"], xt.as_str());
     assert_eq!(call(&dst_engine, "account_deletions_published", "[]"), "u");

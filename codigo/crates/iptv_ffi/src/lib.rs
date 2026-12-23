@@ -4291,11 +4291,8 @@ impl Engine {
             deletions,
         };
         let blob_b64 = account::seal_drawer_base64(&dek, &v.device_id, &payload).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
-        Ok(serde_json::json!({
-            "blob_b64": blob_b64,
-            "payload": payload,
-        })
-        .to_string())
+        // a gaveta em claro tem as senhas das listas: a página só recebe o texto cifrado
+        Ok(serde_json::json!({ "blob_b64": blob_b64 }).to_string())
     }
 
     pub(crate) fn account_tv_preview_drawer_json(&self, drawer_id: &str, blob_b64: &str, pin: &str) -> Res<String> {
@@ -4333,7 +4330,6 @@ impl Engine {
             }
         }
         Ok(serde_json::json!({
-            "payload": payload,
             "summary": {
                 "device_id": payload.device_id,
                 "device_name": payload.device_name,
@@ -5027,7 +5023,11 @@ mod account_vault_tests {
 
     fn sealed(eng: &super::Engine) -> serde_json::Value {
         let raw = eng.account_tv_seal_drawer_json("", 3, super::unix_now(), "").unwrap();
-        serde_json::from_str::<serde_json::Value>(&raw).unwrap()["payload"].clone()
+        let reply: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert!(reply.get("payload").is_none(), "a gaveta em claro não volta para a página");
+        let device = eng.load_account_vault().unwrap().unwrap().device_id;
+        let payload = iptv_core::account::open_drawer_base64(&DEK, &device, reply["blob_b64"].as_str().unwrap()).unwrap();
+        serde_json::to_value(payload).unwrap()
     }
 
     fn names(eng: &super::Engine) -> Vec<String> {
