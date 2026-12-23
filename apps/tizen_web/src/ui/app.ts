@@ -600,9 +600,9 @@ export class App implements Ctx {
       onChange: () => this.refresh(),
       toast: (t) => this.toast(t === '!secret' ? tr('toast.secret') : t),
       failText: (name, err) => sourceFailureText(name, err, diagnosticKey(core.raw, err)),
-      onDeferred: (source, manual) => {
+      onDeferred: (source, manual, announce) => {
         this.deferredLists.set(source.id, manual || this.deferredLists.get(source.id) === true);
-        if (manual) this.toast(tr('update.interrupted', source.name));
+        if (announce) this.toast(tr('update.interrupted', source.name));
       },
       onSourceTask: (source, state) => {
         const id = 'source:' + source.id;

@@ -901,9 +901,9 @@ const S: Record<string, Row> = {
   'rec.tizen_no_watch': ['Na TV Samsung (AVPlay), não é possível gravar e assistir ao mesmo tempo sem abrir uma segunda conexão com o provedor. Parar a reprodução e gravar este canal sem assistir?', 'On Samsung TV (AVPlay), recording while watching is not possible without opening a second connection to the provider. Stop playback and record without watching?', 'En TV Samsung (AVPlay), no es posible grabar y ver al mismo tiempo sin abrir una segunda conexión con el proveedor. ¿Detener la reproducción y grabar sin ver?'],
   'update.deferred': ['A atualização será feita depois que a reprodução ou a gravação terminar.', 'The update will run after playback or recording ends.', 'La actualización se hará cuando termine la reproducción o la grabación.'],
   'update.interrupted': [
-    'A lista {0} continua a ser baixada quando o vídeo ou a gravação parar.',
-    'List {0} will continue downloading when the video or recording stops.',
-    'La lista {0} seguirá descargándose cuando se detenga el video o la grabación.'],
+    'A lista {0} será baixada de novo quando o vídeo ou a gravação parar.',
+    'List {0} will be downloaded again when the video or recording stops.',
+    'La lista {0} se descargará de nuevo cuando se detenga el video o la grabación.'],
   'rec.blocked_playback': ['Gravação em andamento: pare a gravação antes de assistir para não abrir duas conexões.', 'Recording in progress: stop the recording before watching to avoid opening two connections.', 'Grabación en curso: detén la grabación antes de ver para no abrir dos conexiones.'],
   'rec.active_stop_first': ['Já existe uma gravação em andamento.', 'A recording is already in progress.', 'Ya hay una grabación en curso.'],
   'rec.exit_confirm': ['Há uma gravação em andamento. Parar a gravação e sair do player?', 'A recording is in progress. Stop recording and exit the player?', 'Hay una grabación en curso. ¿Detener la grabación y salir del reproductor?'],

@@ -100,7 +100,7 @@ describe('lista em download quando o vídeo abre', () => {
 
     expect(await openVideo(x)).toBe(0);
     await update;
-    expect(x.onDeferred).toHaveBeenCalledWith(x.source, true);
+    expect(x.onDeferred).toHaveBeenCalledWith(x.source, true, true);
     expect(x.toast).not.toHaveBeenCalled();
     expect(x.statuses.filter(e => e.phase === 'error')).toEqual([]);
     expect(x.attempts()).toEqual({});
@@ -113,6 +113,43 @@ describe('lista em download quando o vídeo abre', () => {
     x.raw.free();
   }, 20_000);
 
+  it.each(['headers', 'body'] as const)('alternativo com lista inválida e principal preso (%s): o vídeo abre com o principal solto', async at => {
+    const rejected = createServer((_req, res) => { res.shouldKeepAlive = false; res.writeHead(200); res.end('<html>indisponível</html>'); });
+    await new Promise<void>(resolve => rejected.listen(0, '127.0.0.1', resolve));
+    const x = setup('m3u');
+    x.store.save('prefs', { altServers: { l: `http://127.0.0.1:${(rejected.address() as AddressInfo).port}` } });
+    hold = 'm3u'; where = at;
+    const reached = new Promise<void>(resolve => { held = resolve; });
+    const deferred = expect(x.loader.refresh(x.source, true)).rejects.toThrow('maintenance_deferred');
+    await reached;
+    await pause(30);
+    expect(open.size).toBe(1);
+    expect(await openVideo(x)).toBe(0);
+    await deferred;
+    rejected.closeAllConnections(); rejected.close();
+    x.raw.free();
+  }, 20_000);
+
+  it('avisa só uma vez por lista interrompida, até ela terminar', async () => {
+    const x = setup('m3u');
+    const interrupt = async () => {
+      hold = 'm3u'; where = 'headers';
+      const reached = new Promise<void>(resolve => { held = resolve; });
+      const update = x.exec.fetchSource(x.source, true);
+      await reached;
+      await openVideo(x);
+      await update;
+      hold = ''; x.state.playing = false;
+      await pause(3100); // a espera dada à conexão do vídeo
+    };
+    await interrupt();
+    await interrupt();
+    await x.exec.fetchSource(x.source, true); // termina: a próxima interrupção avisa de novo
+    await interrupt();
+    expect(x.onDeferred.mock.calls.map(call => call[2])).toEqual([true, false, true]);
+    x.raw.free();
+  }, 30_000);
+
   it('gravação sem assistir: o pedido feito com o aviso dado não abre conexão', async () => {
     const x = setup('m3u');
     await x.loader.interruptForPlayback(); // o gravador vai conectar; o estado "tocando" ainda não mudou
@@ -122,7 +159,7 @@ describe('lista em download quando o vídeo abre', () => {
     x.state.playing = true;
     await x.loader.interruptForPlayback();
     await update;
-    expect(x.onDeferred).toHaveBeenCalledWith(x.source, false);
+    expect(x.onDeferred).toHaveBeenCalledWith(x.source, false, false);
     expect(open.size).toBe(0);
     x.raw.free();
   });

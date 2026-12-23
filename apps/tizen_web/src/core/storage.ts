@@ -176,7 +176,6 @@ export interface Prefs {
   epgUrl: string;
   epgAutoUrl: string;
   epgRefreshHours: number;
-  /** Limite da atualização automática durante VOD, em KiB/s. */
   lastEpgAt: number;
   userAgent: string;
   lastLiveCategory: string;

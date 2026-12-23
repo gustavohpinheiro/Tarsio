@@ -28,12 +28,14 @@ export interface ExecutorDeps {
   failText: (sourceName: string, err: string) => string;
   onSourceTask?: (source: SourceRecord, state: 'queued' | 'running' | 'done') => void;
   /** An update stopped for a video: ask for it again, with the same `manual`, once nothing is playing. */
-  onDeferred?: (source: SourceRecord, manual: boolean) => void;
+  /** `announce`: the person asked for this list and has not been told yet that it was put off. */
+  onDeferred?: (source: SourceRecord, manual: boolean, announce: boolean) => void;
 }
 
 export class EffectExecutor {
   /** Fontes em atualização (evita duplicar pedidos). */
   private inflight = new Set<string>();
+  private readonly announced = new Set<string>();
   private serial: Promise<void> = Promise.resolve();
 
   constructor(private readonly d: ExecutorDeps) {}
@@ -105,6 +107,7 @@ export class EffectExecutor {
         attempts[source.id] = { last: Date.now(), failures: (attempts[source.id]?.failures ?? 0) + 1 };
         this.d.store.save('source_attempts', attempts);
         await this.d.loader.refresh(source, manual);
+        this.announced.delete(source.id);
         const success = this.d.store.load<Record<string, { last: number; failures: number }>>('source_attempts', {});
         success[source.id] = { last: success[source.id]?.last ?? Date.now(), failures: 0 };
         this.d.store.save('source_attempts', success);
@@ -112,9 +115,11 @@ export class EffectExecutor {
         if (err instanceof Error && err.message === 'maintenance_deferred') {
           const attempts = this.d.store.load<Record<string, { last: number; failures: number }>>('source_attempts', {});
           delete attempts[source.id]; this.d.store.save('source_attempts', attempts);
-          this.d.onDeferred?.(source, manual);
+          this.d.onDeferred?.(source, manual, manual && !this.announced.has(source.id));
+          if (manual) this.announced.add(source.id);
           return;
         }
+        this.announced.delete(source.id);
         if (err instanceof Error && err.message === 'source_removed') return;
         const attempts = this.d.store.load<Record<string, { last: number; failures: number }>>('source_attempts', {});
         if (attempts[source.id]) {
