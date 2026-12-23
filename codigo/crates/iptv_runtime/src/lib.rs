@@ -1808,8 +1808,7 @@ impl Inner {
         let candidate = fetched.provider_epg_url.clone();
         let epg_urls: Vec<String> = fetched.epg_urls.iter().filter_map(|url| self.protect_epg_url(url)).collect();
         let mut w = lock(&self.writer);
-        w.add_source(source)?;
-        let old = w.source_catalog_count(&source.id)?;
+        let old = if w.source(&source.id)?.is_some() { w.source_catalog_count(&source.id)? } else { 0 };
         let next = fetched.catalog.channels.len()
             + fetched.catalog.vod.len()
             + fetched.catalog.series.len();
@@ -1818,6 +1817,8 @@ impl Inner {
                 "lista inválida, vazia ou com menos da metade dos itens anteriores".into(),
             ));
         }
+        // só depois de validada: uma lista recusada não deixa fonte sem conteúdo
+        w.add_source(source)?;
         let stats = w.refresh_source(&source.id, &fetched.catalog)?;
         if source.kind == SourceKind::Xtream {
             let conn_key = format!("xtream_conn:{}", source.id);

@@ -3446,3 +3446,27 @@ fn a_fonte_xmltv_entra_e_o_guia_aparece_na_pagina_fina() {
     assert_eq!(json(&e, "snapshot_json", "[]")["counts"]["epg_matched"], 0);
     assert_eq!(json(&e, "epg_remove_source", &serde_json::json!([source]).to_string()), serde_json::json!([]));
 }
+
+#[test]
+fn arquivo_invalido_nao_deixa_lista_fantasma_nem_estraga_a_boa() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let lists = || std::fs::read_dir(dir.path().join("lists")).map(|d| d.map(|f| f.unwrap().file_name()).collect::<Vec<_>>()).unwrap_or_default();
+
+    assert!(e.add_source_m3u_bytes("Ruim".into(), b"#EXTM3U\n".to_vec()).is_err());
+    assert_eq!(json(&e, "snapshot_json", "[]")["sources"], serde_json::json!([]));
+    assert!(lists().is_empty(), "{:?}", lists());
+
+    let send = |content: &str| {
+        let add = serde_json::json!({"type": "add_source", "content": content,
+            "source": {"id": "boa", "name": "Boa", "kind": "m3u_file", "url": ""}});
+        call(&e, "dispatch", &serde_json::json!([add.to_string()]).to_string())
+    };
+    let first = send(LIST);
+    assert!(first.starts_with('s'), "{first}");
+    let file = dir.path().join("lists").join("boa.m3u");
+    assert!(send("#EXTM3U\n").starts_with('e'));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), LIST, "the good copy is kept");
+    assert_eq!(lists().len(), 1);
+    assert_eq!(json(&e, "snapshot_json", "[]")["sources"].as_array().unwrap().len(), 1);
+}

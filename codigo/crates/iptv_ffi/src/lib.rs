@@ -427,10 +427,16 @@ impl Engine {
         let dir = self.data_dir.join("lists");
         std::fs::create_dir_all(&dir).map_err(|e| FfiError::Store { detail: e.to_string() })?;
         let path = dir.join(format!("{}.m3u", source.id));
-        std::fs::write(&path, bytes).map_err(|e| FfiError::Store { detail: e.to_string() })?;
+        // ao lado até ser aceita: um arquivo inválido não troca a cópia de uma lista boa
+        let incoming = path.with_extension("m3u.new");
+        std::fs::write(&incoming, bytes).map_err(|e| FfiError::Store { detail: e.to_string() })?;
         source.url = path.to_string_lossy().into_owned();
         let _ = self.source_restored(&source.id);
-        self.rt.import_m3u_bytes(&source, bytes)?;
+        if let Err(error) = self.rt.import_m3u_bytes(&source, bytes) {
+            let _ = std::fs::remove_file(&incoming);
+            return Err(error.into());
+        }
+        std::fs::rename(&incoming, &path).map_err(|e| FfiError::Store { detail: e.to_string() })?;
         self.rt.reload_sources()?;
         self.after_source_added();
         self.ensure_versions_bg();
