@@ -5135,6 +5135,20 @@ mod account_vault_tests {
     }
 
     #[test]
+    fn pagina_nao_escolhe_qual_segredo_a_lista_usa() {
+        let dir = tempfile::tempdir().unwrap();
+        let eng = tv(&dir, "D");
+        for (id, kind, expected) in [("sx", "xtream", true), ("sm", "m3u_url", false)] {
+            let action = serde_json::json!({"type": "add_source", "source": {"id": id, "name": id, "kind": kind, "url": "http://x.invalid",
+                "username": "u", "secret_ref": "account:session", "user_agent": null, "refresh_hours": 24}});
+            let reply = eng.web_call("dispatch".into(), serde_json::json!([action.to_string()]).to_string());
+            assert!(reply.starts_with('s'), "{reply}");
+            let stored = eng.source_of(id).unwrap().secret_ref;
+            assert_eq!(stored, expected.then(|| iptv_core::secrets::secret_key_for_source(id)));
+        }
+    }
+
+    #[test]
     fn falha_no_meio_da_aplicacao_nao_grava_a_resposta() {
         let dir = tempfile::tempdir().unwrap();
         let secrets = std::sync::Arc::new(Secrets::default());

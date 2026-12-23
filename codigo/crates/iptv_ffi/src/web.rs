@@ -621,15 +621,15 @@ impl Engine {
             if source.url == iptv_core::config_export::redact_url(&old.url).0 || source.kind == SourceKind::M3uFile {
                 source.url.clone_from(&old.url);
             }
-            source.secret_ref = source.secret_ref.or_else(|| old.secret_ref.clone());
         }
         if matches!(source.kind, SourceKind::M3uUrl | SourceKind::Xtream) && !url::is_http(&source.url) {
             return Err("informe uma URL http(s)".into());
         }
-        if let Some(password) = v["password"].as_str().filter(|p| !p.is_empty()) {
-            let key = iptv_core::secrets::secret_key_for_source(&source.id);
+        // A chave do cofre é sempre a da própria lista: a página não escolhe qual segredo vai ao provedor.
+        let key = iptv_core::secrets::secret_key_for_source(&source.id);
+        source.secret_ref = (source.kind == SourceKind::Xtream).then(|| key.clone());
+        if let Some(password) = v["password"].as_str().filter(|p| !p.is_empty() && source.kind == SourceKind::Xtream) {
             self.rt.secrets().set(&key, password).map_err(|e| e.to_string())?;
-            source.secret_ref = Some(key);
         }
         self.forget_web_caches();
         if let Some(content) = v["content"].as_str().filter(|_| source.kind == SourceKind::M3uFile) {
