@@ -89,7 +89,7 @@ html.desktop .col { display: flex; flex-direction: column; padding: 8px; overflo
 html.desktop .col-title { font-size: 12px; padding: 4px 8px 8px; }
 html.desktop .vview.vfit { flex: 1 1 0; min-height: 0; height: auto; }
 html.desktop .vview-bar { width: 8px; pointer-events: auto; background: transparent; }
-html.desktop .vview-thumb { border-radius: 4px; background: var(--line); }
+html.desktop .vview-thumb, html.desktop .vview-bar.active .vview-thumb { border-radius: 4px; background: var(--line); }
 html.desktop .vview-bar:hover .vview-thumb { background: var(--muted); }
 html.desktop .vview-pos { font-size: 12px; padding: 4px 10px; }
 html.desktop .row { font-size: 14px; padding: 0 8px; border-radius: 6px; }
@@ -364,7 +364,8 @@ html.desktop .next-episode-card, html.desktop .intro-skip-hint { font-size: 14px
 }
 @media (max-width: 960px) {
   html.desktop .first-mascot { display: none; }
-  html.desktop .screen-live .col-preview { min-width: 220px; }
+  html.desktop .screen-live .col-preview { flex: 4 1 0 !important; min-width: 220px; }
+  html.desktop .screen-live .col:nth-child(3) { flex: 5 1 0; }
 }
 
 /* o computador já tem teclado */

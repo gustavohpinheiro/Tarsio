@@ -2883,3 +2883,6 @@ body.theme-light .preview .ph { color: #b0bac5; }
 body.anonymous .menu-profile > span.ell { display: none; }
 /* QR de pareamento: grande e no centro, lido da sala */
 .pair-qr { display: block; width: 480px; height: 480px; margin: 0 auto; }
+
+/* texto de exemplo dos campos com contraste de texto comum nos dois temas */
+input::placeholder { color: var(--muted); opacity: 1; }
