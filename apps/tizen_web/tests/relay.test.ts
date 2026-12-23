@@ -176,3 +176,36 @@ describe('relay commands from the paired phone', () => {
     expect(sockets[0].sent.filter(v => typeof v !== 'string')).toHaveLength(1);
   });
 });
+
+describe('par provisório', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('descarta e revoga na abertura seguinte o que não recebeu nada; o confirmado fica', async () => {
+    const sockets: { sent: string[] }[] = [];
+    class FakeSocket {
+      static OPEN = 1;
+      readyState = 1; binaryType = ''; sent: string[] = [];
+      onopen?: () => void; onclose?: () => void;
+      constructor() { sockets.push(this); void Promise.resolve().then(() => this.onopen?.()); }
+      send(value: string) { this.sent.push(value); }
+      close() { this.readyState = 3; }
+    }
+    const saved = new Map<string, string>();
+    vi.stubGlobal('crypto', webcrypto);
+    vi.stubGlobal('WebSocket', FakeSocket);
+    vi.stubGlobal('document', { hidden: false, addEventListener: vi.fn() });
+    vi.stubGlobal('localStorage', { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v), removeItem: (k: string) => saved.delete(k) });
+    await new TvRelay('https://relay.example', () => {}).create({ provisional: true });
+    // o app fecha com o QR aberto e abre de novo
+    const next = new TvRelay('https://relay.example', () => {});
+    expect(next.paired).toBe(false);
+    await vi.waitFor(() => expect(saved.size).toBe(0));
+    expect(sockets[1].sent.some(value => value.startsWith('revoke:tv.'))).toBe(true);
+
+    const kept = new TvRelay('https://relay.example', () => {});
+    await kept.create({ provisional: true });
+    kept.confirm();
+    expect(kept.provisional).toBe(false);
+    expect(new TvRelay('https://relay.example', () => {}).paired).toBe(true);
+  });
+});

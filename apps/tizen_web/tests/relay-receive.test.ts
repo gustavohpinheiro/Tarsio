@@ -60,13 +60,13 @@ describe('incoming relay sources', () => {
 describe('incoming relay keys and text', () => {
   class FakeInput { type = 'text'; isConnected = true; offsetParent: unknown = {}; value = ''; events: string[] = []; dispatchEvent(e: { type: string }) { this.events.push(e.type); return true; } }
   class FakeTextArea extends FakeInput {}
-  type Remote = ReturnType<typeof host>['app'] & { route: ReturnType<typeof vi.fn>; relay: { reply: ReturnType<typeof vi.fn> }; typeRemote: unknown; screen: unknown };
+  type Remote = ReturnType<typeof host>['app'] & { route: ReturnType<typeof vi.fn>; relay: { reply: ReturnType<typeof vi.fn>; confirm: ReturnType<typeof vi.fn> }; typeRemote: unknown; screen: unknown };
   function remote(child: boolean, active: unknown, screen: unknown = null): Remote {
     vi.stubGlobal('HTMLInputElement', FakeInput); vi.stubGlobal('HTMLTextAreaElement', FakeTextArea);
     vi.stubGlobal('Event', class { constructor(public type: string) {} });
     vi.stubGlobal('document', { activeElement: active });
     const app = host(child).app as Remote;
-    app.route = vi.fn(); app.relay = { reply: vi.fn() };
+    app.route = vi.fn(); app.relay = { reply: vi.fn(), confirm: vi.fn() };
     app.typeRemote = (App.prototype as unknown as Record<string, unknown>).typeRemote; app.screen = screen;
     return app;
   }

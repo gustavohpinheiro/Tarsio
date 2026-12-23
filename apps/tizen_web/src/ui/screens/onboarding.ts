@@ -78,7 +78,7 @@ export class OnboardingScreen implements Screen {
     this.draw();
     // uma criação em andamento é aproveitada: outra por cima faria a primeira derrubar a segunda ao expirar
     if (this.pending) return;
-    this.pending = relay.create().then(url => QRCode.toDataURL(url, { width: 560, margin: 4 })).then(src => {
+    this.pending = relay.create({ provisional: true }).then(url => QRCode.toDataURL(url, { width: 560, margin: 4 })).then(src => {
       this.pending = null;
       if (!this.wanted) { relay.revoke(); return; }
       if (this.child()) { relay.revoke(); throw new Error('Profile changed'); }
@@ -103,9 +103,9 @@ export class OnboardingScreen implements Screen {
     this.idx = 0;
   }
 
-  /** Saiu das boas-vindas sem lista do celular (digitou, demonstração, pulou): revoga. Com ela, o par fica. */
+  /** Saiu das boas-vindas sem nada vindo do celular (digitou, demonstração, pulou): revoga. Com lista ou conta, o par fica. */
   onHide(): void {
-    if (!this.cameFromPhone()) this.closePhone();
+    if (this.ctx.relay?.provisional !== false) this.closePhone();
   }
 
   private firstRun(): boolean {

@@ -25,8 +25,9 @@ function setup(over: { relay?: boolean; child?: boolean; fail?: boolean; sources
   const create = vi.fn(async () => { if (over.fail) throw new Error('rede'); return 'https://relay.example/#room'; });
   const dispatch = vi.fn(); const toast = vi.fn(); const type = vi.fn();
   const revoke = vi.fn(); const closeAll = vi.fn();
+  const relay = { enabled: true, create, revoke, provisional: true };
   const ctx = {
-    relay: over.relay === false ? undefined : { enabled: true, create, revoke },
+    relay: over.relay === false ? undefined : relay,
     modal: { closeAll },
     core: { raw: { t: (k: string) => k, profiles: () => JSON.stringify({ active: 'p', profiles: [{ id: 'p', child: !!over.child }] }) } },
     snap: () => ({ onboarding: { step: state.step, title: 'Bem-vindo', body: '', last: false }, sources: state.sources }),
@@ -36,7 +37,7 @@ function setup(over: { relay?: boolean; child?: boolean; fail?: boolean; sources
   const root = screen.el as unknown as Node_;
   const buttons = () => root.all().filter(n => n.className.split(' ').includes('btn'));
   const focused = () => buttons().find(n => n.className.split(' ').includes('focus'))!.textContent;
-  return { screen, root, state, create, revoke, closeAll, dispatch, toast, type, buttons, focused };
+  return { screen, root, state, relay, create, revoke, closeAll, dispatch, toast, type, buttons, focused };
 }
 
 const flush = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
@@ -126,6 +127,7 @@ describe('primeira abertura', () => {
       t.screen.onKey('ok');
       expect(t.type).toHaveBeenCalled();
       t.state.sources = [{ id: 'rAbc' }];
+      t.relay.provisional = false; // o app confirma o par ao receber
       t.screen.refresh();
       expect(t.closeAll).toHaveBeenCalled();
       expect(t.root.all().some(n => n.textContent === 'Lista recebida do celular.')).toBe(true);
@@ -133,6 +135,17 @@ describe('primeira abertura', () => {
       t.screen.onHide();
       expect(t.revoke).not.toHaveBeenCalled();
     } finally { vi.useRealTimers(); }
+  });
+
+  it('só o QR das boas-vindas cria par provisório, e conta recebida pelo celular o mantém', async () => {
+    const t = setup();
+    t.screen.onKey('ok');
+    await flush();
+    expect(t.create).toHaveBeenCalledWith({ provisional: true });
+    t.relay.provisional = false;
+    t.state.sources = [{ id: 's9' }]; // lista que veio da conta, não direto do celular
+    t.screen.onHide();
+    expect(t.revoke).not.toHaveBeenCalled();
   });
 
   it('com fontes já cadastradas mantém o assistente anterior', () => {
