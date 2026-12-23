@@ -173,10 +173,10 @@ impl Stage for WindowStage {
         self.data.join("filters")
     }
 
-    fn hls_variant(&self, url: &str, user_agent: &str) -> Option<String> {
+    fn hls_variant(&self, url: &str, user_agent: &str, cancel: &AtomicBool) -> Option<String> {
         // no larger than the screen the window is on
         let height = self.window().and_then(|w| w.current_monitor().ok().flatten()).map_or(0, |m| m.size().height);
-        self.app.try_state::<Shell>()?.engine.hls_variant(url, user_agent, height)
+        self.app.try_state::<Shell>()?.engine.hls_variant(url, user_agent, height, cancel)
     }
 }
 

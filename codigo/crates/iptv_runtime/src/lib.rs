@@ -657,16 +657,25 @@ impl Runtime {
 
     /// Endereço da variante a reproduzir quando `url` é uma playlist mestre HLS (ver
     /// [`iptv_core::hls::select_variant`]). Usa a rede das fontes (DNS escolhido, política de texto
-    /// puro) e não deixa conexão aberta. `None` em qualquer dúvida: reproduzir `url` como está.
-    pub fn hls_variant(&self, url: &str, user_agent: &str, referer: Option<&str>, max_height: u32) -> Option<String> {
+    /// puro) e não deixa conexão aberta. `None` em qualquer dúvida: reproduzir `url` como está. Há um
+    /// prazo total curto, e `cancel` desiste entre um pedaço e outro da resposta.
+    pub fn hls_variant(
+        &self,
+        url: &str,
+        user_agent: &str,
+        referer: Option<&str>,
+        max_height: u32,
+        cancel: &AtomicBool,
+    ) -> Option<String> {
+        /// Prazo do pedido inteiro, redirecionamentos incluídos: a reprodução espera por ele.
+        const MASTER_DEADLINE: Duration = Duration::from_secs(5);
         /// Uma playlist mestre tem poucos KiB; acima disso não é o caso que se quer resolver.
         const MASTER_LIMIT: u64 = 1024 * 1024;
         if !iptv_core::hls::looks_like_hls(url) {
             return None;
         }
         let sources = lock(&self.inner.reader).sources().ok()?;
-        let mut cfg = self.inner.net_cfg.clone();
-        cfg.timeout = Duration::from_secs(8);
+        let cfg = self.inner.net_cfg.clone();
         let limit = cfg.max_decoded.for_kind(iptv_core::limits::ResourceKind::M3u).min(MASTER_LIMIT);
         let mut http = iptv_net::HttpClient::new(&sources, cfg);
         // pedido explícito de reprodução: o host do endereço está liberado, como no guia por URL
@@ -679,7 +688,7 @@ impl Runtime {
             referer: referer.map(str::to_string),
             ..RequestOpts::default()
         };
-        let (address, body) = http.fetch_playlist(url, &opts, limit).ok()?;
+        let (address, body) = http.fetch_playlist(url, &opts, limit, MASTER_DEADLINE, cancel).ok()?;
         iptv_core::hls::select_variant(&body, &address, max_height)
     }
 

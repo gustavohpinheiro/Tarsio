@@ -439,10 +439,33 @@ impl HttpClient {
     /// Os hosts dos redirecionamentos são liberados: o player vai segui-los para o mesmo pedido do
     /// usuário (servidores Xtream mandam o fluxo para outro endereço). O restante da política vale a
     /// cada salto. O pedido vai com `Connection: close`: nada fica aberto quando a função retorna.
-    pub fn fetch_playlist(&mut self, url: &str, opts: &RequestOpts, limit: u64) -> Result<(String, Vec<u8>), NetError> {
+    ///
+    /// `deadline` vale para tudo, saltos e corpo; um corpo parado desiste antes (2 s). Com `cancel`
+    /// ligado, desiste no próximo pedaço e fecha a conexão.
+    pub fn fetch_playlist(
+        &mut self,
+        url: &str,
+        opts: &RequestOpts,
+        limit: u64,
+        deadline: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<(String, Vec<u8>), NetError> {
+        const STALL: Duration = Duration::from_secs(2);
+        let started = std::time::Instant::now();
+        let give_up = || {
+            let left = deadline.saturating_sub(started.elapsed());
+            if cancel.load(Ordering::SeqCst) || left.is_zero() { Err(NetError::Timeout) } else { Ok(left) }
+        };
         let mut current = self.check_url(url)?;
         for _ in 0..=MAX_REDIRECTS {
-            let mut req = self.with_timeouts(self.agent.get(current.as_str()), false).header("Connection", "close");
+            let mut req = self
+                .agent
+                .get(current.as_str())
+                .config()
+                .timeout_global(Some(give_up()?))
+                .timeout_per_read(Some(STALL))
+                .build()
+                .header("Connection", "close");
             if let Some(ua) = &opts.user_agent {
                 req = req.header("User-Agent", ua);
             }
@@ -472,15 +495,18 @@ impl HttpClient {
             if !(200..300).contains(&status) {
                 return Err(NetError::Http(status));
             }
-            let mut body = Vec::new();
-            resp.into_body()
-                .into_with_config()
-                .limit(limit.saturating_add(1))
-                .reader()
-                .read_to_end(&mut body)
-                .map_err(|e| map_io(&e))?;
-            if body.len() as u64 > limit {
-                return Err(NetError::Parse("playlist maior que o limite".into()));
+            let mut reader = resp.into_body().into_with_config().limit(limit.saturating_add(1)).reader();
+            let (mut body, mut piece) = (Vec::new(), [0u8; 8 * 1024]);
+            loop {
+                give_up()?;
+                let read = reader.read(&mut piece).map_err(|e| map_io(&e))?;
+                if read == 0 {
+                    break;
+                }
+                body.extend_from_slice(&piece[..read]);
+                if body.len() as u64 > limit {
+                    return Err(NetError::Parse("playlist maior que o limite".into()));
+                }
             }
             return Ok((current.to_string(), body));
         }

@@ -328,8 +328,8 @@ impl Stage for Recorder {
         lock(&self.0).push(serde_json::from_str(&script[start..script.len() - 1]).expect("json"));
     }
     fn set_awake(&self, _awake: bool) {}
-    fn hls_variant(&self, url: &str, user_agent: &str) -> Option<String> {
-        core().hls_variant(url, user_agent, SCREEN)
+    fn hls_variant(&self, url: &str, user_agent: &str, cancel: &AtomicBool) -> Option<String> {
+        core().hls_variant(url, user_agent, SCREEN, cancel)
     }
     fn filter_folder(&self) -> PathBuf {
         std::env::temp_dir().join(format!("tarsio-test-filters-{}", std::process::id()))
@@ -938,4 +938,130 @@ fn each_picture_filter_changes_the_pixels_as_its_matrix_says() {
     assert_eq!(shot("normal"), plain, "normal restores the picture");
     drop(mpv);
     let _ = std::fs::remove_dir_all(folder);
+}
+
+/// Plays `first` of a slow server, then asks for `second` the way the page does (`stop` as told),
+/// and returns the most connections open at once and what was asked for.
+fn switch(first: (&str, bool), second: (&str, bool), stop_between: bool) -> (usize, Vec<String>) {
+    // long transfers: whatever is playing is still being downloaded when the switch happens
+    let mut files = segments(vec![
+        ("/a.m3u8", media_playlist(&SEGMENTS, true)),
+        ("/b.m3u8", media_playlist(&SEGMENTS, true)),
+        ("/c.m3u8", media_playlist(&SEGMENTS, false)),
+        ("/master.m3u8", TWO_QUALITIES.as_bytes().to_vec()),
+        ("/long.ts", CLIP.repeat(12)),
+    ]);
+    for (name, body) in &mut files {
+        if name.starts_with("/s") {
+            *body = CLIP.repeat(3);
+        }
+    }
+    let server = serve(files, true);
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/{}", server.base, first.0), first.1);
+    assert!(wait_for(&events, state("playing")), "{:?}", lock(&events));
+    if stop_between {
+        player.call("playerStop", &[]);
+    }
+    open(&player, 2, &format!("{}/{}", server.base, second.0), second.1);
+    let playing = |e: &Value| e["g"].as_u64() >= Some(2) && e["t"] == "state" && e["v"] == "playing";
+    assert!(wait_for(&events, playing), "{:?}", lock(&events));
+    std::thread::sleep(Duration::from_secs(2));
+    player.shutdown();
+    let log = lock(&server.log);
+    eprintln!("{} -> {}: {} open, {:?}", first.0, second.0, log.concurrent, log.paths);
+    (log.concurrent, log.paths.clone())
+}
+
+#[test]
+fn switching_from_a_transport_stream_to_a_master_keeps_one_connection() {
+    let _turn = alone();
+    for stop_between in [false, true] {
+        assert_eq!(switch(("long.ts", false), ("master.m3u8", false), stop_between).0, 1, "stop={stop_between}");
+    }
+}
+
+#[test]
+fn switching_from_hls_to_hls_keeps_one_connection() {
+    let _turn = alone();
+    for stop_between in [false, true] {
+        assert_eq!(switch(("a.m3u8", true), ("b.m3u8", true), stop_between).0, 1, "live, stop={stop_between}");
+        assert_eq!(switch(("c.m3u8", false), ("master.m3u8", false), stop_between).0, 1, "vod, stop={stop_between}");
+    }
+}
+
+#[test]
+fn going_from_a_preview_to_full_screen_keeps_one_connection() {
+    let _turn = alone();
+    // the page closes the preview and opens the same channel again
+    for (address, live) in [("master.m3u8", true), ("a.m3u8", true), ("long.ts", true)] {
+        assert_eq!(switch((address, live), (address, live), true).0, 1, "{address}");
+    }
+}
+
+/// A master large enough to take seconds on the slow server.
+fn slow_master(kib: usize) -> Vec<u8> {
+    format!("{TWO_QUALITIES}# {}\n", "x".repeat(kib * 1024)).into_bytes()
+}
+
+#[test]
+fn switching_or_stopping_cancels_the_master_download() {
+    let _turn = alone();
+    // about 6 seconds at the pace of the server
+    let mut files = master_files("", false);
+    files.retain(|(name, _)| *name != "/master.m3u8");
+    files.push(("/master.m3u8", slow_master(400)));
+    files.push(("/other.ts", CLIP.to_vec()));
+    let server = serve(files, true);
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/master.m3u8", server.base), false);
+    std::thread::sleep(Duration::from_millis(700));
+    let switched = Instant::now();
+    open(&player, 2, &format!("{}/other.ts", server.base), false);
+    while !lock(&server.log).paths.iter().any(|p| p == "/other.ts") {
+        assert!(switched.elapsed() < Duration::from_secs(10), "{:?}", lock(&server.log).paths);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let waited = switched.elapsed();
+    assert!(waited < Duration::from_secs(2), "the old download was not given up: {waited:?}");
+    assert!(wait_for(&events, |e| e["g"] == 2 && e["v"] == "playing"));
+    player.shutdown();
+    assert_eq!(lock(&server.log).concurrent, 1);
+}
+
+#[test]
+fn what_the_page_chooses_while_the_master_downloads_is_kept() {
+    let _turn = alone();
+    let mut files = master_files("", false);
+    files.retain(|(name, _)| *name != "/master.m3u8");
+    files.push(("/master.m3u8", slow_master(100)));
+    let server = serve(files, true);
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/master.m3u8", server.base), false);
+    std::thread::sleep(Duration::from_millis(400));
+    player.call("playerPause", &[]);
+    player.call("playerFilter", &[json!("bw")]);
+    player.call("changeSpeed", &[json!(0.5)]);
+    player.call("playerSelectTrack", &[json!("audio"), json!(-1)]);
+    assert!(wait_for(&events, state("paused")), "{:?}", lock(&events));
+    std::thread::sleep(Duration::from_millis(500));
+    let mpv = player.current().expect("engine");
+    assert!(mpv.flag("pause"), "the pause was undone");
+    assert!(mpv.get("glsl-shaders").is_some_and(|s| s.contains("bw.glsl")), "{:?}", mpv.get("glsl-shaders"));
+    assert_eq!(mpv.get("aid").as_deref(), Some("no"));
+    assert_eq!(mpv.number("speed"), Some(1.5));
+    assert!(!lock(&events).iter().any(|e| e["v"] == "playing"));
+    drop(mpv);
+    player.shutdown();
+}
+
+#[test]
+fn a_page_that_opens_paused_stays_paused() {
+    let _turn = alone();
+    let server = serve(vec![("/a.ts", CLIP.to_vec())], false);
+    let (player, events) = player(&SILENT);
+    let options = json!({ "live": false, "startPaused": true }).to_string();
+    player.call("playerOpen", &[json!(1), json!(format!("{}/a.ts", server.base)), json!(options)]);
+    assert!(wait_for(&events, state("paused")), "{:?}", lock(&events));
+    player.shutdown();
 }
