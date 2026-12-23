@@ -507,6 +507,8 @@ export class HomeScreen extends MainScreen {
     if (!hasDetails && this.heroFocus === 1) this.heroFocus = 0;
     releaseImages(this.heroBg);
     this.heroBg.textContent = '';
+    // logo de canal não é foto: não é ampliada nem recortada
+    this.heroBg.classList.toggle('logo-art', it.kind === 'live');
     this.heroCategory.textContent = it.kind === 'live' ? tr('nav.live') : it.kind === 'series' ? tr('nav.series') : tr('nav.movies');
     this.heroTitle.textContent = it.name;
     this.heroMeta.textContent = '';
