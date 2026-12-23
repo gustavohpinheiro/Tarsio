@@ -10,14 +10,18 @@ import {
   createAccountFromPanel,
   deleteAccountFromPanel,
   fetchDrawerHistory,
+  pendingDeletions,
   recoverPanelAccount,
   refreshPanelSession,
+  removeFromDrawer,
   removeTvDevice,
   restoreDrawerHistoryVersion,
   rotateRecoveryCodePanel,
   saveDrawerPayload,
   signInPanel,
   transferBetweenTvs,
+  undoDeletion,
+  type DrawerPayload,
   type WasmCore,
 } from '../src/api';
 import { MockEl } from './fake-dom';
@@ -135,6 +139,60 @@ describe('Painel estático (wasm + fluxos)', () => {
     await deleteAccountFromPanel(recovered);
     expect(srv.accounts.size).toBe(0);
     expect(srv.drawers.size).toBe(0);
+  });
+
+  it('excluir deixa a marca até a TV confirmar, com desfazer, e a marca não passa de uma TV para outra', async () => {
+    const srv = makeRelayBackend();
+    vi.stubGlobal('fetch', srv.fetchMock);
+    const wasm = makeWasm();
+    const { session } = await createAccountFromPanel(wasm, 'https://relay.invalid', 'rita', 'estrela verde ponte lago');
+    const [sala, quarto] = ['23456789ABCDEFGH', '3456789ABCDEFGHJ'];
+    session.index.devices.push(
+      { id: sala, name: 'Sala', created_at: 100, last_sync_at: 100 },
+      { id: quarto, name: 'Quarto', created_at: 100, last_sync_at: 100 }
+    );
+    const env = wasm.account_seal_index(JSON.stringify(session.envelope), session.dekB64, JSON.stringify(session.index));
+    await fetch('https://relay.invalid/backup/' + session.accountId, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${session.writeToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ envelope: env }),
+    });
+    await refreshPanelSession(wasm, session);
+    const content = (id: string): DrawerPayload => ({
+      v: 1, device_id: id, device_name: id, logical_clock: 1, updated_at: 100,
+      config: { version: 1, sources: [{ id: 's1', name: 'Canais', kind: 'm3u_url', url: 'https://tv.invalid/a.m3u', secret_required: false }], preferences: {} },
+      profiles: [{ id: 'ana', name: 'Ana', child: false, favorites: [] }],
+    });
+    await saveDrawerPayload(wasm, session, sala, content(sala));
+    await saveDrawerPayload(wasm, session, quarto, { ...content(quarto), profiles: [{ id: 'ana', name: 'Ana', child: false, favorites: [{ source_id: 's1', kind: 'live', id: 'c1' }] }] });
+    const copy = (id: string): DrawerPayload => JSON.parse(JSON.stringify(session.drawers[id].payload));
+
+    // favoritos vazios na origem são intencionais numa cópia pedida
+    const copied = await transferBetweenTvs(wasm, session, quarto, sala, { mode: 'profile_favorites', profile_name: 'Ana' });
+    expect(copied.payload?.profiles[0].favorites || []).toEqual([]);
+
+    let draft = copy(sala);
+    removeFromDrawer(draft, 'source', 's1', true);
+    await saveDrawerPayload(wasm, session, sala, draft);
+    expect(pendingDeletions(session.drawers[sala].payload, 'source')).toMatchObject([{ id: 's1', name: 'Canais' }]);
+
+    // a cópia da outra TV não devolve a lista nem leva a marca
+    const back = await transferBetweenTvs(wasm, session, sala, quarto, { mode: 'full' });
+    expect(back.payload?.config.sources).toEqual([]);
+    expect(back.payload?.deletions).toHaveLength(1);
+    const forward = await transferBetweenTvs(wasm, session, quarto, sala, { mode: 'full' });
+    expect(forward.payload?.deletions).toBeUndefined();
+
+    draft = copy(sala);
+    undoDeletion(draft, 'source', 's1');
+    await saveDrawerPayload(wasm, session, sala, draft);
+    expect(session.drawers[sala].payload?.config.sources.map((x) => x.id)).toEqual(['s1']);
+    expect(pendingDeletions(session.drawers[sala].payload, 'source')).toEqual([]);
+
+    // aparelho que nunca sincronizou não tem o que confirmar
+    draft = copy(sala);
+    removeFromDrawer(draft, 'source', 's1', false);
+    expect(draft.deletions || []).toEqual([]);
   });
 
   it('rejects weak passwords, wrong credentials/codes, 409, 429, 507, timeouts, rollbacks, and rotates recovery code', async () => {

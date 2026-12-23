@@ -7,9 +7,13 @@ import {
   broadcastSourceToTvs,
   emptyDrawer,
   isUnreadable,
+  pendingDeletions,
+  removeFromDrawer,
   saveDrawerPayload,
   transferBetweenTvs,
+  undoDeletion,
   type AccountDevice,
+  type DrawerDeletion,
   type DrawerPayload,
   type DrawerProfile,
   type ExportedSource,
@@ -39,6 +43,29 @@ function commit(wasm: WasmCore, session: PanelSession, draft: DrawerPayload, don
   });
 }
 
+const hasSynced = (dev: AccountDevice): boolean => dev.last_sync_at > 0;
+
+/** Itens que a TV ainda não apagou, com "Desfazer". */
+function pendingList(wasm: WasmCore, session: PanelSession, dev: AccountDevice, marks: DrawerDeletion[]): HTMLElement | null {
+  if (!marks.length) return null;
+  return h(
+    'ul',
+    { class: 'rows pending-rows' },
+    ...marks.map((mark) =>
+      h(
+        'li',
+        { class: 'row-item' },
+        h('div', { class: 'row-main' }, h('strong', { text: mark.name }), h('span', { class: 'chip', text: t('del.waiting') })),
+        button(t('del.undo'), () => {
+          const draft = draftFor(session, dev);
+          undoDeletion(draft, mark.kind, mark.id);
+          commit(wasm, session, draft, t('del.undone'));
+        }, { kind: 'ghost', ariaLabel: `${t('del.undo')}: ${mark.name}`, id: `undo-${mark.id}` })
+      )
+    )
+  );
+}
+
 const addTvAction = (): HTMLElement =>
   button(t('tv.add'), () => {
     go('tvs');
@@ -60,13 +87,13 @@ function sourceRow(wasm: WasmCore, session: PanelSession, dev: AccountDevice, so
   const remove = button('', () => {
     void confirmDialog({
       title: t('list.delete_title', source.name),
-      body: t('list.delete_body'),
+      body: t(hasSynced(dev) ? 'list.delete_body' : 'list.delete_body_new'),
       confirm: t('common.delete'),
       danger: true,
     }).then((ok) => {
       if (!ok) return;
       const draft = draftFor(session, dev);
-      draft.config.sources = draft.config.sources.filter((s) => s.id !== source.id);
+      removeFromDrawer(draft, 'source', source.id, hasSynced(dev));
       commit(wasm, session, draft, t('list.deleted'));
     });
   }, { kind: 'ghost', icon: 'trash', ariaLabel: t('list.delete_label', source.name), id: `del-${source.id}` });
@@ -189,7 +216,9 @@ function addSourceForm(wasm: WasmCore, session: PanelSession, dev: AccountDevice
 export function listsView(wasm: WasmCore, session: PanelSession): HTMLElement {
   const dev = selectedTv();
   if (!dev) return h('div', null, pageHead(t('list.heading'), t('list.sub')), noTv(addTvAction()));
-  const sources = session.drawers[dev.id]?.payload?.config.sources || [];
+  const payload = session.drawers[dev.id]?.payload;
+  const pending = pendingDeletions(payload, 'source');
+  const sources = (payload?.config.sources || []).filter((s) => !pending.some((m) => m.id === s.id));
   return h(
     'div',
     null,
@@ -200,9 +229,14 @@ export function listsView(wasm: WasmCore, session: PanelSession): HTMLElement {
       : h(
           'div',
           { class: 'split' },
-          sources.length
-            ? h('ul', { class: 'rows' }, ...sources.map((s) => sourceRow(wasm, session, dev, s)))
-            : emptyState(mascotUrl, t('list.empty_title'), t('list.empty')),
+          h(
+            'div',
+            { class: 'stack' },
+            sources.length
+              ? h('ul', { class: 'rows' }, ...sources.map((s) => sourceRow(wasm, session, dev, s)))
+              : emptyState(mascotUrl, t('list.empty_title'), t('list.empty')),
+            pendingList(wasm, session, dev, pending)
+          ),
           addSourceForm(wasm, session, dev)
         )
   );
@@ -239,11 +273,11 @@ function profileCard(wasm: WasmCore, session: PanelSession, dev: AccountDevice, 
       button('', () => {
         void confirmDialog({
           title: t('profile.delete_title', profile.name),
-          body: t('profile.delete_body'),
+          body: t(hasSynced(dev) ? 'profile.delete_body' : 'profile.delete_body_new'),
           confirm: t('common.delete'),
           danger: true,
         }).then((ok) => {
-          if (ok) change((_p, draft) => (draft.profiles = draft.profiles.filter((p) => p.id !== profile.id)), t('profile.deleted'));
+          if (ok) change((_p, draft) => removeFromDrawer(draft, 'profile', profile.id, hasSynced(dev)), t('profile.deleted'));
         });
       }, { kind: 'ghost', icon: 'trash', ariaLabel: `${t('common.delete')}: ${profile.name}`, id: `delprof-${profile.id}` })
     ),
@@ -275,7 +309,9 @@ function profileCard(wasm: WasmCore, session: PanelSession, dev: AccountDevice, 
 export function profilesView(wasm: WasmCore, session: PanelSession): HTMLElement {
   const dev = selectedTv();
   if (!dev) return h('div', null, pageHead(t('profile.heading'), t('profile.sub')), noTv(addTvAction()));
-  const profiles = session.drawers[dev.id]?.payload?.profiles || [];
+  const payload = session.drawers[dev.id]?.payload;
+  const pending = pendingDeletions(payload, 'profile');
+  const profiles = (payload?.profiles || []).filter((p) => !pending.some((m) => m.id === p.id));
   const name = field(state.form, 'profile.name', t('profile.name'), { maxlength: '24', autocomplete: 'off' });
   const form = h('form', { class: 'card add-profile', novalidate: true }, h('h2', { text: t('profile.add') }), name.el, h('p', { class: 'hint', text: t('profile.favorites_warn') }), h('button', { type: 'submit', class: 'btn primary wide', text: t('profile.add') }));
   form.addEventListener('submit', (event) => {
@@ -288,6 +324,13 @@ export function profilesView(wasm: WasmCore, session: PanelSession): HTMLElement
       return;
     }
     const draft = draftFor(session, dev);
+    // recriar o perfil desiste de apagar o antigo de mesmo nome
+    const old = pending.find((m) => m.name.trim().toLowerCase() === value.toLowerCase());
+    if (old) {
+      undoDeletion(draft, 'profile', old.id);
+      commit(wasm, session, draft, t('del.undone'), () => delete state.form['profile.name']);
+      return;
+    }
     draft.profiles.push({ id: randomId('p_'), name: value, child: false, favorites: [] });
     commit(wasm, session, draft, t('profile.added'), () => delete state.form['profile.name']);
   });
@@ -301,9 +344,14 @@ export function profilesView(wasm: WasmCore, session: PanelSession): HTMLElement
       : h(
           'div',
           { class: 'split' },
-          profiles.length
-            ? h('div', { class: 'stack' }, ...profiles.map((p, i) => profileCard(wasm, session, dev, p, i)))
-            : emptyState(mascotUrl, t('profile.empty_title'), t('profile.empty')),
+          h(
+            'div',
+            { class: 'stack' },
+            ...(profiles.length
+              ? profiles.map((p, i) => profileCard(wasm, session, dev, p, i))
+              : [emptyState(mascotUrl, t('profile.empty_title'), t('profile.empty'))]),
+            pendingList(wasm, session, dev, pending)
+          ),
           form
         )
   );

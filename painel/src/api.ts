@@ -61,6 +61,16 @@ export interface DrawerProfile {
   favorites_cleared?: boolean;
 }
 
+/** Exclusão de lista ou perfil à espera da TV (ou já feita nela). */
+export interface DrawerDeletion {
+  kind: 'source' | 'profile';
+  id: string;
+  name: string;
+  at: number;
+  /** Cópia do item tirado pelo painel, para "Desfazer". */
+  item?: ExportedSource | DrawerProfile | null;
+}
+
 export interface DrawerPayload {
   v: number;
   device_id: string;
@@ -75,6 +85,40 @@ export interface DrawerPayload {
     player_prefs?: Record<string, unknown> | null;
   };
   profiles: DrawerProfile[];
+  deletions?: DrawerDeletion[];
+}
+
+const sameId = (mark: DrawerDeletion, kind: DrawerDeletion['kind'], id: string): boolean => mark.kind === kind && mark.id === id;
+
+function itemsOf(draft: DrawerPayload, kind: DrawerDeletion['kind']): { id: string; name: string }[] {
+  return kind === 'source' ? draft.config.sources : draft.profiles || [];
+}
+
+/** Marcas que a TV ainda não confirmou: as que guardam a cópia do item ou cujo item continua na TV. */
+export function pendingDeletions(payload: DrawerPayload | null | undefined, kind: DrawerDeletion['kind']): DrawerDeletion[] {
+  if (!payload) return [];
+  return (payload.deletions || []).filter((m) => m.kind === kind && (m.item || itemsOf(payload, kind).some((i) => i.id === m.id)));
+}
+
+/** Tira o item. Numa TV que já sincronizou fica a marca, para ela pedir confirmação e apagar. */
+export function removeFromDrawer(draft: DrawerPayload, kind: DrawerDeletion['kind'], id: string, tvHasSynced: boolean): void {
+  const item = itemsOf(draft, kind).find((i) => i.id === id);
+  if (!item) return;
+  if (kind === 'source') draft.config.sources = draft.config.sources.filter((s) => s.id !== id);
+  else draft.profiles = draft.profiles.filter((p) => p.id !== id);
+  if (!tvHasSynced) return;
+  draft.deletions = (draft.deletions || []).filter((m) => !sameId(m, kind, id));
+  draft.deletions.push({ kind, id, name: item.name, at: Math.floor(Date.now() / 1000), item: item as ExportedSource | DrawerProfile });
+}
+
+/** "Desfazer": tira a marca e devolve o item. */
+export function undoDeletion(draft: DrawerPayload, kind: DrawerDeletion['kind'], id: string): void {
+  const mark = (draft.deletions || []).find((m) => sameId(m, kind, id));
+  if (!mark) return;
+  draft.deletions = (draft.deletions || []).filter((m) => m !== mark);
+  if (!mark.item || itemsOf(draft, kind).some((i) => i.id === id)) return;
+  if (kind === 'source') draft.config.sources.push(mark.item as ExportedSource);
+  else draft.profiles.push(mark.item as DrawerProfile);
 }
 
 export interface DrawerHistoryEntry {
@@ -517,6 +561,8 @@ async function loadDrawers(
       if (!res.ok) throw mapStatusErr(res.status);
       const blobB64 = bytesToB64(new Uint8Array(await res.arrayBuffer()));
       const payload = JSON.parse(wasm.account_open_drawer(session.dekB64, dev.id, blobB64)) as DrawerPayload;
+      // o núcleo omite a lista vazia de perfis
+      payload.profiles = payload.profiles || [];
       const remoteClock = Number(res.headers.get('X-Drawer-Clock') || payload.logical_clock);
       const prevMax = maxSeenClocks[dev.id] || 0;
       if (remoteClock < prevMax || payload.logical_clock < prevMax) throw new Error('account.rollback');
@@ -654,8 +700,11 @@ export async function transferBetweenTvs(
   const dev = session.index.devices.find((d) => d.id === targetId);
   const tgt = session.drawers[targetId]?.payload || emptyDrawer(targetId, dev?.name || targetId, Math.floor(Date.now() / 1000));
   const now = Math.floor(Date.now() / 1000);
+  // A cópia é um pedido da pessoa: perfil sem favoritos na origem deixa o destino sem favoritos (sem a marca,
+  // lista vazia significa "sem informação").
+  const from = { ...src, profiles: (src.profiles || []).map((p) => (p.favorites?.length ? p : { ...p, favorites_cleared: true })) };
   const merged = JSON.parse(
-    wasm.account_transfer_drawer(JSON.stringify(tgt), JSON.stringify(src), JSON.stringify(scope), now)
+    wasm.account_transfer_drawer(JSON.stringify(tgt), JSON.stringify(from), JSON.stringify(scope), now)
   ) as DrawerPayload;
   return await saveDrawerPayload(wasm, session, targetId, merged, { reread: true });
 }
