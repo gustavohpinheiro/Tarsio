@@ -92,6 +92,8 @@ export function selectedTv(): AccountDevice | null {
 
 export function tvPicker(): HTMLElement {
   const devices = state.session?.index.devices || [];
+  // Com uma TV só não há o que escolher.
+  if (devices.length === 1) return h('p', { class: 'muted tv-single', text: t('tv.single', devices[0].name) });
   return segmented(
     t('tv.choose'),
     state.selectedTvId,

@@ -217,3 +217,13 @@ describe('Cartão de TV', () => {
     expect(lists.findAll((e) => e.textContent === t('list.add'))).toHaveLength(1);
   });
 });
+
+describe('Uma TV só', () => {
+  it('names the TV instead of offering a choice', async () => {
+    const ctx = await open();
+    state.page = 'lists';
+    await render();
+    expect(ctx.root.findAll((e) => e.textContent === t('tv.single', 'Sala'))).toHaveLength(1);
+    expect(ctx.root.findAll((e) => /^pick-/.test(e.attrs.id || ''))).toHaveLength(0);
+  });
+});
