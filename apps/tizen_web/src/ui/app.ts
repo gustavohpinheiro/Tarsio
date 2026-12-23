@@ -13,7 +13,7 @@ import { autoRefreshDelay, nextMaintenanceCheck } from '../core/boot-delay';
 import { bootMeasure, bootStart, bootTime, setBootStage, subscribeBootStages } from '../core/boot-metrics';
 import { BootStageWatchdog } from '../core/boot-watchdog';
 import { EffectExecutor } from '../core/effects';
-import { isAndroidShell, Net } from '../core/net';
+import { isAndroidShell, isDesktopShell, Net } from '../core/net';
 import { dnsParam } from '../core/dns';
 import { lightModeAfterMigration } from '../core/perf';
 import { isDevBrowser, isTizen } from '../core/platform';
@@ -341,7 +341,7 @@ export class App implements Ctx {
     const newsUrl = ((import.meta.env.VITE_ANNOUNCEMENTS_URL as string | undefined) || '').trim() || DEFAULT_ANNOUNCEMENTS_URL;
     this.announcements = new Announcements({
       store: this.store,
-      platform: isTizen() ? 'tizen' : isAndroidShell() ? 'android' : 'web',
+      platform: isTizen() ? 'tizen' : isAndroidShell() ? 'android' : isDesktopShell() ? 'desktop' : 'web',
       appVersion: APP_VERSION,
       nowSec: () => this.nowSec(),
       enabled: () => this.prefs().announcements !== false,

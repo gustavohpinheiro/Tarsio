@@ -36,7 +36,7 @@ do painel roda sozinha.
       "level": "important",
       "starts_at": "2026-12-22T00:00:00Z",
       "expires_at": "2027-01-22T00:00:00Z",
-      "platforms": ["tizen", "android", "web"],
+      "platforms": ["tizen", "android", "desktop", "web"],
       "min_version": null,
       "max_version": null,
       "title": { "pt-BR": "Manutenção", "en": "Maintenance", "es": "Mantenimiento" },
@@ -47,7 +47,7 @@ do painel roda sozinha.
 ```
 
 - `id` único; `level` é `info` ou `important`.
-- O aviso aparece entre `starts_at` e `expires_at`, nas `platforms` listadas (`web` é este painel).
+- O aviso aparece entre `starts_at` e `expires_at`, nas `platforms` listadas (`desktop` é o app de computador, `web` é este painel).
 - `min_version` e `max_version` (ou `null`) limitam pela versão do programa que mostra o aviso.
 - Título e texto nos três idiomas, só texto puro: HTML, links e código não são interpretados.
 - Limites (os mesmos do app): arquivo de até 64 KiB, 20 itens, título de até 120 caracteres e texto de até 1.000.
