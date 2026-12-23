@@ -2908,3 +2908,6 @@ body:not(.pointer) .detail .btns .btn-back { display: none; }
 /* grade: título em até duas linhas com o ano embaixo, sem mudar a altura do cartão */
 .vcell.pcard .pc-cap { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; padding-top: 4px; font-size: 20px; line-height: 23px; max-height: 50px; }
 .vcell.pcard .pc-sub { line-height: 22px; }
+
+/* nas fileiras e grades os olhos do társio são só assinatura; no detalhe ficam inteiros */
+.pcard .cover-ph.peek::after { opacity: .45; }
