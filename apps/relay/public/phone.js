@@ -4,7 +4,7 @@
 import { SecureChannel, derivePairSecret, deriveEntryToken, base64url, unbase64url } from './protocol.js';
 const words = {
   pt: {
-    subtitle: 'Controle pelo celular', langLabel: 'Idioma',
+    subtitle: 'Controle pelo celular', viewsLabel: 'Telas', viewRemote: 'Controle', viewList: 'Lista', langLabel: 'Idioma',
     fileLabel: 'Arquivo da lista (.m3u)', fileHint: 'O conteúdo vai cifrado direto para a TV (até 3 MB).', tabFile: 'Arquivo', sendFile: 'Enviar arquivo',
     needFile: 'Escolha um arquivo .m3u', badFile: 'Este arquivo não é uma lista M3U.', bigFile: 'Arquivo grande demais (máximo 3 MB).',
     needXtream: 'Informe endereço, usuário e senha.',
@@ -15,7 +15,7 @@ const words = {
     nopairTitle: 'Como parear', nopair1: 'Na TV, abra Configurações e escolha parear com o celular.', nopair2: 'Aponte a câmera deste celular para o QR.', nopair3: 'Abra o link que aparecer. Pronto.',
     connecting: 'Conectando…', connected: 'Conectado', disconnected: 'Desconectado; tentando novamente…', scan: 'Leia o QR na TV para parear.',
     notConnected: 'Não conectado', needUrl: 'Informe uma URL M3U', tooFast: 'Muitos comandos; aguarde um instante.',
-    remoteTitle: 'Controle remoto', typeTitle: 'Digitar na TV', textLabel: 'Texto para o campo selecionado na TV', sendText: 'Enviar texto',
+    typeTitle: 'Digitar na TV', textLabel: 'Texto para o campo selecionado na TV', sendText: 'Enviar texto',
     textHint: 'Na TV, abra a busca ou selecione um campo de texto antes de enviar.',
     sourceTitle: 'Cadastrar lista', m3uLabel: 'URL ou conteúdo M3U', m3uUrlLabel: 'URL M3U', sendM3u: 'Enviar lista',
     urlLabel: 'Endereço do servidor', userLabel: 'Usuário', passwordLabel: 'Senha', sendXtream: 'Enviar lista', forget: 'Esquecer aparelho',
@@ -33,7 +33,7 @@ const words = {
     'account.rejected': 'Não foi possível concluir na TV.', 'account.invalid': 'Dados da conta inválidos.'
   },
   en: {
-    subtitle: 'Phone control', langLabel: 'Language',
+    subtitle: 'Phone control', viewsLabel: 'Views', viewRemote: 'Remote', viewList: 'Playlist', langLabel: 'Language',
     fileLabel: 'Playlist file (.m3u)', fileHint: 'The content goes encrypted straight to the TV (up to 3 MB).', tabFile: 'File', sendFile: 'Send file',
     needFile: 'Choose an .m3u file', badFile: 'This file is not an M3U playlist.', bigFile: 'File too large (3 MB maximum).',
     needXtream: 'Enter address, username and password.',
@@ -44,7 +44,7 @@ const words = {
     nopairTitle: 'How to pair', nopair1: 'On the TV, open Settings and choose to pair with a phone.', nopair2: 'Point this phone\'s camera at the QR.', nopair3: 'Open the link that appears. Done.',
     connecting: 'Connecting…', connected: 'Connected', disconnected: 'Disconnected; retrying…', scan: 'Scan the QR on the TV to pair.',
     notConnected: 'Not connected', needUrl: 'Enter an M3U URL', tooFast: 'Too many commands; wait a moment.',
-    remoteTitle: 'Remote control', typeTitle: 'Type on the TV', textLabel: 'Text for the field selected on the TV', sendText: 'Send text',
+    typeTitle: 'Type on the TV', textLabel: 'Text for the field selected on the TV', sendText: 'Send text',
     textHint: 'On the TV, open search or select a text field before sending.',
     sourceTitle: 'Add playlist', m3uLabel: 'M3U URL or content', m3uUrlLabel: 'M3U URL', sendM3u: 'Send playlist',
     urlLabel: 'Server address', userLabel: 'Username', passwordLabel: 'Password', sendXtream: 'Send playlist', forget: 'Forget device',
@@ -62,7 +62,7 @@ const words = {
     'account.rejected': 'Could not complete on the TV.', 'account.invalid': 'Invalid account details.'
   },
   es: {
-    subtitle: 'Control desde el móvil', langLabel: 'Idioma',
+    subtitle: 'Control desde el móvil', viewsLabel: 'Vistas', viewRemote: 'Control', viewList: 'Lista', langLabel: 'Idioma',
     fileLabel: 'Archivo de la lista (.m3u)', fileHint: 'El contenido va cifrado directo a la TV (hasta 3 MB).', tabFile: 'Archivo', sendFile: 'Enviar archivo',
     needFile: 'Elige un archivo .m3u', badFile: 'Este archivo no es una lista M3U.', bigFile: 'Archivo demasiado grande (máximo 3 MB).',
     needXtream: 'Introduce dirección, usuario y contraseña.',
@@ -73,7 +73,7 @@ const words = {
     nopairTitle: 'Cómo vincular', nopair1: 'En la TV, abre Ajustes y elige vincular con el móvil.', nopair2: 'Apunta la cámara de este móvil al QR.', nopair3: 'Abre el enlace que aparezca. Listo.',
     connecting: 'Conectando…', connected: 'Conectado', disconnected: 'Desconectado; reconectando…', scan: 'Escanea el QR en la TV para vincular.',
     notConnected: 'Sin conexión', needUrl: 'Introduce una URL M3U', tooFast: 'Demasiados comandos; espera un momento.',
-    remoteTitle: 'Control remoto', typeTitle: 'Escribir en la TV', textLabel: 'Texto para el campo seleccionado en la TV', sendText: 'Enviar texto',
+    typeTitle: 'Escribir en la TV', textLabel: 'Texto para el campo seleccionado en la TV', sendText: 'Enviar texto',
     textHint: 'En la TV, abre la búsqueda o selecciona un campo de texto antes de enviar.',
     sourceTitle: 'Añadir lista', m3uLabel: 'URL o contenido M3U', m3uUrlLabel: 'URL M3U', sendM3u: 'Enviar lista',
     urlLabel: 'Dirección del servidor', userLabel: 'Usuario', passwordLabel: 'Contraseña', sendXtream: 'Enviar lista', forget: 'Olvidar dispositivo',
@@ -104,7 +104,7 @@ function detectLang() {
   return 'en';
 }
 let lang = detectLang(), t = words[lang];
-const TEXT_IDS = ['subtitle', 'remoteTitle', 'typeTitle', 'textLabel', 'sendText', 'textHint', 'sourceTitle', 'urlLabel', 'userLabel', 'passwordLabel', 'sendXtream',
+const TEXT_IDS = ['subtitle', 'viewRemote', 'viewList', 'typeTitle', 'textLabel', 'sendText', 'textHint', 'sourceTitle', 'urlLabel', 'userLabel', 'passwordLabel', 'sendXtream',
   'sendM3u', 'tabFile', 'fileLabel', 'fileHint', 'sendFile', 'nopairTitle', 'nopair1', 'nopair2', 'nopair3',
   'accountTitle', 'accModeLabel', 'accOptLogin', 'accOptCreate', 'accUserLabel', 'accPassLabel', 'accDeviceLabel', 'sendAccount', 'forget'];
 let current = { key: '', kind: 'wait', help: '' };
@@ -126,7 +126,12 @@ function render() {
 function status(key, kind = 'wait', help = '') { current = { key, kind, help }; render(); }
 function help(key) { current.help = key; render(); }
 // Without a usable pairing there is nothing to control: show how to pair instead.
-function paired(on) { const nopair = $('nopair'), controls = $('controls'); if (nopair) nopair.hidden = on; if (controls) controls.hidden = !on; }
+function paired(on) { $('nopair').hidden = on; $('controls').hidden = !on; $('views').hidden = !on; }
+// Two views so the remote stays within thumb reach: it comes first once this pairing has sent a playlist.
+function showView(remote) {
+  $('remotePane').hidden = !remote; $('listPane').hidden = remote;
+  $('viewRemote').setAttribute('aria-pressed', String(remote)); $('viewList').setAttribute('aria-pressed', String(!remote));
+}
 function unpaired(key, helpKey) { status(key, key === 'scan' ? 'wait' : 'err', helpKey); paired(false); }
 // The CSP blocks fonts and images by URL, so both are embedded as data and drawn from bytes.
 function decorate() {
@@ -177,6 +182,8 @@ async function initialize() {
   if (pair.upload) $('tabFile').hidden = false;
   else { $('m3uLabel').textContent = t.m3uUrlLabel; $('m3u').rows = 1; $('m3u').inputMode = 'url'; }
   paired(true);
+  // The last view picked for this pairing wins; before any pick, a sent playlist puts the remote first.
+  showView(pair.view ? pair.view === 'remote' : Boolean(pair.listSent));
   token = await deriveEntryToken(unbase64url(pair.secret));
   connect();
 }
@@ -218,6 +225,7 @@ function acknowledged(message) {
   const key = message.of + '.' + (message.ok === true ? 'ok' : String(message.reason || ''));
   status(t[key] ? key : message.of + '.invalid', message.ok === true ? 'ok' : 'err');
   // The TV has the list: do not keep provider credentials on the screen.
+  if (message.ok === true && message.of === 'source' && pair) { pair.listSent = true; save(); }
   if (message.ok === true && message.of === 'source') for (const id of ['m3u', 'url', 'username', 'password']) $(id).value = '';
   if (message.ok === true && message.of === 'text') $('text').value = '';
   if (message.ok === true && message.of === 'account') $('accPass').value = '';
@@ -282,6 +290,9 @@ $('sendFile').onclick = async () => {
   if (!value.trimStart().startsWith('#EXTM3U')) { status('badFile', 'err'); return; }
   send({ type: 'source', kind: 'm3u', value });
 };
+function pickView(view) { showView(view === 'remote'); if (pair) { pair.view = view; save(); } }
+$('viewRemote').onclick = () => pickView('remote');
+$('viewList').onclick = () => pickView('list');
 const PANES = { tabM3u: 'paneM3u', tabXtream: 'paneXtream', tabFile: 'paneFile' };
 for (const tab of Object.keys(PANES)) $(tab).onclick = () => {
   for (const [id, pane] of Object.entries(PANES)) { $(id).setAttribute('aria-pressed', String(id === tab)); $(pane).hidden = id !== tab; }

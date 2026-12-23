@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright (C) 2026 gustavohpinheiro -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 62">
+  <g fill="#8496b8" opacity=".32">
+    <ellipse cx="22" cy="26" rx="15" ry="19" transform="rotate(-28 22 26)"/>
+    <ellipse cx="98" cy="26" rx="15" ry="19" transform="rotate(28 98 26)"/>
+    <path d="M14 62C14 30 34 12 60 12s46 18 46 50z"/>
+  </g>
+  <g fill="#f5a623" opacity=".62">
+    <circle cx="43" cy="40" r="15"/>
+    <circle cx="77" cy="40" r="15"/>
+  </g>
+  <g fill="#0d1b30">
+    <circle cx="44.5" cy="41" r="8"/>
+    <circle cx="75.5" cy="41" r="8"/>
+  </g>
+  <g fill="#fff" opacity=".7">
+    <circle cx="47.5" cy="37.5" r="2.4"/>
+    <circle cx="78.5" cy="37.5" r="2.4"/>
+  </g>
+  <path d="M56 55q4-3 8 0l-4 4z" fill="#0d1b30" opacity=".55"/>
+  <g fill="#8496b8" opacity=".6">
+    <rect x="21" y="55" width="6" height="12" rx="3"/>
+    <rect x="29" y="55" width="6" height="12" rx="3"/>
+    <rect x="85" y="55" width="6" height="12" rx="3"/>
+    <rect x="93" y="55" width="6" height="12" rx="3"/>
+  </g>
+</svg>

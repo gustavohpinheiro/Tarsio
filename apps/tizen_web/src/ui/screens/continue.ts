@@ -8,6 +8,7 @@ import type { ResumeEntry } from '../../core/resume';
 import { cardOfContinue, fillCard, sizePosterCell, resolveContinueItem } from '../cards';
 import type { Ctx } from '../ctx';
 import { h } from '../dom';
+import { emptyState } from '../empty';
 import { MainScreen } from '../shell';
 import { tr } from '../strings';
 import { moveInGrid, VirtualView } from '../virtual';
@@ -78,12 +79,7 @@ export class ContinueScreen extends MainScreen {
       },
       true,
     );
-    this.empty = h(
-      'div',
-      { class: 'empty-state' },
-      h('div', { class: 'empty-art', html: '<svg viewBox="0 0 64 64" width="1em" height="1em"><circle cx="32" cy="32" r="24" fill="none" stroke="currentColor" stroke-width="3"/><path d="M26 22l16 10-16 10z" fill="currentColor"/></svg>' }),
-      h('p', { text: tr('cont.empty') }),
-    );
+    this.empty = emptyState(tr('cont.empty_title'), tr('cont.empty'));
     this.hint = h('div', { class: 'muted hint-line', text: tr('cont.hint') });
     this.content.appendChild(h('h1', { text: tr('cont.title') }));
     this.content.appendChild(this.grid.el);

@@ -59,7 +59,7 @@ function pendingList(wasm: WasmCore, session: PanelSession, dev: AccountDevice, 
       h(
         'li',
         { class: 'row-item' },
-        h('div', { class: 'row-main' }, h('strong', { text: mark.name }), h('span', { class: 'chip', text: t('del.waiting') })),
+        h('div', { class: 'row-main' }, h('strong', { text: mark.name }), h('span', { class: 'status wait', text: t('del.waiting') })),
         canUndo(session.drawers[dev.id]!.payload!, mark)
           ? button(t('del.undo'), () => {
               const draft = draftFor(session, dev);
@@ -106,12 +106,11 @@ function sourceRow(wasm: WasmCore, session: PanelSession, dev: AccountDevice, so
   return h(
     'li',
     { class: 'row-item' },
-    h('span', { class: 'row-icon' }, icon('lists')),
     h(
       'div',
       { class: 'row-main' },
       h('strong', { text: source.name }),
-      h('span', { class: 'row-sub' }, h('span', { class: 'chip', text: badge }), h('span', { class: 'muted small ell', text: hostOf(source.url) }))
+      h('span', { class: 'row-sub' }, h('span', { class: 'ell', text: `${badge} · ${hostOf(source.url)}` }))
     ),
     remove
   );
@@ -270,7 +269,7 @@ function profileCard(wasm: WasmCore, session: PanelSession, dev: AccountDevice, 
 
   return h(
     'article',
-    { class: 'card profile', 'aria-label': profile.name },
+    { class: 'section profile', 'aria-label': profile.name },
     h(
       'div',
       { class: 'profile-head' },
@@ -386,7 +385,7 @@ export function transferView(wasm: WasmCore, session: PanelSession): HTMLElement
   ];
   const form = h(
     'form',
-    { class: 'card transfer', novalidate: true },
+    { class: 'transfer', novalidate: true },
     h('div', { class: 'from-to' }, from, h('span', { class: 'arrow' }, icon('transfer')), to),
     h(
       'fieldset',

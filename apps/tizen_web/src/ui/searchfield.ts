@@ -6,7 +6,7 @@
  * do sistema. A busca é "debounced" (não roda a cada letra).
  */
 
-import { h } from './dom';
+import { h, ICONS } from './dom';
 import { focusForTyping } from '../input/dictation';
 
 export class SearchField {
@@ -35,7 +35,7 @@ export class SearchField {
       this.setValue('');
       this.input.focus();
     });
-    this.el = h('div', { class: 'search-field focusable' }, h('span', { class: 'sf-icon', text: '⌕' }), this.input, clearBtn);
+    this.el = h('div', { class: 'search-field focusable' }, h('span', { class: 'sf-icon', html: ICONS.search, attrs: { 'aria-hidden': 'true' } }), this.input, clearBtn);
     this.input.addEventListener('input', () => this.schedule());
     this.el.addEventListener('click', () => {
       onActivate?.();

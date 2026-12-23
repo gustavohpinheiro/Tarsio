@@ -8,7 +8,8 @@ import type { LogicalKey } from '../../input/keys';
 import type { Item } from '../../types';
 import { cardOfItem, fillCard, sizePosterCell } from '../cards';
 import type { Ctx } from '../ctx';
-import { h, ICONS } from '../dom';
+import { h } from '../dom';
+import { emptyState } from '../empty';
 import { MainScreen } from '../shell';
 import { tr } from '../strings';
 import { moveInGrid, VirtualView } from '../virtual';
@@ -54,12 +55,7 @@ export class WatchedScreen extends MainScreen {
       },
     });
     watchToggleClick(this.grid.el, (n) => this.grid.indexOf(n), (i) => this.unmarkAt(i));
-    this.empty = h(
-      'div',
-      { class: 'empty-state' },
-      h('div', { class: 'empty-art', html: ICONS.watched }),
-      h('p', { text: tr('watched.empty') }),
-    );
+    this.empty = emptyState(tr('watched.empty_title'), tr('watched.empty'));
     this.hint = h('div', { class: 'muted hint-line', text: tr('watched.hint') });
     this.content.appendChild(h('h1', { text: tr('watched.title') }));
     this.content.appendChild(this.grid.el);

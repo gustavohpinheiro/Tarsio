@@ -15,7 +15,7 @@ import {
 import { t } from '../i18n';
 import { forgetSession, rememberSession } from '../remember';
 import { go, rerender, run, setBanner, state, type AuthTab } from '../state';
-import { button, field, h, icon, segmented } from '../ui';
+import { button, field, h, segmented } from '../ui';
 import { announcements, banner, brand, languagePicker, mascotUrl } from './common';
 
 export function strengthMeter(wasm: WasmCore, pwInput: HTMLInputElement, userInput: HTMLInputElement | null): HTMLElement {
@@ -180,18 +180,18 @@ export function authView(wasm: WasmCore, relayUrl: string): HTMLElement {
       h(
         'section',
         { class: 'hero' },
-        h('img', { class: 'hero-mascot', src: mascotUrl, alt: '', width: 160, height: 160 }),
+        h('img', { class: 'hero-mascot', src: mascotUrl, alt: '', width: 208, height: 208 }),
         h('h1', { id: 'page-title', tabindex: '-1', text: t('hero.title') }),
         h('p', { class: 'lead', text: t('hero.text') }),
         h(
-          'ul',
-          { class: 'points' },
-          ...[1, 2, 3].map((n) => h('li', null, icon('check'), h('span', { text: t(`hero.point${n}`) })))
+          'p',
+          { class: 'trust' },
+          h('span', { text: t('hero.encrypted') }),
+          button(t('nav.privacy'), () => go('privacy'), { kind: 'ghost', id: 'go-privacy' })
         )
       ),
       h('div', { class: 'auth-column' }, announcements(), banner(), authForm(wasm, relayUrl))
-    ),
-    h('footer', { class: 'welcome-foot' }, button(t('nav.privacy'), () => go('privacy'), { kind: 'ghost', id: 'go-privacy' }))
+    )
   );
 }
 
