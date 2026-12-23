@@ -68,6 +68,19 @@ test('the volume slider does not hold the shortcuts', () => {
   for (const key of ['f', 'm', '-']) assert.equal(shell.dispatch('keydown', { key, target }), true, key);
 });
 
+test('a key held down does not switch full screen or open the file dialog again', () => {
+  const shell = load();
+  for (const fields of [{ key: 'f' }, { key: 'F11' }, { key: 'o', ctrlKey: true }]) assert.equal(shell.dispatch('keydown', { ...fields, repeat: true }), true);
+  assert.deepEqual(shell.sent(), ['pageStarted']);
+});
+
+test('Escape closes an open dialog before leaving full screen', () => {
+  const shell = load();
+  shell.window.__tnDialogOpen = () => true;
+  assert.equal(shell.dispatch('keydown', { key: 'Escape' }), false);
+  assert.deepEqual(shell.sent(), ['pageStarted']);
+});
+
 test('without a menu, Ctrl+O and Ctrl+Q still work, even from a text field', () => {
   const shell = load();
   assert.equal(shell.dispatch('keydown', { key: 'o', ctrlKey: true, target: { tagName: 'INPUT' } }), true);

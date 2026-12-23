@@ -689,6 +689,7 @@ export class App implements Ctx {
     // the computer shell asks before using letters as shortcuts (search, catalog and dialogs take them)
     (window as unknown as { __tnTextExpected?: () => boolean }).__tnTextExpected = () =>
       this.modal.open || !!(this.screen as { typeChar?: unknown } | null)?.typeChar;
+    (window as unknown as { __tnDialogOpen?: () => boolean }).__tnDialogOpen = () => this.modal.open;
     // mouse / ponteiro (PC e controle com ponteiro da Samsung): clique direito = voltar
     window.addEventListener(
       'mousemove',

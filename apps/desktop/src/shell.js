@@ -78,7 +78,8 @@
     var used = false;
     var key = event.key;
     if (event.ctrlKey && (key === 'o' || key === 'O')) {
-      native('openPlaylist', []);
+      // a key held down must not open the dialog, or switch the screen, again and again
+      if (!event.repeat) native('openPlaylist', []);
       used = true;
     } else if (event.ctrlKey && (key === 'q' || key === 'Q')) {
       native('exitApp', []);
@@ -86,9 +87,11 @@
     } else if (event.ctrlKey || event.altKey || event.metaKey) {
       return;
     } else if (key === 'F11' || (!typing(event.target) && (key === 'f' || key === 'F'))) {
-      native('toggleFullscreen', []);
+      if (!event.repeat) native('toggleFullscreen', []);
       used = true;
     } else if (key === 'Escape') {
+      // an open dialog closes first; the page does that
+      if (window.__tnDialogOpen && window.__tnDialogOpen() === true) return;
       used = native('leaveFullscreen', []) === true;
     } else if (!typing(event.target) && native('isPlaying', []) === true) {
       if (key === 'm' || key === 'M') { sound(native('toggleMute', [])); used = true; }
