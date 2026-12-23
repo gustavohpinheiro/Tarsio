@@ -3,6 +3,7 @@
 
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
+import { DetailScreen } from '../src/ui/screens/detail';
 import { shownSourceName } from '../src/ui/screens/live';
 import { setLang, tr } from '../src/ui/strings';
 
@@ -43,5 +44,35 @@ describe('acabamento da interface', () => {
 
   it('usa no máximo peso 600', () => {
     expect(css.replace(/@font-face\s*\{[^}]*\}/g, '')).not.toMatch(/font-weight:\s*(700|800|900|bold)\b/);
+  });
+});
+
+describe('detalhe e Início', () => {
+  it('não anuncia a falta de nota', () => {
+    const screen = Object.create(DetailScreen.prototype) as any;
+    screen.meta = null;
+    expect(screen.ratingsLine({ imdb_pending: true })).toBeNull();
+  });
+
+  it('deixa Gostei e Não gostei só com ícone, mantendo o nome', () => {
+    const screen = Object.create(DetailScreen.prototype) as any;
+    Object.assign(screen, {
+      item: { id: 's', kind: 'series' }, meta: null,
+      ctx: { core: { raw: { toggle_vote() {}, vote: () => 1 } }, resume: { isWatched: () => false } },
+    });
+    const votes = screen.buttons().filter((button: any) => button.iconOnly);
+    expect(votes.map((button: any) => [button.icon, button.label, button.on])).toEqual([['like', '✓ Gostei', true], ['dislike', 'Não gostei', false]]);
+  });
+
+  it('mostra o nome do botão de ícone fora do fluxo, sem mover os vizinhos', () => {
+    expect(/\.btn > \.btn-tip \{[^}]*position: absolute/.test(css)).toBe(true);
+  });
+
+  it('diz o que a porcentagem significa', () => {
+    expect(tr('home.pct_watched', 38)).toBe('38% assistido');
+    setLang('en');
+    expect(tr('home.pct_watched', 38)).toBe('38% watched');
+    setLang('es');
+    expect(tr('home.pct_watched', 38)).toBe('38% visto');
   });
 });
