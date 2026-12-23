@@ -93,9 +93,9 @@ export class WorkerRpc {
       }
     });
   }
-  setRefreshControl(paused: boolean, bytesPerSecond: number): void {
+  setRefreshControl(paused: boolean): void {
     if (this.closed) return;
-    try { this.worker.postMessage({ type: 'refresh_control', paused, bytesPerSecond }); }
+    try { this.worker.postMessage({ type: 'refresh_control', paused }); }
     catch { this.close(new WorkerUnavailableError()); }
   }
   close(error = new Error('Worker encerrado')): void {

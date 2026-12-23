@@ -177,7 +177,6 @@ export interface Prefs {
   epgAutoUrl: string;
   epgRefreshHours: number;
   /** Limite da atualização automática durante VOD, em KiB/s. */
-  refreshLimitKiBps?: number;
   lastEpgAt: number;
   userAgent: string;
   lastLiveCategory: string;
@@ -211,7 +210,6 @@ export const DEFAULT_PREFS: Prefs = {
   epgUrl: '',
   epgAutoUrl: '',
   epgRefreshHours: 12,
-  refreshLimitKiBps: 512,
   lastEpgAt: 0,
   userAgent: '',
   lastLiveCategory: '',

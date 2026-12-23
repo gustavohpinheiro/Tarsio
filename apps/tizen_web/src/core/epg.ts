@@ -753,12 +753,12 @@ export class EpgManager {
     const hadProgrammes = (this.sources().find(s => s.id === id)?.programme_count ?? 0) > 0;
     const result = await this.retryWhilePlaying<Streamed | null>(signal, () => this.pool.use<Streamed>(async worker => {
       generation = this.newGeneration();
-      const control = () => worker.setRefreshControl(this.d.isPlaying(), 0);
+      const control = () => worker.setRefreshControl(this.d.isPlaying());
       control(); const timer = setInterval(control, 250);
       try {
         return await worker.call<Streamed>('epgStream', [{ id, url, user: this.raw().user_json(), now: this.d.nowSec(),
           userAgent: this.prefs().userAgent || undefined, dev: this.d.net.dev, prior, cached: !!manifest, generation }], { signal, waitForCancel: true });
-      } finally { clearInterval(timer); worker.setRefreshControl(false, 0); }
+      } finally { clearInterval(timer); worker.setRefreshControl(false); }
     }, signal));
     if (result === null) return null;
     if (result.unchanged) return result;

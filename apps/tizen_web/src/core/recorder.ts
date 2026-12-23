@@ -616,7 +616,7 @@ export interface RecordingControllerDeps {
   playingChannelId: () => string | null;
   stopPlayer: () => void | Promise<void>;
   /** Antes de a gravação abrir a própria conexão com o provedor. */
-  beforeConnect?: () => void;
+  beforeConnect?: () => void | Promise<void>;
   backend?: RecordingBackend;
   onChange?: () => void;
   onFinished?: (entry: RecordingEntry, reason?: string) => void;
@@ -907,7 +907,7 @@ export class RecordingController {
         return { ok: false, reason: 'parallel_connection_forbidden' };
       }
 
-      if (!opts.reusingPlayerConn) this.d.beforeConnect?.();
+      if (!opts.reusingPlayerConn) await this.d.beforeConnect?.();
       const res = opts.reusingPlayerConn
         ? await this.backend.startActive({
             id,

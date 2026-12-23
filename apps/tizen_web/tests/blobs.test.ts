@@ -1486,16 +1486,17 @@ describe.skipIf(!available)('blobs comprimidos', () => {
 
   it('adia a notificação de erro de rede enquanto há vídeo', async () => {
     const { core, blobs } = stack();
-    let playing = true;
+    let playing = false;
     let rejectFetch: ((error: Error) => void) | undefined;
     const fetchImpl: FetchLike = () => new Promise((_resolve, reject) => { rejectFetch = reject; });
     const src: SourceRecord = { id: 's1', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
     const events: string[] = [];
     const loader = new SourceLoader({ core, net: new Net({ fetchImpl }), blobs, store: new Store(new MemoryKV()), nowSec: () => 1, onStatus: (e) => events.push(e.phase), isPlaying: () => playing });
-    // Xtream inicia a rede sem análise enquanto o vídeo está aberto.
+    // O pedido já está no ar quando o vídeo abre (sem passar pela interrupção).
     const xtream = { ...src, kind: 'xtream' as const, username: 'u', secret_ref: null };
     const refresh = loader.refresh(xtream);
     for (let i = 0; i < 20 && !rejectFetch; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+    playing = true;
     rejectFetch?.(new Error('rede indisponível'));
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(events).not.toContain('error');

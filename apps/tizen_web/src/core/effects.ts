@@ -19,7 +19,7 @@ export interface PlayerPort {
 export interface ExecutorDeps {
   core: Core;
   store: Store;
-  loader: Pick<SourceLoader, 'refresh' | 'forget'> & Partial<Pick<SourceLoader, 'canAutoRunDuringPlayback'>>;
+  loader: Pick<SourceLoader, 'refresh' | 'forget'>;
   player: PlayerPort;
   /** Chamado após qualquer mudança que a UI deva redesenhar. */
   onChange: () => void;
@@ -27,6 +27,8 @@ export interface ExecutorDeps {
   /** Texto de aviso de falha de fonte (i18n da UI). */
   failText: (sourceName: string, err: string) => string;
   onSourceTask?: (source: SourceRecord, state: 'queued' | 'running' | 'done') => void;
+  /** An update stopped for a video: ask for it again, with the same `manual`, once nothing is playing. */
+  onDeferred?: (source: SourceRecord, manual: boolean) => void;
 }
 
 export class EffectExecutor {
@@ -95,7 +97,7 @@ export class EffectExecutor {
     this.d.onSourceTask?.(source, 'queued');
     const run = async () => {
       try {
-        while (this.d.core.snapshot().screen === 'player' && (manual || !this.d.loader.canAutoRunDuringPlayback?.(source))) {
+        while (this.d.core.snapshot().screen === 'player') {
           await new Promise<void>((resolve) => setTimeout(resolve, 1000));
         }
         this.d.onSourceTask?.(source, 'running');
@@ -109,7 +111,9 @@ export class EffectExecutor {
       } catch (err) {
         if (err instanceof Error && err.message === 'maintenance_deferred') {
           const attempts = this.d.store.load<Record<string, { last: number; failures: number }>>('source_attempts', {});
-          delete attempts[source.id]; this.d.store.save('source_attempts', attempts); return;
+          delete attempts[source.id]; this.d.store.save('source_attempts', attempts);
+          this.d.onDeferred?.(source, manual);
+          return;
         }
         if (err instanceof Error && err.message === 'source_removed') return;
         const attempts = this.d.store.load<Record<string, { last: number; failures: number }>>('source_attempts', {});

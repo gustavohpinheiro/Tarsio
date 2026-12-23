@@ -174,7 +174,8 @@ export class App implements Ctx {
   readonly cast = new CastClient(undefined, (n) => this.castNotice(n));
   private lastInteraction = performance.now();
   private autoRefreshTimer: number | undefined;
-  private readonly deferredLists = new Set<string>();
+  /** Lists to ask for again when nothing plays: id -> was it the user who asked. */
+  private readonly deferredLists = new Map<string, boolean>();
   private maintenanceRunning = false;
   private accessPreparing = false;
   private lightApplied: boolean | null = null;
@@ -437,15 +438,8 @@ export class App implements Ctx {
       isPlaying: isPlayingNow,
       isBusy: () => performance.now() - this.lastInteraction < 1200,
       providerImageBusy: () => images.providerLowActive(url => this.loader.isProviderUrl(url)),
-      refreshControl: () => {
-        const playing = isPlayingNow();
-        const live = this.playback?.live ?? true;
-        const buffering = playing && !['playing', 'paused'].includes(this.playback?.state ?? 'idle');
-        const configured = this.prefs().refreshLimitKiBps;
-        const limit = (Number.isFinite(configured) && (configured ?? 0) > 0 ? Math.max(128, Math.min(2048, configured!)) : 512) * 1024;
-        return { paused: playing && (live || buffering), bytesPerSecond: playing && !live ? limit : 0,
-          allowDuringPlayback: playing && !live && !buffering };
-      },
+      // the provider gets one connection: no maintenance download runs while something plays
+      refreshControl: () => ({ paused: isPlayingNow() }),
       isSourcePlaying: (id) => !!this.playback?.currentId?.startsWith(id + ':') && ['playing', 'paused', 'buffering'].includes(this.playback.state),
       sourceExists: (id) => this.core.snapshot().sources.some((source) => source.id === id),
       confirmShrink: (source, oldCount, newCount) => new Promise<boolean>((resolve) => {
@@ -483,7 +477,7 @@ export class App implements Ctx {
       core,
       net: this.net,
       adapter,
-      beforeStream: () => this.epg.holdForPlayback(),
+      beforeStream: () => this.holdForConnection(),
       onVideoVisibilityChanged: visible => document.body.classList.toggle('native-video-visible', isNativeVideo(adapter.name) && visible),
       ensureSeriesInfo: (id, signal) => this.loader.ensureSeriesInfo(id, signal),
       initialAspect: this.prefs().aspect,
@@ -552,7 +546,7 @@ export class App implements Ctx {
       isPlayerBusy: () => this.playback.providerBusy() || this.playback.isPreview(),
       isAppHidden: () => typeof document !== 'undefined' && !!document.hidden,
       playingChannelId: () => this.playback.currentId,
-      beforeConnect: () => this.epg.holdForPlayback(),
+      beforeConnect: () => this.holdForConnection(),
       stopPlayer: () => {
         this.playback.stopAll(true);
         if (this.core.snapshot().screen === 'player' && !this.localRecordingOpen) {
@@ -606,6 +600,10 @@ export class App implements Ctx {
       onChange: () => this.refresh(),
       toast: (t) => this.toast(t === '!secret' ? tr('toast.secret') : t),
       failText: (name, err) => sourceFailureText(name, err, diagnosticKey(core.raw, err)),
+      onDeferred: (source, manual) => {
+        this.deferredLists.set(source.id, manual || this.deferredLists.get(source.id) === true);
+        if (manual) this.toast(tr('update.interrupted', source.name));
+      },
       onSourceTask: (source, state) => {
         const id = 'source:' + source.id;
         if (state !== 'done') this.backgroundStages.begin(id, tr(state === 'queued' ? 'loading.source_queued' : 'loading.source', source.name));
@@ -929,7 +927,7 @@ export class App implements Ctx {
       const lastMs = last === undefined ? undefined : last * 1000;
       const worker = isTizen() && typeof Worker !== 'undefined' && source.kind === 'm3u_url';
       nextCheckMs = nextMaintenanceCheck(nextCheckMs, now, lastMs, source.refresh_hours ?? 24, worker);
-      const due = this.core.raw.refresh_in_window?.(source.refresh_hours, lastMs, Date.now(), activity, idleMs, buffering, true, worker)
+      const due = this.core.raw.refresh_in_window?.(source.refresh_hours, lastMs, Date.now(), activity, idleMs, buffering, false, worker)
         ?? this.core.raw.refresh_due?.(source.refresh_hours, lastMs, Date.now(), playing) ?? false;
       if (activity === 'vod' && buffering && worker && this.core.raw.refresh_due?.(source.refresh_hours, lastMs, now, false)) nextCheckMs = Math.min(nextCheckMs, 5000);
       const attempt = attempts[source.id];
@@ -944,14 +942,14 @@ export class App implements Ctx {
     }
     const notesAttempt = this.store.load<{ last: number; failures: number }>('imdb_attempt', { last: 0, failures: 0 });
     const notesRetry = this.core.raw.refresh_retry_due?.(24, notesAttempt.last || undefined, notesAttempt.failures, now) ?? false;
-    const notesDue = notesRetry && (this.core.raw.maintenance_notes_due?.(meta.auto, this.imdb.hasResume() ? 0 : meta.updatedAt * 1000, this.imdb.hasResume() ? 0 : meta.checkedAt * 1000, Date.now(), activity, idleMs, buffering, true, worker) ?? false);
-    if (activity === 'menu' && idleMs < 180_000 && this.core.raw.maintenance_notes_due?.(meta.auto, meta.updatedAt * 1000, meta.checkedAt * 1000, Date.now(), activity, 180_000, false, true, worker)) retryIdle = true;
+    const notesDue = notesRetry && (this.core.raw.maintenance_notes_due?.(meta.auto, this.imdb.hasResume() ? 0 : meta.updatedAt * 1000, this.imdb.hasResume() ? 0 : meta.checkedAt * 1000, Date.now(), activity, idleMs, buffering, false, worker) ?? false);
+    if (activity === 'menu' && idleMs < 180_000 && this.core.raw.maintenance_notes_due?.(meta.auto, meta.updatedAt * 1000, meta.checkedAt * 1000, Date.now(), activity, 180_000, false, false, worker)) retryIdle = true;
     if (meta.auto && this.imdb.hasResume() && activity === 'menu' && idleMs < 180_000) retryIdle = true;
     // itens novos ainda sem conferência (marca vencida ou playlist mudou): volta quando o menu ficar ocioso
     if ((meta.auto || this.tmdb.meta.auto) && !this.maintenanceFresh() && activity === 'menu' && idleMs < 180_000) retryIdle = true;
     if (this.tmdb.meta.auto && this.tmdb.hasResume() && activity === 'menu' && idleMs < 180_000) retryIdle = true;
     // Casamento de títulos e conferência de capas só rodam quando a playlist mudou (ou a marca venceu).
-    const queueDue = (!this.maintenanceFresh() || this.imdb.hasResume()) && notesRetry && (this.core.raw.maintenance_notes_due?.(meta.auto, 0, 0, now, activity, idleMs, buffering, true, worker) ?? false);
+    const queueDue = (!this.maintenanceFresh() || this.imdb.hasResume()) && notesRetry && (this.core.raw.maintenance_notes_due?.(meta.auto, 0, 0, now, activity, idleMs, buffering, false, worker) ?? false);
     if (dueSources.length || notesDue || queueDue || (this.tmdb.meta.auto && this.tmdb.hasResume() && activity === 'menu' && idleMs >= 180_000)) void this.runMaintenance(dueSources, notesDue, queueDue);
     if (retryIdle) nextCheckMs = Math.min(nextCheckMs, Math.max(1000, 180_000 - idleMs));
     this.autoRefreshTimer = window.setTimeout(() => {
@@ -1032,10 +1030,7 @@ export class App implements Ctx {
       this.autoRefresh(this.store.load<SourceRecord[]>('sources', []));
       this.epg.maintainNative();
     }
-    if (!playing && this.deferredLists.size) {
-      for (const id of this.deferredLists) this.dispatch({ type: 'refresh_source', id });
-      this.deferredLists.clear();
-    }
+    if (!playing && this.deferredLists.size) this.resumeDeferredLists();
     this.wasWatching = playing;
     if (playerOpen) {
       this.wishlist?.dismiss();
@@ -1221,13 +1216,30 @@ export class App implements Ctx {
     this.refresh();
   }
 
+  /** Before a video or a recording connects: every download in the background lets go of the provider first. */
+  private holdForConnection(): Promise<void> | undefined {
+    this.epg.holdForPlayback();
+    return this.loader.interruptForPlayback();
+  }
+
+  private resumeDeferredLists(): void {
+    const pending = Array.from(this.deferredLists);
+    this.deferredLists.clear();
+    const saved = this.store.load<SourceRecord[]>('sources', []);
+    for (const [id, manual] of pending) {
+      const source = saved.find(item => item.id === id);
+      if (manual) this.dispatch({ type: 'refresh_source', id });
+      else if (source) void this.exec.fetchSource(source, false);
+    }
+  }
+
   /** Durante a gravação sem assistir nenhuma lista é baixada: o pedido fica para quando ela terminar. */
   private executeUnlessRecording(action: Record<string, unknown>, fx: Effect[]): void {
     if (!(this.recorder?.isBlockingPlayback() ?? false)) { this.exec.execute(fx); return; }
     if (action.type === 'refresh_source' || action.type === 'add_source') this.toast(tr('update.deferred'));
     this.exec.execute(fx.filter((effect) => {
       if (effect.type !== 'fetch_source') return true;
-      this.deferredLists.add((effect as unknown as { source: { id: string } }).source.id);
+      this.deferredLists.set((effect as unknown as { source: { id: string } }).source.id, true);
       return false;
     }));
   }

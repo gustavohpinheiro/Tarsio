@@ -637,11 +637,6 @@ export class SettingsScreen extends MainScreen {
             color: { yellow: () => this.removeSource(s.id, s.name) },
           });
         }
-        rows.push({ label: tr('set.refresh_limit'), value: tr('set.refresh_limit_value', this.ctx.prefs().refreshLimitKiBps ?? 512), run: () => {
-          this.ctx.modal.choose<number>(tr('set.refresh_limit'), [128, 256, 512, 1024, 2048].map(n => ({ label: tr('set.refresh_limit_value', n), value: n })), n => {
-            this.ctx.savePrefs({ refreshLimitKiBps: n }); this.refresh();
-          });
-        } });
         if (snap.sources.length > 0) rows.push({
           label: tr('set.refresh_all'),
           run: () => { for (const source of enabledOnly(snap.sources, this.ctx.core.raw)) this.ctx.dispatch({ type: 'refresh_source', id: source.id }); },

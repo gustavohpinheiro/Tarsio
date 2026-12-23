@@ -81,3 +81,23 @@ it('o reprodutor segura os downloads antes de abrir o vídeo, também na prévia
   expect(order).toEqual(['hold', 'open', 'hold', 'open']);
   player.stopAll();
 });
+
+it('o vídeo só abre depois que os downloads de fundo soltam o provedor', async () => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const adapter = { name: 'fake', on: () => {}, setAspect: vi.fn(), setRect: vi.fn(), position: () => 0, duration: () => 0, stop: vi.fn(),
+    open: vi.fn(async () => {}) };
+  const req = { url: 'http://h.invalid/live/u/p/1.ts', headers: {} };
+  const core = { raw: {}, playbackRequest: () => req, item: () => ({ id: 'a', kind: 'live', name: 'A' }),
+    snapshot: () => ({ settings: { buffer_ms: 2500, audio_passthrough: false } }) };
+  const deps = { adapter, core, net: { playbackUrl: (url: string) => url }, toScreen: (r: unknown) => r, nowSec: () => 0,
+    resume: { setLastLive: vi.fn(), get: () => undefined }, altServers: () => ({ servers: {}, hosts: {} }),
+    beforeStream: () => held } as unknown as PlaybackDeps;
+  const player = new PlaybackController(deps);
+  player.play(1, req.url, {}, 'a');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(adapter.open).not.toHaveBeenCalled();
+  release();
+  await vi.waitFor(() => expect(adapter.open).toHaveBeenCalledTimes(1));
+  player.stopAll();
+});

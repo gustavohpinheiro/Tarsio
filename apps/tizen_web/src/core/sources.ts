@@ -77,10 +77,8 @@ export interface LoaderDeps {
   backgroundTestLegacy?: boolean;
   /** O parser já está isolado e pode usar blocos maiores. */
   offThread?: boolean;
-  refreshControl?: () => { paused: boolean; bytesPerSecond: number; allowDuringPlayback: boolean };
+  refreshControl?: () => { paused: boolean };
   beforeNetworkRead?: () => Promise<void>;
-  beforeNetworkChunk?: (bytes: number) => Promise<void>;
-  requireNetworkStream?: () => boolean;
   onCatalogPrepared?: (prepared: PreparedCatalog) => void;
   shouldPrepareCatalog?: () => boolean;
 }
@@ -114,6 +112,19 @@ function raceAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
+/** One list update. Its network phase can be stopped so that a video gets the only connection to the provider. */
+interface ListDownload {
+  stop: AbortController;
+  /** Nothing else will be requested: whatever is left is local work and is not interrupted. */
+  done: boolean;
+  worker?: WorkerRpc;
+  /** Settles when the Worker that downloads this list has let go. */
+  released?: Promise<void>;
+}
+const newDownload = (): ListDownload => ({ stop: new AbortController(), done: false });
+/** How long the video waits for a Worker to confirm it stopped downloading before the Worker is terminated. */
+const WORKER_STOP_MS = 1000;
+
 export class SourceLoader {
   /** Fontes carregadas na sessão (para resolver credenciais ao buscar `get_series_info`). */
   private records = new Map<string, SourceRecord>();
@@ -146,9 +157,39 @@ export class SourceLoader {
     if (this.d.isCancelled?.()) throw new DOMException('Cancelado', 'AbortError');
   }
 
-  private async waitUntilIdle(current?: () => boolean): Promise<void> {
+  private async waitUntilIdle(current?: () => boolean, download?: ListDownload): Promise<void> {
     this.checkCancelled();
-    while (this.d.isPlaying?.()) { if (current && !current()) throw new Error('geração alterada'); await new Promise<void>((resolve) => setTimeout(resolve, 250)); this.checkCancelled(); }
+    // While a download is still needed the wait also covers a video that is about to connect.
+    const network = download && !download.done ? download : undefined;
+    for (;;) {
+      if (network?.stop.signal.aborted) throw new Error('maintenance_deferred');
+      if (!(this.d.isPlaying?.() || (network && Date.now() < this.holdUntil))) return;
+      if (current && !current()) throw new Error('geração alterada');
+      await new Promise<void>((resolve) => setTimeout(resolve, 250));
+      this.checkCancelled();
+    }
+  }
+
+  private downloads = new Set<ListDownload>();
+  private holdUntil = 0;
+
+  /**
+   * Called before a video (or a recording) connects: stops every list still downloading, which then ends with
+   * `maintenance_deferred`. Returns a promise only when there is a Worker to wait for.
+   */
+  interruptForPlayback(): Promise<void> | undefined {
+    this.holdUntil = Date.now() + 3000;
+    const workers: Promise<void>[] = [];
+    for (const download of this.downloads) {
+      if (download.done) continue;
+      download.stop.abort();
+      const { worker, released } = download;
+      if (!worker || !released) continue;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const deadline = new Promise<void>(resolve => { timer = setTimeout(() => { worker.close(); resolve(); }, WORKER_STOP_MS); });
+      workers.push(Promise.race([released, deadline]).then(() => clearTimeout(timer)));
+    }
+    return workers.length ? Promise.all(workers).then(() => undefined) : undefined;
   }
 
   /** Compara em lotes pequenos e cede o navegador antes de continuar. */
@@ -1161,19 +1202,25 @@ export class SourceLoader {
   }
 
   /** O Worker prepara e persiste a geração; esta instância só a adota após o manifesto completo. */
-  private async refreshInWorker(source: SourceRecord, manual: boolean, checkCurrent: () => void): Promise<{ live: number; vod: number; series: number } | null> {
+  private async refreshInWorker(source: SourceRecord, manual: boolean, checkCurrent: () => void, download: ListDownload): Promise<{ live: number; vod: number; series: number } | null> {
     if (!this.d.backgroundCore || source.kind !== 'm3u_url') return null;
     this.backgroundPreparing.add(source.id);
-    try { return await this.prepareInWorker(source, manual, checkCurrent); }
-    finally { this.backgroundPreparing.delete(source.id); }
+    let release!: () => void;
+    download.released = new Promise<void>(resolve => { release = resolve; });
+    try { return await this.prepareInWorker(source, manual, checkCurrent, download); }
+    finally { download.worker = undefined; download.released = undefined; this.backgroundPreparing.delete(source.id); release(); }
   }
 
-  private async prepareInWorker(source: SourceRecord, manual: boolean, checkCurrent: () => void): Promise<{ live: number; vod: number; series: number } | null> {
-    if (manual || !this.d.refreshControl?.().allowDuringPlayback) await this.waitUntilIdle();
+  private async prepareInWorker(source: SourceRecord, manual: boolean, checkCurrent: () => void, download: ListDownload = newDownload()): Promise<{ live: number; vod: number; series: number } | null> {
+    await this.waitUntilIdle(undefined, download);
     const pendingWrite = this.pendingParsed.delete(source.id);
     await this.parsedWrites.get(source.id);
     checkCurrent();
     const cancel = new AbortController();
+    let deferred = false;
+    const interrupt = () => { deferred = true; cancel.abort(); };
+    download.stop.signal.addEventListener('abort', interrupt, { once: true });
+    if (download.stop.signal.aborted) interrupt();
     const pauseDuringInit = () => { if (!manual && this.d.refreshControl?.().paused) cancel.abort(); };
     pauseDuringInit();
     const initTimer = !manual && this.d.refreshControl ? setInterval(pauseDuringInit, 200) : undefined;
@@ -1186,17 +1233,17 @@ export class SourceLoader {
       throw error;
     } finally { if (initTimer !== undefined) clearInterval(initTimer); }
     if (!worker) { if (pendingWrite) this.pendingParsed.add(source.id); recordTiming('worker.fallback', 0); return null; }
+    download.worker = worker;
     this.backgroundWorkers.set(source.id, worker);
     this.backgroundCancels.set(source.id, cancel);
-    let deferred = false;
     let earlyPublished = false;
     const updateControl = () => {
       const control = this.d.refreshControl?.();
       if (!control) return;
-      if (earlyPublished) worker.setRefreshControl(control.paused || !!this.d.isPlaying?.(), control.bytesPerSecond);
+      if (earlyPublished) worker.setRefreshControl(control.paused || !!this.d.isPlaying?.());
       else if (!manual) {
         if (control.paused) { deferred = true; cancel.abort(); }
-        else worker.setRefreshControl(false, control.bytesPerSecond);
+        else worker.setRefreshControl(false);
       }
     };
     const controlTimer = this.d.refreshControl ? setInterval(updateControl, 200) : undefined;
@@ -1240,6 +1287,7 @@ export class SourceLoader {
         return allowed;
       });
       worker.subscribeProgress(event => {
+        if (event.stage === 'parse') download.done = true; // the list arrived; only local work is left
         if (event.stage === 'download' || event.stage === 'parse') this.status({ phase: event.stage, sourceId: source.id, message: source.name, ...(event.percent > 0 ? { loaded: event.percent, total: 100 } : event.percent < 0 ? { loaded: -event.percent } : {}) });
       });
       try {
@@ -1270,6 +1318,7 @@ export class SourceLoader {
         metadata: { warnings: number; epg_urls: string[]; provider_epg_url?: string | null } | null;
         news: NewsBatch[]; hosts?: string[]; unchanged?: boolean; http?: Record<string, SourceHttpState>;
       }>('refresh', [source, manual, mayPublishEarly], { signal: cancel.signal, waitForCancel: true }));
+      download.done = true;
       checkCurrent();
       if (earlyAdoption) await earlyAdoption;
       if (!earlyPublished && baseline !== undefined && this.d.core.raw.parsed_cache_epoch?.() !== baseline) throw new Error('catálogo alterado durante atualização');
@@ -1376,7 +1425,7 @@ export class SourceLoader {
       const control = this.d.refreshControl?.();
       if (control) {
         if (control.paused) cancel.abort();
-        else worker.setRefreshControl(false, control.bytesPerSecond);
+        else worker.setRefreshControl(false);
       }
     };
     const controlTimer = this.d.refreshControl ? setInterval(updateControl, 200) : undefined;
@@ -1419,10 +1468,6 @@ export class SourceLoader {
     }
   }
 
-  canAutoRunDuringPlayback(source: SourceRecord): boolean {
-    return !!this.d.backgroundCore && source.kind === 'm3u_url' && this.d.refreshControl?.().allowDuringPlayback === true;
-  }
-
   /** Baixa/lê a fonte, atualiza o núcleo e (se houver) o EPG. */
   async refresh(source: SourceRecord, manual = true): Promise<{ live: number; vod: number; series: number }> {
     return this.counted(() => this.refreshWithFallback(source, manual));
@@ -1433,17 +1478,23 @@ export class SourceLoader {
 
   /** Tenta o alternativo; se falhar (e não foi cancelamento/remoção), tenta o principal depois, nunca em paralelo. */
   private async refreshWithFallback(source: SourceRecord, manual: boolean): Promise<{ live: number; vod: number; series: number }> {
-    try { return await this.refreshCatalog(source, manual); }
-    catch (e) {
-      const stop = this.d.isCancelled?.() || (e instanceof Error && (e.message === 'source_removed' || e.name === 'AbortError'));
-      if (stop || !this.alt(source) || this.altBypass.has(source.id)) throw e;
-      this.altBypass.add(source.id);
-      try { return await this.refreshCatalog(source, manual); }
-      finally { this.altBypass.delete(source.id); }
-    }
+    const download = newDownload();
+    // A file chosen by the user is read from storage: there is no connection to stop.
+    download.done = source.kind === 'm3u_file';
+    this.downloads.add(download);
+    try {
+      try { return await this.refreshCatalog(source, manual, download); }
+      catch (e) {
+        const stop = this.d.isCancelled?.() || (e instanceof Error && (e.message === 'source_removed' || e.message === 'maintenance_deferred' || e.name === 'AbortError'));
+        if (stop || !this.alt(source) || this.altBypass.has(source.id)) throw e;
+        this.altBypass.add(source.id);
+        try { return await this.refreshCatalog(source, manual, download); }
+        finally { this.altBypass.delete(source.id); }
+      }
+    } finally { this.downloads.delete(download); }
   }
 
-  private async refreshCatalog(source: SourceRecord, manual: boolean): Promise<{ live: number; vod: number; series: number }> {
+  private async refreshCatalog(source: SourceRecord, manual: boolean, download: ListDownload): Promise<{ live: number; vod: number; series: number }> {
     if (this.cacheLoading) await this.cacheLoading;
     if (this.dailyRatings) await this.dailyRatings;
     const generation = this.removed.get(source.id) ?? 0;
@@ -1465,9 +1516,9 @@ export class SourceLoader {
     const compression = new TimingSamples();
     let networkWait = 0;
     try {
-      if (source.kind === 'xtream') return await this.refreshXtream(source, ua, manual, checkCurrent);
+      if (source.kind === 'xtream') return await this.refreshXtream(source, ua, manual, checkCurrent, download);
 
-      const backgroundResult = await this.refreshInWorker(source, manual, checkCurrent);
+      const backgroundResult = await this.refreshInWorker(source, manual, checkCurrent, download);
       if (backgroundResult) return backgroundResult;
       this.status({ phase: 'download', sourceId: id, message: source.name });
       const engine = this.d.core.raw;
@@ -1502,12 +1553,14 @@ export class SourceLoader {
         if (!this.d.offThread && engine.load_m3u_begin_bounded) engine.load_m3u_begin_bounded(id, this.baseOf(source), slice);
         else engine.load_m3u_begin(id, this.baseOf(source));
       };
+      const idle = () => this.waitUntilIdle(undefined, download);
+      const signal = this.d.cancelSignal?.() ?? download.stop.signal;
       const reserve = async () => {
         if (this.d.offThread || !engine.load_m3u_reserve_begin || !engine.load_m3u_reserve_step) return;
         engine.load_m3u_reserve_begin();
         let done = false;
         while (!done) {
-          await this.waitUntilIdle();
+          await idle();
           checkCurrent();
           done = engine.load_m3u_reserve_step(256);
           if (!done) await tick();
@@ -1523,11 +1576,11 @@ export class SourceLoader {
         const head = new Uint8Array(262144);
         let hn = 0;
         try {
-          await this.waitUntilIdle();
+          await idle();
           await timeAsync('update.download_and_parse', () => this.d.net.fetchStream(applyAltServer(source.url, this.alt(source)), {
-            timeoutMs: 60_000, signal: this.d.cancelSignal?.(), userAgent: ua, headers, onResponse: response, allowNotModified: !!valid,
+            timeoutMs: 60_000, signal, userAgent: ua, headers, onResponse: response, allowNotModified: !!valid,
             maxBytes: MAX_DECODED_M3U,
-            beforeRead: this.d.beforeNetworkRead, requireStream: this.d.requireNetworkStream,
+            beforeRead: this.d.beforeNetworkRead,
             onNetworkWait: timingsEnabled() ? ms => { networkWait += ms; } : undefined,
             onProgress: (loaded, total) => this.status({ phase: 'download', sourceId: id, message: source.name, loaded, total }),
           }, async (chunk) => {
@@ -1538,16 +1591,16 @@ export class SourceLoader {
             const n = Math.min(head.length - hn, chunk.length);
             if (n > 0) { head.set(chunk.subarray(0, n), hn); hn += n; }
             for (let offset = 0; offset < chunk.length; offset += slice) {
-              await this.waitUntilIdle();
+              await idle();
               checkCurrent();
               const part = chunk.subarray(offset, offset + slice);
-              await this.d.beforeNetworkChunk?.(part.length);
               fingerprint.push(part);
               if (!deferredParse) pushes.sample(() => engine.load_m3u_push(part));
               compression.sample(() => packer.push(part));
               await tick();
             }
           }));
+          download.done = true;
           if (valid && (status === 304 || fingerprint.value() === valid.fingerprint)) {
             packer.abort(); finished = true; engine.abort_source_staging?.();
             return unchanged();
@@ -1600,12 +1653,14 @@ export class SourceLoader {
           fromUpload = !!up;
           bytes = up ?? await this.d.net.fetchBytes(this.d.net.devFileUrl(source.url), { timeoutMs: 120_000 });
         } else {
+          await idle();
           bytes = await timeAsync('update.download', () => this.d.net.fetchBytes(applyAltServer(source.url, this.alt(source)), {
-            timeoutMs: 60_000, signal: this.d.cancelSignal?.(), userAgent: ua, headers, onResponse: response, allowNotModified: !!valid,
+            timeoutMs: 60_000, signal, userAgent: ua, headers, onResponse: response, allowNotModified: !!valid,
             maxBytes: MAX_DECODED_M3U,
             onProgress: (loaded, total) => this.status({ phase: 'download', sourceId: id, message: source.name, loaded, total }),
           }));
         }
+        download.done = true;
         if (source.kind === 'm3u_url') {
           for (let offset = 0; offset < bytes.length; offset += slice) {
             fingerprint.push(bytes.subarray(offset, offset + slice));
@@ -1678,6 +1733,13 @@ export class SourceLoader {
       }
       for (const key of pendingNews) void this.d.blobs.delete(key);
       this.d.core.raw.abort_source_staging?.();
+      // Stopped for a video: nothing failed, the whole update runs again later.
+      const interrupted = !(e instanceof Error && e.message === 'source_removed')
+        && ((download.stop.signal.aborted && !download.done) || (e instanceof Error && e.message === 'maintenance_deferred'));
+      if (interrupted) {
+        this.status({ phase: 'idle', sourceId: id, message: source.name });
+        throw new Error('maintenance_deferred');
+      }
       if (!this.d.isCancelled?.() && !(e instanceof Error && e.message === 'source_removed')) await this.waitUntilIdle();
       if (e instanceof Error && e.message === 'source_removed') {
         void this.d.blobs.delete(`playlist:${id}`);
@@ -1707,7 +1769,11 @@ export class SourceLoader {
     return count;
   }
 
-  private async refreshXtream(s: SourceRecord, ua?: string, manual = true, checkCurrent: () => void = () => undefined) {
+  private async refreshXtream(s: SourceRecord, ua?: string, manual = true, checkCurrent: () => void = () => undefined, download: ListDownload = newDownload()) {
+    const idle = () => this.waitUntilIdle(undefined, download);
+    const signal = this.d.cancelSignal?.() ?? download.stop.signal;
+    await idle();
+    checkCurrent();
     const acc = this.account(s);
     const url = (action: string | null, extra: Record<string, string> = {}) =>
       this.d.core.xtreamUrl(acc.base, acc.user, acc.pass, action, extra);
@@ -1715,6 +1781,7 @@ export class SourceLoader {
     const auth = await this.d.net.fetchJson<{ user_info?: { auth?: number | string | boolean; status?: string; exp_date?: string | number | null; active_cons?: string | number; max_connections?: string | number } }>(url(null), {
       userAgent: ua,
       timeoutMs: 30_000,
+      signal,
     });
     const info = auth.user_info;
     const number = (value: unknown): number | undefined => { const n = Number(value); return value !== null && value !== undefined && value !== '' && Number.isFinite(n) ? n : undefined; };
@@ -1748,7 +1815,9 @@ export class SourceLoader {
       for (const part of XTREAM_PARTS) {
         checkCurrent();
         this.status({ phase: 'download', sourceId: s.id, message: `${s.name} (${part.kind})` });
-        const cats = await this.d.net.fetchText(url(part.cats), { userAgent: ua, timeoutMs: 60_000, maxBytes: MAX_DECODED_JSON });
+        const lastPart = part === XTREAM_PARTS[XTREAM_PARTS.length - 1];
+        await idle();
+        const cats = await this.d.net.fetchText(url(part.cats), { userAgent: ua, timeoutMs: 60_000, maxBytes: MAX_DECODED_JSON, signal });
         const key = `xtream:${s.id}:stage:${nonce}:${part.kind}`;
         if (typeof this.d.net.fetchStream === 'function' && raw.xtream_stage_chunk) {
           const pageKeys: string[] = [];
@@ -1766,7 +1835,7 @@ export class SourceLoader {
             cacheBytes = 0;
           };
           const stream = new XtreamJsonBatchStream(async (batch, last) => {
-            await this.waitUntilIdle(); checkCurrent();
+            await idle(); checkCurrent();
             const result = JSON.parse(raw.xtream_stage_chunk!(acc.base, acc.user, acc.pass, part.kind, first ? cats : '[]', batch, last)) as { items: number };
             first = false;
             totals[part.kind] += result.items;
@@ -1777,27 +1846,31 @@ export class SourceLoader {
             }
             if (last) await flushCachePage();
           });
+          await idle();
           await this.d.net.fetchStream(url(part.items), {
             userAgent: ua,
             timeoutMs: 120_000,
             maxBytes: MAX_DECODED_JSON,
-            signal: this.d.cancelSignal?.(),
+            signal,
             onProgress: (loaded, total) => this.status({ phase: 'download', sourceId: s.id, message: `${s.name} (${part.kind})`, loaded, total }),
           }, async (chunk) => {
             checkCurrent();
             await stream.push(chunk);
           });
+          if (lastPart) download.done = true;
           this.status({ phase: 'parse', sourceId: s.id, message: `${s.name} (${part.kind})` });
-          await this.waitUntilIdle();
+          await idle();
           checkCurrent();
           await stream.finish();
           await this.d.blobs.put(key, enc(JSON.stringify({ cats })));
         } else {
           manifest[part.kind] = key;
-          const items = await this.d.net.fetchText(url(part.items), { userAgent: ua, timeoutMs: 120_000, maxBytes: MAX_DECODED_JSON });
+          await idle();
+          const items = await this.d.net.fetchText(url(part.items), { userAgent: ua, timeoutMs: 120_000, maxBytes: MAX_DECODED_JSON, signal });
+          if (lastPart) download.done = true;
           this.status({ phase: 'parse', sourceId: s.id, message: `${s.name} (${part.kind})` });
           await nextFrame();
-          await this.waitUntilIdle();
+          await idle();
           checkCurrent();
           totals[part.kind] = await this.stageXtreamPart(acc, part.kind, cats, items, checkCurrent);
           await this.d.blobs.put(key, enc(JSON.stringify({ cats, items })));
