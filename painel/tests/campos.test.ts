@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
+/** O erro de preenchimento aparece no campo, não no topo da página. */
+
+import { createRequire } from 'node:module';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { addTvDevice, createAccountFromPanel, type WasmCore } from '../src/api';
+import { setLang, t } from '../src/i18n';
+import { render, setWasmForTest, state } from '../src/main';
+import { clearFieldErrors, resetSession, type Page } from '../src/state';
+import { MockEl } from './fake-dom';
+import { makeRelayBackend } from './relay-backend';
+
+const { Engine } = createRequire(import.meta.url)('./wasm-node/iptv_wasm.js');
+
+afterEach(() => {
+  setWasmForTest(null);
+  resetSession();
+  state.banner = null;
+  vi.unstubAllGlobals();
+});
+
+async function open() {
+  vi.stubGlobal('fetch', makeRelayBackend().fetchMock);
+  const root = new MockEl('div');
+  const focused: string[] = [];
+  vi.stubGlobal('document', {
+    documentElement: { lang: 'pt' },
+    getElementById: (id: string) => {
+      if (id === 'app') return root;
+      const found = root.findAll((e) => e.attrs.id === id)[0];
+      return found ? Object.assign(found, { focus: () => focused.push(id) }) : null;
+    },
+    createElement: (tag: string) => new MockEl(tag),
+    createTextNode: (text: string) => ({ textContent: text }),
+  });
+  setLang('pt');
+  const wasm: WasmCore = new Engine();
+  setWasmForTest(wasm);
+  const { session } = await createAccountFromPanel(wasm, 'https://relay.invalid', 'ana', 'estrela verde ponte lago');
+  await addTvDevice(wasm, session, 'Sala');
+  state.session = session;
+  const submit = async (page: Page) => {
+    state.page = page;
+    clearFieldErrors();
+    await render();
+    for (const fn of root.findAll((e) => e.tagName === 'FORM')[0].listeners.submit) (fn as (e: unknown) => void)({ preventDefault() {} });
+    await new Promise((r) => setTimeout(r, 30));
+    await render();
+  };
+  const invalidIds = () => root.findAll((e) => e.attrs['aria-invalid'] === 'true').map((e) => e.attrs.id);
+  return { root, focused, submit, invalidIds };
+}
+
+describe('Erros de preenchimento', () => {
+  it('marks the first field to fix and focuses it, with no banner', async () => {
+    const ctx = await open();
+    const cases: [Page, Record<string, string>, string, string][] = [
+      ['lists', {}, 'f-list-name', 'list.need_name'],
+      ['lists', { 'list.name': 'Casa', 'list.url': 'exemplo' }, 'f-list-url', 'list.bad_url'],
+      ['profiles', {}, 'f-profile-name', 'profile.need_name'],
+      ['account', { 'acc.pw': 'curta' }, 'f-acc-pw', 'auth.weak'],
+    ];
+    for (const [page, form, id, message] of cases) {
+      state.form = { ...form };
+      ctx.focused.length = 0;
+      await ctx.submit(page);
+      expect(ctx.focused, message).toContain(id);
+      expect(state.banner).toBeNull();
+    }
+    state.form = {};
+    state.page = 'profiles';
+    clearFieldErrors();
+    await render();
+    for (const fn of ctx.root.findAll((e) => e.tagName === 'FORM')[0].listeners.submit) (fn as (e: unknown) => void)({ preventDefault() {} });
+    await render();
+    expect(ctx.invalidIds()).toEqual(['f-profile-name']);
+    expect(ctx.root.findAll((e) => e.textContent === t('profile.need_name'))).toHaveLength(1);
+  });
+});

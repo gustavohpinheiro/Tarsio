@@ -6,6 +6,7 @@
 import { refreshPanelSession, type DrawerHistoryEntry, type PanelSession, type WasmCore } from './api';
 import type { Announcement } from './announcements';
 import { hasText, t } from './i18n';
+import { fieldErrors } from './ui';
 
 export type AuthTab = 'signin' | 'create' | 'recover';
 export type Page = 'tvs' | 'lists' | 'profiles' | 'transfer' | 'account' | 'history' | 'privacy';
@@ -27,6 +28,8 @@ export const state: {
   /** Muda a cada saída: o que uma ação iniciada antes devolver é descartado. */
   epoch: number;
   addingTv: boolean;
+  /** Campo a focar no próximo desenho, depois de um erro nele. */
+  focusField: string | null;
   /** Valores dos formulários, para não se perderem quando a tela é redesenhada. */
   form: Record<string, string>;
   remember: boolean;
@@ -43,6 +46,7 @@ export const state: {
   busy: null,
   epoch: 0,
   addingTv: false,
+  focusField: null,
   form: {},
   remember: false,
   rememberSupported: false,
@@ -69,6 +73,20 @@ export function setBanner(kind: 'ok' | 'err', err: unknown): void {
   state.banner = { kind, text: kind === 'ok' ? String(err) : errorText(err) };
 }
 
+export function clearFieldErrors(): void {
+  for (const key of Object.keys(fieldErrors)) delete fieldErrors[key];
+  state.focusField = null;
+}
+
+/** Erro de preenchimento: aparece sob o campo, que recebe o foco. */
+export function invalid(key: string, message: string): void {
+  clearFieldErrors();
+  fieldErrors[key] = t(message);
+  state.focusField = key;
+  state.banner = null;
+  rerender();
+}
+
 /** Executa uma ação que fala com o servidor, mostrando o andamento e o resultado. */
 export async function run(label: string, action: (alive: () => boolean) => Promise<string | void>): Promise<void> {
   if (state.busy) return;
@@ -76,6 +94,7 @@ export async function run(label: string, action: (alive: () => boolean) => Promi
   const alive = (): boolean => state.epoch === epoch;
   state.busy = label;
   state.banner = null;
+  clearFieldErrors();
   rerender();
   try {
     const done = await action(alive);
@@ -120,12 +139,14 @@ export function resetSession(): void {
   state.addingTv = false;
   state.history = { items: [], loading: false };
   state.remember = false;
+  clearFieldErrors();
 }
 
 export function go(page: Page): void {
   state.page = page;
   state.banner = null;
   state.addingTv = false;
+  clearFieldErrors();
   rerender();
   if (typeof document !== 'undefined') document.getElementById('page-title')?.focus?.();
 }

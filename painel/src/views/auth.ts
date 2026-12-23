@@ -14,7 +14,7 @@ import {
 } from '../api';
 import { t } from '../i18n';
 import { forgetSession, rememberSession } from '../remember';
-import { go, rerender, run, setBanner, state, type AuthTab } from '../state';
+import { clearFieldErrors, go, invalid, rerender, run, setBanner, state, type AuthTab } from '../state';
 import { button, field, h, segmented } from '../ui';
 import { announcements, banner, brand, languagePicker, mascotUrl } from './common';
 
@@ -56,16 +56,14 @@ function submit(wasm: WasmCore, relayUrl: string): void {
   const username = (state.form['auth.user'] || '').trim();
   const password = state.form['auth.pw'] || '';
   const code = (state.form['auth.code'] || '').trim();
-  const fail = (key: string): void => {
-    setBanner('err', new Error(key));
-    rerender();
-  };
   if (!relayUrl) return;
-  if (!username || !password || (tab === 'recover' && !code)) return fail('auth.missing');
+  if (tab === 'recover' && !code) return invalid('auth.code', 'auth.field_missing');
+  if (!username) return invalid('auth.user', 'auth.field_missing');
+  if (!password) return invalid('auth.pw', 'auth.field_missing');
   if (tab !== 'signin') {
-    if (password !== (state.form['auth.pw2'] || '')) return fail('auth.mismatch');
     const strength = JSON.parse(wasm.account_password_strength(password, username)) as PasswordStrength;
-    if (!strength.accepted) return fail('auth.weak');
+    if (!strength.accepted) return invalid('auth.pw', 'auth.weak');
+    if (password !== (state.form['auth.pw2'] || '')) return invalid('auth.pw2', 'auth.mismatch');
   }
   const remember = state.rememberSupported && state.remember;
   void run(t(`auth.working_${tab}`), async (alive) => {
@@ -82,7 +80,12 @@ function submit(wasm: WasmCore, relayUrl: string): void {
     } catch (e) {
       // Na recuperação, "conta não encontrada" significa código errado.
       if (tab === 'recover' && e instanceof Error && !e.message.startsWith('account.') && e.message !== 'auth.rate_limit') {
-        throw new Error('auth.bad_code');
+        if (alive()) invalid('auth.code', 'auth.bad_code');
+        return;
+      }
+      if (tab === 'signin' && e instanceof Error && e.message === 'auth.invalid_cred') {
+        if (alive()) invalid('auth.pw', 'auth.invalid_cred');
+        return;
       }
       throw e;
     }
@@ -94,6 +97,7 @@ function authForm(wasm: WasmCore, relayUrl: string): HTMLElement {
   const pick = (value: string): void => {
     state.authTab = value as AuthTab;
     state.banner = null;
+    clearFieldErrors();
     delete state.form['auth.pw'];
     delete state.form['auth.pw2'];
     rerender();

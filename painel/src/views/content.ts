@@ -23,7 +23,7 @@ import {
   type WasmCore,
 } from '../api';
 import { t } from '../i18n';
-import { errorText, go, reloadAfterConflict, rerender, run, setBanner, state } from '../state';
+import { errorText, go, invalid, reloadAfterConflict, rerender, run, state } from '../state';
 import { button, confirmDialog, emptyState, field, h, icon, segmented, selectField } from '../ui';
 import { mascotUrl, noTv, pageHead, selectedTv, tvPicker } from './common';
 
@@ -174,12 +174,9 @@ function addSourceForm(wasm: WasmCore, session: PanelSession, dev: AccountDevice
     event.preventDefault();
     const listName = (state.form['list.name'] || '').trim();
     const listUrl = (state.form['list.url'] || '').trim();
-    const problem = !listName || !listUrl ? 'list.need' : !/^https?:\/\/\S+$/i.test(listUrl) ? 'list.bad_url' : '';
-    if (problem) {
-      setBanner('err', new Error(problem));
-      rerender();
-      return;
-    }
+    if (!listName) return invalid('list.name', 'list.need_name');
+    if (!listUrl) return invalid('list.url', 'list.need_url');
+    if (!/^https?:\/\/\S+$/i.test(listUrl)) return invalid('list.url', 'list.bad_url');
     const password = state.form['list.pass'] || '';
     const username = xtream ? (state.form['list.user'] || '').trim() || null : null;
     // O id acompanha a mesma lista entre tentativas: repetir depois de uma falha atualiza, não duplica.
@@ -322,12 +319,8 @@ export function profilesView(wasm: WasmCore, session: PanelSession): HTMLElement
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     const value = (state.form['profile.name'] || '').trim();
-    if (!value) return;
-    if (profiles.some((p) => p.name.trim().toLowerCase() === value.toLowerCase())) {
-      setBanner('err', new Error('profile.exists'));
-      rerender();
-      return;
-    }
+    if (!value) return invalid('profile.name', 'profile.need_name');
+    if (profiles.some((p) => p.name.trim().toLowerCase() === value.toLowerCase())) return invalid('profile.name', 'profile.exists');
     const draft = draftFor(session, dev);
     // recriar o perfil desiste de apagar o antigo de mesmo nome
     const old = pending.find((m) => m.name.trim().toLowerCase() === value.toLowerCase());

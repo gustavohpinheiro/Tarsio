@@ -74,6 +74,9 @@ export function button(
   return el;
 }
 
+/** Erro de cada campo, pela chave do formulário; some quando a pessoa escreve nele. */
+export const fieldErrors: Record<string, string> = {};
+
 /** Campo com rótulo; o valor vive em `store` para sobreviver a redesenhos. */
 export function field(
   store: Record<string, string>,
@@ -85,14 +88,26 @@ export function field(
   const id = 'f-' + key.replace(/\./g, '-');
   const input = h('input', { id, type: 'text', ...attrs });
   input.value = store[key] || '';
+  const problem = fieldErrors[key];
+  const message = problem ? h('p', { class: 'field-error', id: `${id}-error`, text: problem }) : null;
+  if (problem) {
+    input.setAttribute('aria-invalid', 'true');
+    input.setAttribute('aria-describedby', `${id}-error`);
+  }
   input.addEventListener('input', () => {
     store[key] = input.value;
+    if (!fieldErrors[key]) return;
+    delete fieldErrors[key];
+    input.removeAttribute('aria-invalid');
+    input.removeAttribute('aria-describedby');
+    message?.remove();
   });
   const el = h(
     'div',
     { class: 'field' },
     h('label', { for: id, text: label }),
     input,
+    message,
     hint ? h('p', { class: 'hint', text: hint }) : null
   );
   return { el, input };

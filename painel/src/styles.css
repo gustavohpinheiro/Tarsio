@@ -105,6 +105,8 @@ input[type='radio']:checked { border: 6px solid var(--accent); }
 .field > label, legend { font-size: 0.875rem; font-weight: 600; color: var(--muted); }
 legend { margin-bottom: 4px; padding: 0; }
 .hint { font-size: 0.875rem; color: var(--muted); }
+.field-error { font-size: 0.875rem; color: var(--danger-text); }
+input[aria-invalid='true'] { border-color: var(--danger); }
 .check { display: flex; align-items: center; gap: 12px; min-height: 44px; cursor: pointer; }
 .check-block .hint { margin-left: 32px; margin-top: -4px; }
 .switch-line { justify-content: space-between; }

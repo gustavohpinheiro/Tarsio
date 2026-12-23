@@ -15,7 +15,7 @@ import {
   type WasmCore,
 } from '../api';
 import { t } from '../i18n';
-import { formatDate, go, rerender, run, setBanner, state } from '../state';
+import { formatDate, go, invalid, rerender, run, setBanner, state } from '../state';
 import { button, confirmDialog, emptyState, field, h, technicalDetails } from '../ui';
 import { mascotUrl, pageHead, selectedTv } from './common';
 
@@ -125,8 +125,15 @@ function addTvForm(wasm: WasmCore, session: PanelSession): HTMLElement {
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     const value = (state.form['tv.name'] || '').trim();
-    void run(t('common.saving'), async () => {
-      const device = await addTvDevice(wasm, session, value);
+    void run(t('common.saving'), async (alive) => {
+      let device: AccountDevice;
+      try {
+        device = await addTvDevice(wasm, session, value);
+      } catch (e) {
+        if (!(e instanceof Error) || !/^tv\.name_(required|taken)$/.test(e.message)) throw e;
+        if (alive()) invalid('tv.name', e.message);
+        return;
+      }
       state.addingTv = false;
       state.selectedTvId = device.id;
       delete state.form['tv.name'];
