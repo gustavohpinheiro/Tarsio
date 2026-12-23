@@ -14,7 +14,11 @@ export type Page = 'tvs' | 'lists' | 'profiles' | 'transfer' | 'account' | 'hist
 export interface Banner {
   kind: 'ok' | 'err';
   text: string;
-  action?: { label: string; run: () => void };
+  action?: { label: string; run: (event?: MouseEvent) => void };
+  /** O foco vai para a ação no próximo desenho (quem usou o teclado não a perde). */
+  focusAction?: boolean;
+  /** Para o relógio do aviso enquanto ele tiver foco ou ponteiro em cima. */
+  hold?: (source: 'focus' | 'pointer', on: boolean) => void;
   /** Aviso passageiro, visível onde a pessoa estiver. */
   toast?: boolean;
 }
@@ -93,15 +97,25 @@ export function invalid(key: string, message: string): void {
 export const UNDO_MS = 8000;
 
 /** Aviso com "Desfazer", que some sozinho. */
-export function offerUndo(text: string, label: string, undo: () => void): void {
-  const banner: Banner = { kind: 'ok', text, action: { label, run: undo }, toast: true };
-  state.banner = banner;
-  setTimeout(() => {
+export function offerUndo(text: string, label: string, undo: (event?: MouseEvent) => void, focusAction = false): void {
+  const held = new Set<string>();
+  let timer: ReturnType<typeof setTimeout>;
+  const expire = (): void => {
     if (state.banner !== banner) return;
     state.banner = null;
     // só tira o aviso: redesenhar a tela moveria o cursor de quem está digitando
     document.querySelector?.('.banner.toast')?.remove?.();
-  }, UNDO_MS);
+  };
+  const hold = (source: 'focus' | 'pointer', on: boolean): void => {
+    if (on === held.has(source)) return;
+    if (on) held.add(source);
+    else held.delete(source);
+    clearTimeout(timer);
+    if (!held.size) timer = setTimeout(expire, UNDO_MS);
+  };
+  const banner: Banner = { kind: 'ok', text, action: { label, run: undo }, toast: true, focusAction, hold };
+  state.banner = banner;
+  timer = setTimeout(expire, UNDO_MS);
 }
 
 /** Pergunta antes de agir; a resposta só vale se a mesma sessão continuar aberta. */

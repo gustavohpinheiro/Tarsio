@@ -256,24 +256,45 @@ type Favorite = DrawerProfile['favorites'][number];
 const sameFavorite = (a: Favorite, b: Favorite): boolean => a.id === b.id && a.source_id === b.source_id && a.kind === b.kind;
 
 /** Remove na hora e oferece "Desfazer", que devolve o favorito ao mesmo lugar. */
-function removeFavorite(wasm: WasmCore, session: PanelSession, dev: AccountDevice, profileId: string, favorite: Favorite): void {
+function removeFavorite(wasm: WasmCore, session: PanelSession, dev: AccountDevice, profileId: string, favorite: Favorite, byKeyboard: boolean): void {
   const draft = draftFor(session, dev);
   const target = draft.profiles.find((p) => p.id === profileId);
   const index = target ? target.favorites.findIndex((f) => sameFavorite(f, favorite)) : -1;
   if (!target || index < 0) return;
   target.favorites.splice(index, 1);
   target.favorites_cleared = !target.favorites.length;
-  const undo = (): void => {
+
+  // Ainda a mesma conta, tela, TV e perfil, e o favorito continua faltando.
+  const canRestore = (): boolean =>
+    state.session === session &&
+    state.page === 'profiles' &&
+    selectedTv()?.id === dev.id &&
+    Boolean(session.drawers[dev.id]?.payload?.profiles.some((p) => p.id === profileId && !p.favorites.some((f) => sameFavorite(f, favorite))));
+  const undo = (event?: MouseEvent): void => {
+    if (!canRestore()) return;
     const current = draftFor(session, dev);
-    const profile = current.profiles.find((p) => p.id === profileId);
-    if (!profile || profile.favorites.some((f) => sameFavorite(f, favorite))) return;
+    const profile = current.profiles.find((p) => p.id === profileId)!;
     profile.favorites.splice(index, 0, favorite);
     profile.favorites_cleared = false;
-    commit(wasm, session, current, t('del.undone'));
+    let failed = false;
+    void run(t('common.saving'), async () => {
+      try {
+        await saveDrawerPayload(wasm, session, current.device_id, current);
+      } catch (e) {
+        failed = true;
+        throw e;
+      }
+      return t('del.undone');
+    }).then(() => {
+      // O erro já está no aviso; a oferta volta nele, sobre o conteúdo atual.
+      if (!failed || !state.banner || !canRestore()) return;
+      state.banner = { ...state.banner, toast: true, action: { label: t('del.undo'), run: undo }, focusAction: event?.detail === 0 };
+      rerender();
+    });
   };
   void run(t('common.saving'), async (alive) => {
     await saveDrawerPayload(wasm, session, draft.device_id, draft);
-    if (alive()) offerUndo(t('profile.fav_removed', favorite.name || favorite.id), t('del.undo'), undo);
+    if (alive()) offerUndo(t('profile.fav_removed', favorite.name || favorite.id), t('del.undo'), undo, byKeyboard);
   });
 }
 
@@ -321,7 +342,7 @@ function profileCard(wasm: WasmCore, session: PanelSession, dev: AccountDevice, 
               h('span', { class: 'fav-star' }, icon('star')),
               h('span', { class: 'ell', text: fav.name || fav.id }),
               h('span', { class: 'muted small', text: favoriteKind(fav.kind) }),
-              button('', () => removeFavorite(wasm, session, dev, profile.id, fav), {
+              button('', (event) => removeFavorite(wasm, session, dev, profile.id, fav, event?.detail === 0), {
                 kind: 'ghost',
                 icon: 'close',
                 ariaLabel: t('profile.fav_remove', fav.name || fav.id),

@@ -147,9 +147,16 @@ function draw(root: HTMLElement, wasm: WasmCore): void {
   if (state.busy && state.session) {
     root.appendChild(h('div', { class: 'working' }, h('span', { class: 'spinner', 'aria-hidden': 'true' }), h('span', { text: state.busy })));
   }
-  announce(state.busy || state.banner?.text || '');
+  const notice = state.banner;
+  // o leitor de tela precisa saber que há uma ação ("Desfazer", "Tentar de novo")
+  announce(state.busy || (notice?.action ? `${notice.text} ${notice.action.label}` : notice?.text) || '');
   if (focused) document.getElementById(focused)?.focus?.({ preventScroll: true });
   if (state.busy) return;
+  if (state.banner?.focusAction) {
+    state.banner.focusAction = false;
+    // só se o botão que tinha o foco sumiu
+    if (!focused || !document.getElementById(focused)) document.getElementById('banner-action')?.focus?.();
+  }
   if (state.focusField) {
     const input = document.getElementById('f-' + state.focusField.replace(/\./g, '-'));
     state.focusField = null;

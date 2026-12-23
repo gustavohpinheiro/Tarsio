@@ -63,8 +63,8 @@ export function banner(): HTMLElement | null {
     state.banner = null;
     rerender();
   });
-  const { kind, text, action, toast } = state.banner;
-  return h(
+  const { kind, text, action, toast, hold } = state.banner;
+  const el = h(
     'div',
     { class: toast ? `banner ${kind} toast` : `banner ${kind}` },
     icon(kind === 'ok' ? 'check' : 'alert'),
@@ -72,6 +72,15 @@ export function banner(): HTMLElement | null {
     action ? button(action.label, action.run, { id: 'banner-action' }) : null,
     close
   );
+  if (hold) {
+    // O ponteiro pode não estar mais sobre o aviso redesenhado; se estiver, o navegador avisa de novo.
+    hold('pointer', false);
+    el.addEventListener('focusin', () => hold('focus', true));
+    el.addEventListener('focusout', () => hold('focus', false));
+    el.addEventListener('pointerenter', () => hold('pointer', true));
+    el.addEventListener('pointerleave', () => hold('pointer', false));
+  }
+  return el;
 }
 
 export function pageHead(title: string, sub?: string, action?: HTMLElement | null): HTMLElement {

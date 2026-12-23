@@ -231,6 +231,84 @@ describe('Uma TV só', () => {
 });
 
 const pause = (ms = 200) => new Promise((r) => setTimeout(r, ms));
+const fav = (n: string) => ({ source_id: 's', kind: 'live', id: n, name: n });
+
+async function profiles() {
+  const ctx = await open();
+  const session = state.session!;
+  const id = session.index.devices[0].id;
+  const draft = emptyDrawer(id, 'Sala', 1);
+  draft.profiles = [{ id: 'p', name: 'Lena', child: false, favorites: [fav('a'), fav('b'), fav('c')] }];
+  await saveDrawerPayload(new Engine(), session, id, draft);
+  state.page = 'profiles';
+  state.selectedTvId = id;
+  await render();
+  const names = () => session.drawers[id].payload!.profiles[0].favorites.map((f) => f.id);
+  const click = (target: string, event?: { detail: number }) => {
+    for (const fn of ctx.root.findAll((e) => e.attrs.id === target)[0].listeners.click) (fn as (e?: unknown) => void)(event);
+  };
+  return { ...ctx, session, id, names, click };
+}
+
+/** O próximo envio ao servidor falha com o status dado; o resto segue normal. */
+function failWrites(status: number) {
+  const relay = globalThis.fetch;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) =>
+    init?.method && init.method !== 'GET' ? new Response('{}', { status }) : relay(url, init));
+  return () => vi.stubGlobal('fetch', relay);
+}
+
+describe('Desfazer que falha', () => {
+  it.each([500, 409])('offers it again after a %s, from the current content', async (status) => {
+    const ctx = await profiles();
+    ctx.click('unfav-p-b');
+    await pause();
+    const restore = failWrites(status);
+    ctx.click('banner-action');
+    await pause(400);
+    restore();
+    expect(ctx.names()).toEqual(['a', 'c']);
+    expect(state.banner?.kind).toBe('err');
+    expect(state.banner?.action?.label).toBe(t('del.undo'));
+    ctx.click('banner-action');
+    await pause(400);
+    expect(ctx.names()).toEqual(['a', 'b', 'c']);
+  });
+
+  it('does not offer it once the person is on another screen', async () => {
+    const ctx = await profiles();
+    ctx.click('unfav-p-b');
+    await pause();
+    failWrites(500);
+    ctx.click('banner-action');
+    state.page = 'tvs';
+    await pause(400);
+    expect(state.banner?.action).toBeUndefined();
+  });
+});
+
+describe('Desfazer pelo teclado', () => {
+  it('moves focus to the action and keeps it while it has focus or the pointer', async () => {
+    const ctx = await profiles();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    offerUndo('x', 'y', () => undefined);
+    state.banner!.hold!('focus', true);
+    vi.advanceTimersByTime(UNDO_MS * 3);
+    expect(state.banner).not.toBeNull();
+    state.banner!.hold!('pointer', true);
+    state.banner!.hold!('focus', false);
+    vi.advanceTimersByTime(UNDO_MS * 3);
+    expect(state.banner).not.toBeNull();
+    state.banner!.hold!('pointer', false);
+    vi.advanceTimersByTime(UNDO_MS);
+    expect(state.banner).toBeNull();
+    vi.useRealTimers();
+    ctx.focused.length = 0;
+    ctx.click('unfav-p-b', { detail: 0 });
+    await pause();
+    expect(ctx.focused).toContain('banner-action');
+  });
+});
 
 describe('Confirmação depois de sair', () => {
   it('sends nothing when the session ended while the question was open', async () => {

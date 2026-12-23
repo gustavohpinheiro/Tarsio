@@ -65,7 +65,7 @@ export function busyLabel(text: string): HTMLElement[] {
 
 export function button(
   label: string,
-  onClick: () => void,
+  onClick: (event?: MouseEvent) => void,
   opts: { kind?: 'primary' | 'danger' | 'ghost'; icon?: IconName; disabled?: boolean; id?: string; type?: string; ariaLabel?: string } = {}
 ): HTMLButtonElement {
   const el = h('button', {
