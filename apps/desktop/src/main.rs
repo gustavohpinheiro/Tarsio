@@ -361,11 +361,22 @@ fn serve(app: &AppHandle, request: &Request<Vec<u8>>) -> Response<Cow<'static, [
             respond(answer.status, &answer.content_type, answer.body)
         }
         (&Method::GET, _, _) => match app.asset_resolver().get(path.to_string()) {
+            Some(asset) if asset.mime_type == "text/html" => {
+                respond(200, "text/html; charset=utf-8", classic_scripts(&asset.bytes))
+            }
             Some(asset) => respond(200, &asset.mime_type, asset.bytes),
             None => respond(404, "text/plain", Vec::new()),
         },
         _ => respond(405, "text/plain", Vec::new()),
     }
+}
+
+/// The bundle is a classic script (IIFE) and resolves its images from `document.currentScript`,
+/// which a module script does not have. The Tizen packaging makes the same swap.
+fn classic_scripts(html: &[u8]) -> Vec<u8> {
+    String::from_utf8_lossy(html)
+        .replace(r#"<script type="module" crossorigin src="#, "<script defer src=")
+        .into_bytes()
 }
 
 /// The page may only be the app itself.
@@ -556,5 +567,26 @@ fn main() {
     if let Err(error) = result {
         eprintln!("tarsio: {error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn module_scripts_become_classic() {
+        let html = br#"<head><script type="module" crossorigin src="./assets/a.js"></script></head>"#;
+        assert_eq!(classic_scripts(html), br#"<head><script defer src="./assets/a.js"></script></head>"#);
+    }
+
+    #[test]
+    fn only_the_app_origin_may_be_navigated_to() {
+        for url in ["tarsio://localhost/index.html", "http://tarsio.localhost/index.html"] {
+            assert!(is_app_url(&url.parse().expect("url")), "{url}");
+        }
+        for url in ["https://tarsio.localhost/", "http://localhost/", "http://tarsio.localhost.example/", "file:///a"] {
+            assert!(!is_app_url(&url.parse().expect("url")), "{url}");
+        }
     }
 }

@@ -278,6 +278,8 @@ impl Player {
         let passthrough = options["passthrough"].as_bool().unwrap_or(false);
         mpv.set("audio-spdif", if passthrough { "ac3,eac3,dts" } else { "" });
         mpv.set("af", &lock(&self.audio_filter));
+        // live: read forward only, so that the player never seeks (a second request) on a stream
+        mpv.set("stream-lavf-o", if live { "seekable=0" } else { "" });
     }
 
     fn stop(&self) {
