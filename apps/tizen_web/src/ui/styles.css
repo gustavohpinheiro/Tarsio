@@ -55,7 +55,7 @@
   --media-placeholder: #0d0f12;
   --preview-background: #000;
   --overlay-bg: rgba(8,10,12,.92);
-  --hero-fade: linear-gradient(to top, rgba(10,21,38,.28), transparent 18%), linear-gradient(to right, #10223d 0%, #10223d 43%, rgba(16,34,61,0) 55%);
+  --hero-fade: linear-gradient(to right, #1a2e4c 0%, #1a2e4c 43%, rgba(26,46,76,0) 55%);
   --detail-fade: linear-gradient(to bottom, rgba(11,15,24,.55) 0%, var(--bg) 82%);
   --radius: 12px;
 }
@@ -1513,7 +1513,7 @@ body.pointer .pcard:hover .card-w {
 
 /* ===================== tema claro (contraste AA; compatível com Modo leve) ===================== */
 body.theme-light {
-  --hero-fade: linear-gradient(to top, rgba(231,238,245,.2), transparent 18%), linear-gradient(to right, #edf4fa 0%, #edf4fa 43%, rgba(237,244,250,0) 55%);
+  --hero-fade: linear-gradient(to right, #ffffff 0%, #ffffff 43%, rgba(255,255,255,0) 55%);
   --detail-fade: linear-gradient(to bottom, rgba(244,246,249,.65) 0%, var(--bg) 82%);
   --media-placeholder: #dde4ec;
   --bg: #f4f7fb;
@@ -1602,7 +1602,7 @@ body.theme-light.has-player:not(.native-video) #stage,
 body.theme-light.has-player:not(.native-video) #video-host {
   background: #000;
 }
-body.theme-light:not(.has-player) #video-host .html5-video {
+body:not(.has-player) #video-host .html5-video {
   background: transparent !important;
 }
 body.theme-light.native-video,
@@ -1984,26 +1984,20 @@ body.light .subtitle-layer.subtitle-shadow { text-shadow: 2px 2px 4px #000, -1px
 
 /* Visual Tarsio: superfícies estáticas para a GPU das TVs. */
 :root {
-  --surface-gradient: linear-gradient(155deg, #223b5e, #162a46);
-  --menu-gradient: linear-gradient(to bottom, #192f4e, #101f35);
-  --app-gradient: radial-gradient(ellipse at 4% 0%, rgba(var(--accent-rgb),.10), transparent 42%), radial-gradient(ellipse at 100% 100%, rgba(245,166,35,.035), transparent 40%), linear-gradient(135deg, #0a1526, #0d1b30 52%, #10223d);
   --surface-border: rgba(255,255,255,.08);
-  --surface-shadow: 0 10px 26px rgba(0,0,0,.22);
   --radius: 15px;
 }
 body.theme-light {
-  --surface-gradient: linear-gradient(155deg, #fff, #eaf2f9);
-  --menu-gradient: linear-gradient(to bottom, #fff, #e7f0f8);
-  --app-gradient: radial-gradient(ellipse at 4% 0%, rgba(0,125,165,.09), transparent 42%), linear-gradient(135deg, #f9fbfe, #f4f7fb 52%, #e6f0fa);
   --surface-border: rgba(13,27,48,.10);
-  --surface-shadow: 0 10px 26px rgba(25,53,82,.10);
 }
-/* The full-screen gradient lives on its own composited layer, rasterized once: painting it on every
+/* Flat surfaces: one background colour and one surface colour per theme. */
+body { --surface-gradient: var(--panel); --menu-gradient: var(--panel); --app-gradient: var(--bg); --surface-shadow: none; }
+/* The full-screen background lives on its own composited layer, rasterized once: painting it on every
    .screen made each focus change repaint 1920x1080 of gradients (~300-600 ms per key on Tizen 5.5,
    ~40 ms once moved to a layer). */
 .splash { background: var(--app-gradient); }
 body:not(.native-video-visible):not(.has-player) #stage::before { content: ""; position: absolute; left: 0; top: 0; width: 100%; height: 100%; background: var(--app-gradient); pointer-events: none; will-change: transform; transform: translateZ(0); }
-.menu { background: var(--menu-gradient); border-right: 1px solid var(--surface-border); box-shadow: 1px 0 0 rgba(var(--accent-rgb),.10); }
+.menu { background: var(--menu-gradient); border-right: 1px solid var(--surface-border); }
 .col, .modal, .setting, .pcard, .poster, .rcard, .search-box { background: var(--surface-gradient); border: 1px solid var(--surface-border); box-shadow: var(--surface-shadow); }
 .detail .info { padding: 30px; background: var(--surface-gradient); border: 1px solid var(--surface-border); border-radius: var(--radius); box-shadow: var(--surface-shadow); }
 .detail .cover { box-shadow: var(--surface-shadow); }
@@ -2373,11 +2367,11 @@ body.anonymous {
   --text: #f1eaf9; --muted: #c8bad9; --accent: #b48cff; --accent-dim: #6b4fa8;
   --focus-ring: #b48cff; --badge-bg: #b48cff; --badge-text: #2a1d45; --accent-rgb: 180,140,255;
   --quality-surface: #43306e; --preview-background: #2f2150; --media-placeholder: #2f2150; --overlay-bg: rgba(42,29,69,.94);
-  --surface-gradient: linear-gradient(155deg, #43306e, #36265a);
-  --menu-gradient: linear-gradient(to bottom, #3a2a5e, #2a1d45);
-  --app-gradient: radial-gradient(ellipse at 4% 0%, rgba(180,140,255,.10), transparent 42%), linear-gradient(135deg, #231739, #2a1d45 52%, #3a2860);
+  --surface-gradient: var(--panel);
+  --menu-gradient: var(--panel);
+  --app-gradient: var(--bg);
   --surface-border: #4a3866;
-  --hero-fade: linear-gradient(to top, rgba(42,29,69,.28), transparent 18%), linear-gradient(to right, #3a2860 0%, #3a2860 43%, rgba(58,40,96,0) 55%);
+  --hero-fade: linear-gradient(to right, #36265a 0%, #36265a 43%, rgba(54,38,90,0) 55%);
   --detail-fade: linear-gradient(to bottom, rgba(42,29,69,.55), var(--bg) 82%);
 }
 body.theme-light.anonymous {
@@ -2414,11 +2408,11 @@ body.theme-light.anonymous {
   --text: #281a3a; --muted: #59496c; --accent: #6b4fa8; --accent-dim: #533a89;
   --focus-ring: #6b4fa8; --badge-bg: #6b4fa8; --badge-text: #fff; --accent-rgb: 107,79,168;
   --quality-surface: #30224a; --preview-background: #e6dcf1; --media-placeholder: #e6dcf1; --overlay-bg: rgba(40,26,58,.94);
-  --surface-gradient: linear-gradient(155deg, #faf7ff, #eee5f7);
-  --menu-gradient: linear-gradient(to bottom, #faf7ff, #eae0f4);
-  --app-gradient: radial-gradient(ellipse at 4% 0%, rgba(107,79,168,.09), transparent 42%), linear-gradient(135deg, #faf7ff, #f3eef9 52%, #e9dff3);
+  --surface-gradient: var(--panel);
+  --menu-gradient: var(--panel);
+  --app-gradient: var(--bg);
   --surface-border: #c9bada;
-  --hero-fade: linear-gradient(to top, rgba(243,238,249,.2), transparent 18%), linear-gradient(to right, #eee5f7 0%, #eee5f7 43%, rgba(238,229,247,0) 55%);
+  --hero-fade: linear-gradient(to right, #faf7ff 0%, #faf7ff 43%, rgba(250,247,255,0) 55%);
   --detail-fade: linear-gradient(to bottom, rgba(243,238,249,.65), var(--bg) 82%);
 }
 body.theme-light.anonymous .player { --bg: #1a1228; --panel: #251a3a; --raised: #30224a; --line: #66527f; --text: #f1eaf9; --muted: #c8bad9; --accent: #b48cff; --accent-dim: #6b4fa8; --focus-ring: #b48cff; }
@@ -2857,8 +2851,7 @@ body.light .detail-ep-thumbbox { display: none; }
 .video-shade.warm { display: block; background: rgba(255, 128, 0, 0.16); }
 .video-shade.dim { display: block; background: rgba(0, 0, 0, 0.45); }
 
-/* primeira abertura: tela toda, legível a 3 metros (texto corrente a partir de 28px); um só gradiente, sem custo */
-body.onboarding-active #stage .screen { background: linear-gradient(135deg, var(--raised) 0%, var(--panel) 35%, var(--bg) 100%); }
+/* primeira abertura: tela toda, legível a 3 metros (texto corrente a partir de 28px) */
 .onboarding-active .center-box p, .onboarding-active .onboarding-steps, .onboarding-active .disclaimer { font-size: 28px; }
 .first-run { display: flex; align-items: center; justify-content: space-between; width: 100%; height: 100%; padding: 0 110px; box-sizing: border-box; }
 .first-main { width: 1000px; }
