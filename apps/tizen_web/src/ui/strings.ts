@@ -116,7 +116,7 @@ const S: Record<string, Row> = {
   'home.continue': ['Continuar assistindo', 'Continue watching', 'Continuar viendo'],
   'home.favorites': ['Favoritos', 'Favorites', 'Favoritos'],
   'home.sources': ['Suas fontes', 'Your sources', 'Tus fuentes'],
-  'home.counts': ['{live} canais · {vod} filmes · {series} séries', '{live} channels · {vod} movies · {series} series', '{live} canales · {vod} películas · {series} series'],
+  'home.counts': ['{live} {live|canal|canais} · {vod} {vod|filme|filmes} · {series} {series|série|séries}', '{live} {live|channel|channels} · {vod} {vod|movie|movies} · {series} series', '{live} {live|canal|canales} · {vod} {vod|película|películas} · {series} {series|serie|series}'],
   'home.hint': ['OK abre · Vermelho favorita (ou remove de Continuar) · Menu remove canal recente · Azul desfaz', 'OK opens · Red toggles favorite (or removes from Continue) · Menu removes recent channel · Blue undoes', 'OK abre · Rojo cambia favoritos (o elimina de Continuar) · Menú quita canal reciente · Azul deshace'],
   'empty.cta': ['Adicionar fonte', 'Add source', 'Añadir fuente'],
   'live.now': ['Agora', 'Now', 'Ahora'],
@@ -206,7 +206,7 @@ const S: Record<string, Row> = {
   'loading.imdb': ['Atualizando notas IMDb… {0}%', 'Updating IMDb ratings… {0}%', 'Actualizando notas IMDb… {0}%'],
   'search.space': ['espaço', 'space', 'espacio'],
   'search.clear': ['limpar', 'clear', 'borrar'],
-  'search.results': ['{0} resultados', '{0} results', '{0} resultados'],
+  'search.results': ['{0} {0|resultado|resultados}', '{0} {0|result|results}', '{0} {0|resultado|resultados}'],
   'search.empty': ['Nenhum resultado', 'No results', 'Sin resultados'],
   'set.sources': ['Fontes', 'Sources', 'Fuentes'],
   'set.epg': ['Guia (EPG)', 'Guide (EPG)', 'Guía (EPG)'],
@@ -326,7 +326,7 @@ const S: Record<string, Row> = {
   'set.epg_url': ['URL do EPG (XMLTV, .xml ou .gz)', 'EPG URL (XMLTV, .xml or .gz)', 'URL de la EPG (XMLTV, .xml o .gz)'],
   'set.epg_load': ['Baixar EPG agora', 'Download EPG now', 'Descargar EPG ahora'],
   'set.epg_shift': ['Ajuste de horário do EPG (horas)', 'EPG time shift (hours)', 'Ajuste horario de la EPG (horas)'],
-  'set.epg_status': ['EPG: {0} canais casados', 'EPG: {0} channels matched', 'EPG: {0} canales emparejados'],
+  'set.epg_status': ['EPG: {0} {0|canal casado|canais casados}', 'EPG: {0} {0|channel|channels} matched', 'EPG: {0} {0|canal emparejado|canales emparejados}'],
   'buffer.fast': ['Troca rápida de canal', 'Fast channel switching', 'Cambio rápido de canal'],
   'buffer.balanced': ['Equilibrado', 'Balanced', 'Equilibrado'],
   'buffer.unstable': ['Rede instável', 'Unstable network', 'Red inestable'],
@@ -352,7 +352,7 @@ const S: Record<string, Row> = {
   'sleep.warning': ['A reprodução vai parar em 1 minuto', 'Playback stops in 1 minute', 'La reproducción se detendrá en 1 minuto'],
   'sleep.extend': ['Estender 15 minutos', 'Extend 15 minutes', 'Extender 15 minutos'],
   'sleep.keep': ['Manter temporizador', 'Keep timer', 'Mantener temporizador'],
-  'sleep.minutes': ['{0} minutos', '{0} minutes', '{0} minutos'],
+  'sleep.minutes': ['{0} {0|minuto|minutos}', '{0} {0|minute|minutes}', '{0} {0|minuto|minutos}'],
   'sleep.end': ['Fim deste episódio ou filme', 'End of this episode or movie', 'Final de este episodio o película'],
   'sleep.off': ['Desligado', 'Off', 'Desactivado'],
   'set.invert_channels': ['Inverter Canal +/−', 'Invert Channel +/−', 'Invertir Canal +/−'],
@@ -477,7 +477,7 @@ const S: Record<string, Row> = {
   'background.stop_hint': ['O progresso salvo será mantido. Com o automático ligado, a tarefa volta sozinha no próximo momento tranquilo.', 'Saved progress will be kept. If automatic updates are enabled, the task will resume at the next quiet moment.', 'Se conservará el progreso guardado. Con la actualización automática activada, la tarea volverá en el próximo momento tranquilo.'],
   'imdb.ready': ['Pronto em {0}', 'Ready on {0}', 'Listo el {0}'],
   'imdb.cancel': ['Cancelar', 'Cancel', 'Cancelar'],
-  'imdb.status': ['{0} notas · {1} sem nota ainda', '{0} ratings · {1} without rating yet', '{0} notas · {1} sin nota aún'],
+  'imdb.status': ['{0} {0|nota|notas} · {1} sem nota ainda', '{0} {0|rating|ratings} · {1} without rating yet', '{0} {0|nota|notas} · {1} sin nota aún'],
   'imdb.updated': ['Atualizado em {0}', 'Updated on {0}', 'Actualizado el {0}'],
   'imdb.never': ['Ainda não buscou as notas.', 'Ratings not fetched yet.', 'Aún no se buscaron las notas.'],
   'imdb.up_to_date': ['As notas já estão em dia.', 'Ratings are up to date.', 'Las notas ya están al día.'],
@@ -513,7 +513,7 @@ const S: Record<string, Row> = {
   'tmdb.auto': ['Conferir automaticamente após atualizar as notas', 'Check automatically after updating ratings', 'Comprobar automáticamente tras actualizar las notas'],
   'tmdb.all': ['Verificar todos pela capa', 'Verify all by poster', 'Verificar todos por la carátula'],
   'tmdb.all_hint': ['Inclui também os casamentos que já pareciam certos (ano/único). Demora mais.', 'Also includes matches that already looked right (year/unique). Takes longer.', 'Incluye también las coincidencias que ya parecían correctas (año/único). Tarda más.'],
-  'tmdb.estimate': ['Primeira conferência: ~{0} itens, cerca de {1} min', 'First check: ~{0} items, about {1} min', 'Primera comprobación: ~{0} elementos, unos {1} min'],
+  'tmdb.estimate': ['Primeira conferência: ~{0} {0|item|itens}, cerca de {1} min', 'First check: ~{0} {0|item|items}, about {1} min', 'Primera comprobación: ~{0} {0|elemento|elementos}, unos {1} min'],
   'tmdb.estimate_none': ['Nenhum item a conferir agora.', 'Nothing to check right now.', 'Nada que comprobar ahora.'],
   'tmdb.running_checking': ['Conferindo capas… {0} de {1}', 'Checking posters… {0} of {1}', 'Comprobando carátulas… {0} de {1}'],
   'tmdb.running_ratings': ['Buscando as notas dos itens confirmados…', 'Fetching ratings of confirmed items…', 'Buscando las notas de los elementos confirmados…'],
@@ -525,11 +525,11 @@ const S: Record<string, Row> = {
   'tmdb.link_hint': ['https://www.themoviedb.org', 'https://www.themoviedb.org', 'https://www.themoviedb.org'],
   'tmdb.unsupported': ['Esta versão do núcleo não tem a conferência pelas capas.', 'This core version has no poster check.', 'Esta versión del núcleo no tiene la comprobación por carátulas.'],
   'imdb.tizen_note': ['Na TV a busca usa fetch direto aos servidores do IMDb (não verificado em todas as TVs).', 'On the TV the fetch goes straight to IMDb servers (not verified on every TV).', 'En la TV la descarga va directa a los servidores de IMDb (no verificado en todas las TV).'],
-  'watched.n_of': ['{0}/{1} assistidos', '{0}/{1} watched', '{0}/{1} vistos'],
-  'watched.n': ['{0} assistidos', '{0} watched', '{0} vistos'],
+  'watched.n_of': ['{0}/{1} {1|assistido|assistidos}', '{0}/{1} watched', '{0}/{1} {1|visto|vistos}'],
+  'watched.n': ['{0} {0|assistido|assistidos}', '{0} watched', '{0} {0|visto|vistos}'],
   'watched.marked': ['Marcado como assistido', 'Marked as watched', 'Marcado como visto'],
   'watched.unmarked': ['Desmarcado', 'Unmarked', 'Desmarcado'],
-  'detail.season_eps': ['{0} episódios', '{0} episodes', '{0} episodios'],
+  'detail.season_eps': ['{0} {0|episódio|episódios}', '{0} {0|episode|episodes}', '{0} {0|episodio|episodios}'],
   'detail.season_seen': ['{0} de {1} vistos', '{0} of {1} watched', '{0} de {1} vistos'],
   'detail.season_done': ['✓ Vista', '✓ Watched', '✓ Vista'],
   'boot.error': ['Não foi possível iniciar o núcleo: {0}', 'Could not start the core: {0}', 'No se pudo iniciar el núcleo: {0}'],
@@ -680,7 +680,7 @@ const S: Record<string, Row> = {
   'source.shrink_rejected': ['Lista anterior mantida.', 'Previous list kept.', 'Se mantuvo la lista anterior.'],
   'source.shrink_accept': ['Aceitar', 'Accept', 'Aceptar'],
   'source.shrink_keep': ['Manter a anterior', 'Keep previous', 'Mantener la anterior'],
-  'source.updated': ['Lista {0} atualizada: +{1} filmes, +{2} séries, +{3} canais', 'List {0} updated: +{1} movies, +{2} series, +{3} channels', 'Lista {0} actualizada: +{1} películas, +{2} series, +{3} canales'],
+  'source.updated': ['Lista {0} atualizada: +{1} {1|filme|filmes}, +{2} {2|série|séries}, +{3} {3|canal|canais}', 'List {0} updated: +{1} {1|movie|movies}, +{2} series, +{3} {3|channel|channels}', 'Lista {0} actualizada: +{1} {1|película|películas}, +{2} {2|serie|series}, +{3} {3|canal|canales}'],
   'source.result': ['+{0} / −{1}', '+{0} / −{1}', '+{0} / −{1}'],
   'set.refresh_all': ['Atualizar todas', 'Refresh all', 'Actualizar todas'],
   'set.refresh_interval': ['Intervalo de atualização', 'Refresh interval', 'Intervalo de actualización'],
@@ -718,7 +718,7 @@ const S: Record<string, Row> = {
   'epg.auto_badge': ['Auto', 'Auto', 'Auto'],
   'epg.manual_badge': ['Manual', 'Manual', 'Manual'],
   'epg.disabled_badge': ['Desativada', 'Disabled', 'Desactivada'],
-  'epg.source_stats': ['{0} canais · {1} programas · Fuso {2}', '{0} channels · {1} programmes · Offset {2}', '{0} canales · {1} programas · Desfase {2}'],
+  'epg.source_stats': ['{0} {0|canal|canais} · {1} {1|programa|programas} · Fuso {2}', '{0} {0|channel|channels} · {1} {1|programme|programmes} · Offset {2}', '{0} {0|canal|canales} · {1} {1|programa|programas} · Desfase {2}'],
   'epg.matched_count': ['Canais com guia: {0} de {1}', 'Channels with guide: {0} of {1}', 'Canales con guía: {0} de {1}'],
   'epg.last_update': ['Última atualização: {0}', 'Last updated: {0}', 'Última actualización: {0}'],
   'epg.source_empty': ['Nenhuma fonte de programação cadastrada.', 'No guide source configured.', 'Ninguna fuente de programación configurada.'],
@@ -1078,8 +1078,11 @@ export function tr(key: string, ...rest: unknown[]): string {
   const row = S[key];
   let s = row ? row[IDX[current]] || row[1] : key;
   const first = rest[0];
-  if (first && typeof first === 'object') {
-    const o = first as Record<string, string | number>;
+  const named = first && typeof first === 'object' ? first as Record<string, string | number> : undefined;
+  // `{nome|singular|plural}`: escolhe a palavra pela quantidade
+  s = s.replace(/\{(\w+)\|([^|{}]*)\|([^{}]*)\}/g, (_m, k: string, one: string, many: string) => Number(named ? named[k] : rest[Number(k)]) === 1 ? one : many);
+  if (named) {
+    const o = named;
     s = s.replace(/\{(\w+)\}/g, (_m, k: string) => (k in o ? String(o[k]) : `{${k}}`));
   } else {
     s = s.replace(/\{(\d+)\}/g, (_m, i: string) => (rest[Number(i)] !== undefined ? String(rest[Number(i)]) : ''));
