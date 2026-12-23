@@ -95,6 +95,8 @@ interface Row {
   color?: Partial<Record<LogicalKey, () => void>>;
   /** Texto corrido (instruções): quebra linha e não recebe foco. */
   note?: boolean;
+  /** Nota que é título de um bloco de linhas. */
+  title?: boolean;
   loading?: boolean;
   disabled?: boolean;
 }
@@ -656,7 +658,7 @@ export class SettingsScreen extends MainScreen {
         });
         rows.push({ label: tr('set.epg_status', snap.counts.epg_matched), note: true });
 
-        rows.push({ label: tr('epg.sources_title'), note: true });
+        rows.push({ label: tr('epg.sources_title'), note: true, title: true });
         rows.push({ label: tr('epg.sources_hint'), note: true });
         rows.push({
           label: tr('epg.add_source'),
@@ -711,7 +713,7 @@ export class SettingsScreen extends MainScreen {
           rows.push({ label: tr('epg.source_empty'), note: true });
         }
 
-        rows.push({ label: tr('epg.wishlist_title'), note: true });
+        rows.push({ label: tr('epg.wishlist_title'), note: true, title: true });
         rows.push({ label: tr('epg.wishlist_hint'), note: true });
         rows.push({
           label: tr('epg.wishlist_add'),
@@ -762,7 +764,6 @@ export class SettingsScreen extends MainScreen {
           rows.push({
             label: tr(im.meta.updatedAt > 0 ? 'imdb.update' : 'imdb.fetch'),
             value: this.imdbEstimate(false),
-            hint: tr('imdb.attribution'),
             run: () => this.runImdb(false),
           });
           rows.push({
@@ -1200,7 +1201,7 @@ export class SettingsScreen extends MainScreen {
             else this.importConfig(j);
           },
         });
-        rows.push({ label: tr('set.backup_note') });
+        rows.push({ label: tr('set.backup_note'), note: true });
         break;
       }
       case 'news': {
@@ -1298,7 +1299,7 @@ export class SettingsScreen extends MainScreen {
   /** Linha de configuração com ponteiro: passar por cima foca, clicar executa. */
   private rowEl(r: Row, i: number): HTMLElement {
     if (r.loading) return h('div', { class: 'setting-loading' }, loadingIndicator(r.label, true));
-    if (r.note) return h('div', { class: 'note', text: r.label });
+    if (r.note) return h('div', { class: r.title ? 'note note-title' : 'note', text: r.label });
     const focused = this.zone === 'content' && this.area === 'rows' && i === this.rowIdx;
     const line = r.logo
       ? h(
@@ -1825,7 +1826,6 @@ export class SettingsScreen extends MainScreen {
       rows.push({
         label: tr('cloud_backup.title'),
         value: tr('cloud_backup.disabled_badge'),
-        hint: tr('cloud_backup.no_server'),
         disabled: true,
         run: () => this.ctx.toast(tr('cloud_backup.no_server')),
       });
@@ -1834,17 +1834,15 @@ export class SettingsScreen extends MainScreen {
     }
     const hasCode = this.hasCloudBackupCode();
     const meta = hasCode ? this.ctx.store.load<CloudBackupMeta | null>('cloud_backup', null) : null;
-    rows.push({ label: tr('cloud_backup.title'), note: true });
+    rows.push({ label: tr('cloud_backup.title'), note: true, title: true });
     rows.push({
       label: tr(hasCode ? 'cloud_backup.update' : 'cloud_backup.now'),
       value: meta?.updatedAt ? new Date(meta.updatedAt * 1000).toLocaleDateString() : undefined,
-      hint: tr('cloud_backup.warning'),
       run: () => this.cloudBackupNow(),
     });
     if (hasCode) {
       rows.push({
         label: tr('cloud_backup.view_code'),
-        hint: tr('cloud_backup.warning'),
         run: () => this.viewCloudBackupCode(),
       });
     }

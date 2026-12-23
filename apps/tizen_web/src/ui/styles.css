@@ -2922,3 +2922,5 @@ body:not(.pointer) .detail .btns .btn-back { display: none; }
 
 /* linha focada do guia: fundo mais baixo que o das células, para os limites dos programas continuarem visíveis */
 .guide-row.vcell.focus { background: var(--panel); }
+
+.note.note-title { color: var(--text); font-size: 24px; font-weight: 600; }
