@@ -258,6 +258,21 @@ def npm(caminho: Path, producao: bool) -> list[tuple[str, str, str]]:
     return sorted(saida)
 
 
+def libmpv_tabelas(raiz: Path = RAIZ) -> tuple[str, str]:
+    """Componentes fixados do libmpv: Windows (commits) e macOS (bottles), dos arquivos de bloqueio."""
+    app = raiz / "apps" / "desktop"
+    win = json.loads((app / "libmpv-sources.lock.json").read_text(encoding="utf-8"))
+    linhas = ["| Component | Source | Version or commit | How it is known |", "| --- | --- | --- | --- |"]
+    for c in sorted(win["components"], key=lambda c: c["name"]):
+        if "commit" in c:
+            linhas.append(f"| {c['name']} | {c['git']} | `{c['commit'][:12]}` | {c['how']} |")
+        else:
+            linhas.append(f"| {c['name']} | {c['url']} | `{c['url'].rsplit('/', 1)[-1]}` | pinned by the build |")
+    mac = json.loads((app / "macos-libmpv.lock.json").read_text(encoding="utf-8"))
+    bottles = ", ".join(f"{n} {f['version']}" for n, f in sorted(mac["formulae"].items()))
+    return "\n".join(linhas), bottles
+
+
 def tabela(itens: list[tuple[str, str, str]]) -> str:
     linhas = ["| Package | Version | License |", "| --- | --- | --- |"]
     linhas += [f"| {n} | {v} | {l} |" for n, v, l in itens]
@@ -350,10 +365,17 @@ Additional dependencies included **only** in the **`gms`** flavor:
 
 libmpv sources: the Windows packages ship `libmpv-2.dll` from
 <https://github.com/shinchiro/mpv-winbuild-cmake/releases> (listed on <https://mpv.io/installation/>; version and
-SHA-256 pinned in `apps/desktop/scripts/fetch-libmpv.mjs`), built from <https://github.com/mpv-player/mpv> and
-<https://git.ffmpeg.org/ffmpeg.git> with the scripts of that repository. Linux packages use the distribution's
-libmpv. macOS packages bundle the Homebrew build (<https://formulae.brew.sh/formula/mpv>). Whoever distributes the
-packages must also offer the corresponding sources (GPL section 6).
+SHA-256 pinned in `apps/desktop/scripts/fetch-libmpv.mjs`). `apps/desktop/scripts/libmpv_sources.py bundle <folder>`
+downloads that package, the build scripts that produced it and the sources of the components below, to be attached to
+every release that carries the packages (GPL section 6). Commits marked as inferred are the head of the branch when the
+build ran, because the builder publishes no list of them. Toolchain run-time libraries (mingw-w64, LLVM) are not
+included. Linux packages use the distribution's libmpv.
+
+{libmpv_windows}
+
+macOS packages (Apple Silicon) bundle the libraries of these Homebrew bottles, pinned by SHA-256 in
+`apps/desktop/macos-libmpv.lock.json`; their sources are those of the same versions in Homebrew
+(<https://github.com/Homebrew/homebrew-core>): {libmpv_macos}.
 
 Rust crates of `apps/desktop` (all platforms, normal and build dependencies) that the core table below does not list:
 
@@ -420,7 +442,9 @@ def gerar() -> str:
             .replace("{npm_dev}", resumo(dev))
             .replace("{npm_relay}", resumo(relay))
             .replace("{rust}", tabela(r))
-            .replace("{desktop}", tabela(desktop)))
+            .replace("{desktop}", tabela(desktop))
+            .replace("{libmpv_windows}", libmpv_tabelas()[0])
+            .replace("{libmpv_macos}", libmpv_tabelas()[1]))
 
 
 def main() -> int:

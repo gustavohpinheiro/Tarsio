@@ -3,6 +3,8 @@
 
 // Downloads the pinned libmpv build listed on https://mpv.io/installation/ into vendor/ (not versioned).
 // Windows only: Linux uses the distribution package and macOS has its own step in the release workflow.
+// If the download disappears, point TARSIO_LIBMPV_ARCHIVE at an archived copy of the same file (the
+// one in the source bundle of a release, or its address); it is checked against the same SHA-256.
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, copyFileSync } from 'node:fs';
@@ -17,7 +19,7 @@ const builds = {
   },
 };
 
-const vendor = join(dirname(fileURLToPath(import.meta.url)), '..', 'vendor');
+const vendor = process.env.TARSIO_LIBMPV_DIR ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'vendor');
 const build = builds[process.arch];
 if (process.platform !== 'win32' || !build) {
   console.log('fetch-libmpv: nothing to download on this platform');
@@ -31,9 +33,15 @@ if (existsSync(dll) && existsSync(stamp) && readFileSync(stamp, 'utf8').trim() =
 }
 
 const url = `https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/${build.tag}/${build.file}`;
-const response = await fetch(url);
-if (!response.ok) throw new Error(`download failed: HTTP ${response.status}`);
-const data = Buffer.from(await response.arrayBuffer());
+const copy = process.env.TARSIO_LIBMPV_ARCHIVE;
+let data;
+if (copy && !/^https?:\/\//i.test(copy)) {
+  data = readFileSync(copy);
+} else {
+  const response = await fetch(copy || url);
+  if (!response.ok) throw new Error(`download failed: HTTP ${response.status}; see TARSIO_LIBMPV_ARCHIVE`);
+  data = Buffer.from(await response.arrayBuffer());
+}
 const digest = createHash('sha256').update(data).digest('hex');
 if (digest !== build.sha256) throw new Error(`SHA-256 mismatch: ${digest}`);
 
