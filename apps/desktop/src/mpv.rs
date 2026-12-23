@@ -23,6 +23,14 @@ struct RawEvent {
 struct RawEndFile {
     reason: c_int,
     error: c_int,
+    playlist_entry_id: i64,
+    playlist_insert_id: i64,
+    playlist_insert_num_entries: c_int,
+}
+
+#[repr(C)]
+struct RawStartFile {
+    playlist_entry_id: i64,
 }
 
 #[repr(C)]
@@ -39,9 +47,13 @@ pub enum Event {
     None,
     Shutdown,
     Log(String),
+    /// Playlist entry `entry` started to open.
+    Started { entry: i64 },
     FileLoaded,
-    /// The file stopped by itself: end of stream (`error` = `None`) or failure.
-    Ended { error: Option<String> },
+    /// The entry stopped by itself: end of stream (`error` = `None`) or failure.
+    Ended { entry: i64, error: Option<String> },
+    /// The entry was a playlist: it was replaced by `count` entries starting at `first`.
+    Redirected { entry: i64, first: i64, count: i32 },
     /// Stopped or replaced by a command of ours.
     Stopped,
     Other,
@@ -222,11 +234,18 @@ impl Mpv {
                     let log = &*(event.data as *const RawLog);
                     Event::Log(CStr::from_ptr(log.text).to_string_lossy().trim().to_string())
                 }
+                6 => Event::Started { entry: (*(event.data as *const RawStartFile)).playlist_entry_id },
                 7 => {
                     let end = &*(event.data as *const RawEndFile);
+                    let entry = end.playlist_entry_id;
                     match end.reason {
-                        0 => Event::Ended { error: None },
-                        4 => Event::Ended { error: Some(self.describe(end.error)) },
+                        0 => Event::Ended { entry, error: None },
+                        4 => Event::Ended { entry, error: Some(self.describe(end.error)) },
+                        5 => Event::Redirected {
+                            entry,
+                            first: end.playlist_insert_id,
+                            count: end.playlist_insert_num_entries,
+                        },
                         _ => Event::Stopped,
                     }
                 }

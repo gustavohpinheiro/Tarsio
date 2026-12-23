@@ -38,6 +38,8 @@ struct Session {
     active: bool,
     live: bool,
     loaded: bool,
+    /// Playlist entry of mpv that belongs to this open request; events of others are not ours.
+    entry: i64,
     state: &'static str,
     tracks: String,
     subtitle: String,
@@ -51,7 +53,11 @@ pub struct Player {
     session: Arc<Mutex<Session>>,
     engine: Mutex<Option<(Arc<Mpv>, JoinHandle<()>)>>,
     closing: Arc<AtomicBool>,
+    /// libmpv quit by itself (its own window was closed): a new instance is needed.
+    quit: Arc<AtomicBool>,
     audio_filter: Mutex<String>,
+    /// Extra mpv options, used by the tests to run without a window or a sound card.
+    overrides: Vec<(&'static str, String)>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -121,6 +127,14 @@ fn options(window: Option<isize>) -> Vec<(&'static str, String)> {
         ("hwdec", "auto-safe"),
         ("stop-screensaver", "yes"),
         ("network-timeout", "30"),
+        // one item per open request: never go on to another playlist entry
+        ("keep-open", "always"),
+        // nothing is loaded besides what was asked for
+        ("load-unsafe-playlists", "no"),
+        ("ordered-chapters", "no"),
+        ("sub-auto", "no"),
+        ("audio-file-auto", "no"),
+        ("cover-art-auto", "no"),
         ("demuxer-max-bytes", "64MiB"),
         ("demuxer-max-back-bytes", "16MiB"),
     ]
@@ -146,7 +160,9 @@ impl Player {
             session: Arc::default(),
             engine: Mutex::new(None),
             closing: Arc::default(),
+            quit: Arc::default(),
             audio_filter: Mutex::default(),
+            overrides: Vec::new(),
         }
     }
 
@@ -160,16 +176,24 @@ impl Player {
 
     fn engine(&self) -> Result<Arc<Mpv>, String> {
         let mut engine = lock(&self.engine);
+        if self.quit.swap(false, Ordering::SeqCst) {
+            if let Some((_, thread)) = engine.take() {
+                let _ = thread.join();
+            }
+        }
         if let Some((mpv, _)) = engine.as_ref() {
             return Ok(Arc::clone(mpv));
         }
         let candidates = mpv::library_candidates(&self.exe_dir);
-        let mpv = Arc::new(Mpv::open(&candidates, &options(self.stage.video_window()))?);
+        let mut settings = options(self.stage.video_window());
+        settings.extend(self.overrides.iter().cloned());
+        let mpv = Arc::new(Mpv::open(&candidates, &settings)?);
         let events = EventLoop {
             mpv: Arc::clone(&mpv),
             stage: Arc::clone(&self.stage),
             session: Arc::clone(&self.session),
             closing: Arc::clone(&self.closing),
+            quit: Arc::clone(&self.quit),
         };
         let thread = std::thread::spawn(move || events.run());
         *engine = Some((Arc::clone(&mpv), thread));
@@ -236,28 +260,29 @@ impl Player {
         let options: Value = serde_json::from_str(options_json).unwrap_or_default();
         let live = options["live"].as_bool().unwrap_or(false);
         *lock(&self.session) = Session { generation, active: true, live, state: "loading", ..Session::default() };
-        let failure = if !playable_url(url) {
-            Some("unsupported address".to_string())
-        } else {
-            match self.engine() {
-                Ok(mpv) => {
-                    self.configure(&mpv, &options, live);
-                    self.stage.set_video_visible(true);
-                    mpv.command(&["loadfile", url, "replace"]).err()
-                }
-                Err(e) => Some(e),
-            }
-        };
-        match failure {
-            Some(message) => {
-                emit(&*self.stage, generation, json!({ "t": "state", "v": "error" }));
-                emit(&*self.stage, generation, json!({ "t": "error", "msg": message }));
-            }
-            None => {
-                self.stage.set_awake(true);
-                emit(&*self.stage, generation, json!({ "t": "state", "v": "loading" }));
-            }
+        // before `loadfile`, so that nothing the stream reports can arrive ahead of it
+        emit(&*self.stage, generation, json!({ "t": "state", "v": "loading" }));
+        self.stage.set_awake(true);
+        if let Err(message) = self.load(url, &options, live) {
+            lock(&self.session).active = false;
+            self.stage.set_awake(false);
+            emit(&*self.stage, generation, json!({ "t": "state", "v": "error" }));
+            emit(&*self.stage, generation, json!({ "t": "error", "msg": message }));
         }
+    }
+
+    fn load(&self, url: &str, options: &Value, live: bool) -> Result<(), String> {
+        if !playable_url(url) {
+            return Err("unsupported address".to_string());
+        }
+        let mpv = self.engine()?;
+        self.configure(&mpv, options, live);
+        self.stage.set_video_visible(true);
+        // held until the entry is known, so the event loop cannot see the file before we do
+        let mut session = lock(&self.session);
+        mpv.command(&["loadfile", url, "replace"])?;
+        session.entry = mpv.number("playlist/0/id").unwrap_or(0.0) as i64;
+        Ok(())
     }
 
     fn configure(&self, mpv: &Mpv, options: &Value, live: bool) {
@@ -324,17 +349,61 @@ struct EventLoop {
     stage: Arc<dyn Stage>,
     session: Arc<Mutex<Session>>,
     closing: Arc<AtomicBool>,
+    quit: Arc<AtomicBool>,
 }
 
 impl EventLoop {
+    /// Ends the session: reports the failure or the end and releases the connection.
+    fn finish(&self, session: &mut Session, error: Option<String>) {
+        session.loaded = false;
+        session.active = false;
+        let generation = session.generation;
+        // libmpv hands out log messages only after other events: the reason may still be queued.
+        // A fixed window, because a wait may also return empty before anything arrives.
+        if error.is_some() {
+            let until = Instant::now() + Duration::from_millis(300);
+            while Instant::now() < until {
+                match self.mpv.wait(0.05) {
+                    Event::Log(line) => session.http_error = http_status(&line).or(session.http_error),
+                    Event::Shutdown => break,
+                    _ => {}
+                }
+            }
+        }
+        match error {
+            None => emit(&*self.stage, generation, json!({ "t": "state", "v": "ended" })),
+            Some(error) => {
+                let status = session.http_error.map(|c| format!(" HTTP {c}")).unwrap_or_default();
+                emit(&*self.stage, generation, json!({ "t": "state", "v": "error" }));
+                emit(&*self.stage, generation, json!({ "t": "error", "msg": format!("{error}{status}") }));
+            }
+        }
+        // clears the playlist: nothing else gets opened
+        let _ = self.mpv.command(&["stop"]);
+        self.stage.set_awake(false);
+    }
+
     fn run(self) {
         let mut last_time = Instant::now();
+        let mut started = 0;
         while !self.closing.load(Ordering::SeqCst) {
             let event = self.mpv.wait(0.2);
             if event == Event::Shutdown {
+                if !self.closing.load(Ordering::SeqCst) {
+                    self.quit.store(true, Ordering::SeqCst);
+                    let mut session = lock(&self.session);
+                    if session.active {
+                        session.active = false;
+                        emit(&*self.stage, session.generation, json!({ "t": "state", "v": "ended" }));
+                        self.stage.set_awake(false);
+                    }
+                }
                 break;
             }
             let mut session = lock(&self.session);
+            if let Event::Started { entry } = event {
+                started = entry;
+            }
             if !session.active {
                 continue;
             }
@@ -342,27 +411,31 @@ impl EventLoop {
             let send = |value: Value| emit(&*self.stage, generation, value);
             match event {
                 Event::Log(line) => session.http_error = http_status(&line).or(session.http_error),
-                Event::FileLoaded => {
+                Event::FileLoaded if started == session.entry => {
                     session.loaded = true;
                     send(json!({ "t": "ready" }));
                 }
-                Event::Ended { error } => {
-                    session.loaded = false;
-                    session.active = false;
-                    match error {
-                        None => send(json!({ "t": "state", "v": "ended" })),
-                        Some(error) => {
-                            let status = session.http_error.map(|c| format!(" HTTP {c}")).unwrap_or_default();
-                            send(json!({ "t": "state", "v": "error" }));
-                            send(json!({ "t": "error", "msg": format!("{error}{status}") }));
-                        }
+                // a plain playlist: its first item is what was asked for
+                Event::Redirected { entry, first, count } if entry == session.entry => {
+                    if count > 0 {
+                        session.entry = first;
+                    } else {
+                        self.finish(&mut session, Some("empty playlist".into()));
+                        continue;
                     }
-                    self.stage.set_awake(false);
+                }
+                Event::Ended { entry, error } if entry == session.entry => {
+                    self.finish(&mut session, error);
                     continue;
                 }
                 _ => {}
             }
             if !session.loaded {
+                continue;
+            }
+            // `keep-open` holds the finished item instead of reporting an end of file
+            if self.mpv.flag("eof-reached") {
+                self.finish(&mut session, None);
                 continue;
             }
             let position = (self.mpv.number("time-pos").unwrap_or(0.0).max(0.0) * 1000.0) as u64;
@@ -429,6 +502,9 @@ impl EventLoop {
         }
     }
 }
+
+#[cfg(test)]
+mod engine_tests;
 
 #[cfg(test)]
 mod tests {
