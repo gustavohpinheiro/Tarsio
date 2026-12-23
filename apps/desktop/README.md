@@ -13,12 +13,16 @@ business rule is written here.
 | --- | --- | --- |
 | Windows 10/11 x64 | behind the transparent interface | built and tried by hand |
 | Linux | in a window of its own (mpv keys) | only meant to build in the workflow; never run |
-| macOS | in a window of its own | only meant to build in the workflow; never run, video is doubtful |
+| macOS 15+, Apple Silicon only | in a window of its own | only meant to build in the workflow; never run, video is doubtful |
 
 Why no video plane outside Windows: WebKitGTK paints into the toplevel window, so a child X11 window would cover the
 page (and Wayland has none); on macOS libmpv cannot reliably draw into a foreign view. Both need the mpv
 [render API](https://github.com/mpv-player/mpv/blob/master/include/mpv/render.h) with an OpenGL surface under the web
 view, which is not written yet.
+
+Intel Macs are not covered: there is no pinned libmpv for them (Homebrew publishes no Intel bottles of the current mpv).
+Outside Windows, seeking in a movie may open the new connection just before closing the old one (FFmpeg's HTTP);
+with a provider that allows a single connection the seek can be refused. Live streams are never sought.
 
 Not available yet: recording (hidden), Chromecast, voice search.
 
@@ -32,7 +36,9 @@ Linux needs `libwebkit2gtk-4.1-dev librsvg2-dev libdbus-1-dev libxdo-dev patchel
 cd apps/tizen_web && npm ci && npm run wasm && npm run build    # the interface (set VITE_RELAY_URL for your server)
 cd ../desktop && npm ci
 npm run libmpv                  # Windows: downloads the pinned libmpv into vendor/ (SHA-256 checked)
-cargo test
+cargo test                      # includes tests against the real libmpv
+npm test                        # the injected script, the lock files, the workflow
+# macOS: python3 scripts/macos_libmpv.py fetch "$PWD/vendor/macos", then add --config vendor/tauri.frameworks.json
 npm run build                   # NSIS installer, .deb and AppImage, or .dmg
 node scripts/package-zip.mjs    # Windows: portable .zip
 ```
@@ -54,6 +60,8 @@ own source screen.
 | M, `+`, `-` | mute and volume, while playing |
 | `[`, `]` | speed, for movies and series |
 
+Letter keys are left to the page wherever it takes typing (search, catalog, dialogs and text fields).
+
 Data lives in `%APPDATA%\io.github.gustavohpinheiro.tarsio`, `~/.local/share/io.github.gustavohpinheiro.tarsio` or
 `~/Library/Application Support/io.github.gustavohpinheiro.tarsio`; `TARSIO_DATA_DIR` overrides it. Passwords go to
 Credential Manager, Secret Service or Keychain; without a vault the app warns and does not save them.
@@ -70,8 +78,9 @@ The packages are not signed with a paid certificate.
 
 The page gets no Tauri IPC permission. Everything is served on the app's own origin (`tarsio`), navigation away from
 it and new windows are refused, and the content security policy allows scripts from the app only. The player opens
-network addresses only (never local files named by a playlist), with mpv configuration files, scripts and `ytdl`
-disabled.
+network addresses only, with mpv configuration files, scripts and `ytdl` disabled. FFmpeg gets a list of allowed
+protocols that leaves `file` out, so a remote HLS, DASH or M3U list cannot read local files or reach a network share.
+The only local file the app reads is the playlist you choose yourself, and it is parsed by the core, not the player.
 
 ## Server (pairing and account)
 
@@ -79,6 +88,10 @@ The relay does not accept the computer app's origin yet. To allow it, add `'http
 `'tarsio://localhost'` to `TV_ORIGINS` in both `apps/relay/src/index.js` and `apps/relay/src/backup.js`.
 
 ## libmpv
+
+Before publishing the Windows packages, attach their sources: `python scripts/libmpv_sources.py bundle <folder>` (the
+workflow also produces it). If the download ever disappears, set `TARSIO_LIBMPV_ARCHIVE` to the archived copy of the
+`.7z` in that folder. The licence texts are installed next to the program and listed in *Settings* > *About*.
 
 Windows packages ship `libmpv-2.dll` from the builds by shinchiro listed on <https://mpv.io/installation/>
 (version and SHA-256 in [`scripts/fetch-libmpv.mjs`](scripts/fetch-libmpv.mjs)); it is GPL software, like Tarsio. See
