@@ -579,13 +579,16 @@ impl EventLoop {
             let event = self.mpv.wait(0.2);
             if event == Event::Shutdown {
                 if !self.closing.load(Ordering::SeqCst) {
-                    self.quit.store(true, Ordering::SeqCst);
-                    let mut session = lock(&self.session);
-                    if session.active {
-                        session.active = false;
-                        emit(&*self.stage, session.generation, json!({ "t": "state", "v": "ended" }));
-                        self.stage.set_awake(false);
+                    {
+                        let mut session = lock(&self.session);
+                        if session.active {
+                            session.active = false;
+                            emit(&*self.stage, session.generation, json!({ "t": "state", "v": "ended" }));
+                            self.stage.set_awake(false);
+                        }
                     }
+                    // last, with the session released: whoever sees it joins this thread
+                    self.quit.store(true, Ordering::SeqCst);
                 }
                 break;
             }
