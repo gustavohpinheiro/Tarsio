@@ -23,8 +23,10 @@ view, which is not written yet.
 Intel Macs are not covered: there is no pinned libmpv for them (Homebrew publishes no Intel bottles of the current mpv).
 Outside Windows, seeking in a movie may open the new connection just before closing the old one (FFmpeg's HTTP);
 with a provider that allows a single connection the seek can be refused. Live streams are never sought. HLS and DASH are fetched one
-segment at a time, except an HLS master playlist (several qualities or a separate audio rendition), which can use two
-connections at once.
+segment at a time. An HLS master playlist is downloaded first, its connection closed, and only one quality is opened: the
+highest bandwidth that fits the screen, among supported codecs, with its audio inside. The app opens the master itself
+when in doubt (subtitle or camera renditions, variables), and two connections are used then. A stream whose audio only
+exists as a separate rendition needs both, as in every player.
 
 Not available yet: recording (hidden), Chromecast, voice search.
 
@@ -93,8 +95,7 @@ The only local file the app reads is the playlist you choose yourself, and it is
 
 ## Server (pairing and account)
 
-The relay does not accept the computer app's origin yet. To allow it, add `'http://tarsio.localhost'` and
-`'tarsio://localhost'` to `TV_ORIGINS` in both `apps/relay/src/index.js` and `apps/relay/src/backup.js`.
+Build with `VITE_RELAY_URL` set to your server (`https`). The server accepts the computer app's origin for the TV role.
 
 ## libmpv
 

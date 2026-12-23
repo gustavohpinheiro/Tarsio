@@ -289,6 +289,32 @@ fn a_remote_playlist_cannot_reach_local_files_or_shares() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+struct NoVault;
+
+impl iptv_ffi::SecretStore for NoVault {
+    fn set(&self, _key: String, _secret: String) -> bool {
+        false
+    }
+    fn get(&self, _key: String) -> Option<String> {
+        None
+    }
+    fn delete(&self, _key: String) -> bool {
+        true
+    }
+}
+
+/// The real core, on a throwaway folder, to resolve master playlists as the application does.
+fn core() -> Arc<iptv_ffi::Engine> {
+    static CORE: std::sync::OnceLock<Arc<iptv_ffi::Engine>> = std::sync::OnceLock::new();
+    Arc::clone(CORE.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("tarsio-test-core-{}", std::process::id()));
+        iptv_ffi::Engine::new(dir.to_string_lossy().into_owned(), Arc::new(NoVault), "Tarsio/0.1".into()).expect("core")
+    }))
+}
+
+/// Height of the pretend screen of the tests.
+const SCREEN: u32 = 720;
+
 struct Recorder(Arc<Mutex<Vec<Value>>>);
 
 impl Stage for Recorder {
@@ -302,19 +328,22 @@ impl Stage for Recorder {
         lock(&self.0).push(serde_json::from_str(&script[start..script.len() - 1]).expect("json"));
     }
     fn set_awake(&self, _awake: bool) {}
+    fn hls_variant(&self, url: &str, user_agent: &str) -> Option<String> {
+        core().hls_variant(url, user_agent, SCREEN)
+    }
     fn filter_folder(&self) -> PathBuf {
         std::env::temp_dir().join(format!("tarsio-test-filters-{}", std::process::id()))
     }
 }
 
-fn player(extra: &[(&'static str, &str)]) -> (Player, Arc<Mutex<Vec<Value>>>) {
+fn player(extra: &[(&'static str, &str)]) -> (Arc<Player>, Arc<Mutex<Vec<Value>>>) {
     let events = Arc::new(Mutex::new(Vec::new()));
     let mut player = Player::new(Arc::new(Recorder(Arc::clone(&events))), libmpv());
     player.overrides = extra.iter().map(|(name, value)| (*name, value.to_string())).collect();
-    (player, events)
+    (Arc::new(player), events)
 }
 
-fn open(player: &Player, generation: u64, url: &str, live: bool) {
+fn open(player: &Arc<Player>, generation: u64, url: &str, live: bool) {
     let options = json!({ "live": live, "bufferMs": 1000 }).to_string();
     player.call("playerOpen", &[json!(generation), json!(url), json!(options)]);
 }
@@ -562,22 +591,100 @@ fn dash_with_separate_audio_is_fetched_one_segment_at_a_time() {
     assert_eq!(connections("manifest.mpd", dash(true), false, 8), (1, 1));
 }
 
-/// A known limit of HLS, measured so that it does not grow unnoticed: FFmpeg reads a separate
-/// audio rendition beside the video, and probes every variant of a master playlist when it opens it.
+/// Two qualities: the low one fits the 720 lines of the test screen, the high one does not.
+const TWO_QUALITIES: &str = "#EXTM3U\n\
+    #EXT-X-STREAM-INF:BANDWIDTH=1000,RESOLUTION=640x360\na.m3u8\n\
+    #EXT-X-STREAM-INF:BANDWIDTH=2000,RESOLUTION=1920x1080\nb.m3u8\n";
+
+fn master_files(master: &str, live: bool) -> Vec<(&'static str, Vec<u8>)> {
+    segments(vec![
+        ("/a.m3u8", media_playlist(&SEGMENTS, live)),
+        ("/b.m3u8", media_playlist(&SEGMENTS, live)),
+        ("/master.m3u8", master.as_bytes().to_vec()),
+    ])
+}
+
 #[test]
-fn hls_renditions_and_variants_use_at_most_two_transfers() {
+fn a_master_playlist_is_resolved_first_and_only_one_quality_is_opened() {
     let _turn = alone();
-    let two_variants = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\na.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2000\nb.m3u8\n";
+    for live in [false, true] {
+        let server = serve(master_files(TWO_QUALITIES, live), true);
+        let (player, events) = player(&SILENT);
+        open(&player, 1, &format!("{}/master.m3u8", server.base), live);
+        assert!(wait_for(&events, state("playing")), "{:?}", lock(&events));
+        std::thread::sleep(Duration::from_secs(6));
+        player.shutdown();
+        let log = lock(&server.log);
+        eprintln!("master live={live}: {} open, {} sending, {:?}", log.concurrent, log.transfers, log.paths);
+        assert_eq!((log.concurrent, log.transfers), (1, 1), "live={live}");
+        assert_eq!(&log.paths[..2], ["/master.m3u8", "/a.m3u8"]);
+        assert!(log.paths.iter().all(|p| p != "/b.m3u8"), "only one quality: {:?}", log.paths);
+    }
+}
+
+#[test]
+fn a_moved_master_with_relative_addresses_is_followed() {
+    let _turn = alone();
+    let server = serve(
+        vec![
+            ("/old.m3u8", b"REDIRECT /sub/master.m3u8".to_vec()),
+            ("/sub/master.m3u8", b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv/list.m3u8\n".to_vec()),
+            ("/sub/v/list.m3u8", media_playlist(&["/s0.ts"], false)),
+            ("/s0.ts", CLIP.to_vec()),
+        ],
+        false,
+    );
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/old.m3u8", server.base), false);
+    assert!(wait_for(&events, state("playing")), "{:?}", lock(&events));
+    player.shutdown();
+    assert_eq!(lock(&server.log).paths[..3], ["/old.m3u8", "/sub/master.m3u8", "/sub/v/list.m3u8"]);
+}
+
+#[test]
+fn a_refused_variant_goes_back_to_the_master_once() {
+    let _turn = alone();
+    let master = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nused.m3u8\n".to_vec();
+    let server = serve(vec![("/master.m3u8", master)], false);
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/master.m3u8", server.base), true);
+    assert!(wait_for(&events, |e| e["t"] == "error"), "{:?}", lock(&events));
+    std::thread::sleep(Duration::from_millis(800));
+    player.shutdown();
+    let log = lock(&server.log);
+    // resolved, variant refused, master again (mpv), its variant refused: then give up
+    assert_eq!(log.paths.iter().filter(|p| *p == "/master.m3u8").count(), 2, "{:?}", log.paths);
+    assert_eq!(lock(&events).iter().filter(|e| e["t"] == "error").count(), 1);
+}
+
+#[test]
+fn zapping_while_a_master_is_still_downloading_keeps_one_connection() {
+    let _turn = alone();
+    let master = format!("{TWO_QUALITIES}# {}\n", "x".repeat(120_000));
+    let mut files = master_files(&master, false);
+    files.push(("/other.ts", CLIP.to_vec()));
+    let server = serve(files, true);
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/master.m3u8", server.base), false);
+    std::thread::sleep(Duration::from_millis(400));
+    open(&player, 2, &format!("{}/other.ts", server.base), false);
+    assert!(wait_for(&events, |e| e["g"] == 2 && e["t"] == "state" && e["v"] == "playing"), "{:?}", lock(&events));
+    player.shutdown();
+    let log = lock(&server.log);
+    let mut asked = log.paths.clone();
+    asked.dedup();
+    // the variant of the abandoned master is never asked for
+    assert_eq!((log.concurrent, asked), (1, vec!["/master.m3u8".to_string(), "/other.ts".to_string()]));
+}
+
+/// A known limit of HLS, measured so that it does not grow unnoticed: with the audio only in a
+/// separate rendition, video and audio are read side by side, as every player does.
+#[test]
+fn hls_with_separate_audio_uses_at_most_two_transfers() {
+    let _turn = alone();
     let separate_audio = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"x\",DEFAULT=YES,URI=\"b.m3u8\"\n\
                           #EXT-X-STREAM-INF:BANDWIDTH=1000,AUDIO=\"a\"\na.m3u8\n";
-    for master in [two_variants, separate_audio] {
-        let files = segments(vec![
-            ("/a.m3u8", media_playlist(&SEGMENTS, false)),
-            ("/b.m3u8", media_playlist(&SEGMENTS, false)),
-            ("/master.m3u8", master.as_bytes().to_vec()),
-        ]);
-        assert!(connections("master.m3u8", files, false, 7).1 <= 2);
-    }
+    assert!(connections("master.m3u8", master_files(separate_audio, false), false, 7).1 <= 2);
 }
 
 /// A folder with a secret for a hostile stream to reach for, removed at the end.

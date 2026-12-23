@@ -655,6 +655,34 @@ impl Runtime {
         self.snapshot().settings.allowed_cleartext_hosts.clone()
     }
 
+    /// Endereço da variante a reproduzir quando `url` é uma playlist mestre HLS (ver
+    /// [`iptv_core::hls::select_variant`]). Usa a rede das fontes (DNS escolhido, política de texto
+    /// puro) e não deixa conexão aberta. `None` em qualquer dúvida: reproduzir `url` como está.
+    pub fn hls_variant(&self, url: &str, user_agent: &str, referer: Option<&str>, max_height: u32) -> Option<String> {
+        /// Uma playlist mestre tem poucos KiB; acima disso não é o caso que se quer resolver.
+        const MASTER_LIMIT: u64 = 1024 * 1024;
+        if !iptv_core::hls::looks_like_hls(url) {
+            return None;
+        }
+        let sources = lock(&self.inner.reader).sources().ok()?;
+        let mut cfg = self.inner.net_cfg.clone();
+        cfg.timeout = Duration::from_secs(8);
+        let limit = cfg.max_decoded.for_kind(iptv_core::limits::ResourceKind::M3u).min(MASTER_LIMIT);
+        let mut http = iptv_net::HttpClient::new(&sources, cfg);
+        // pedido explícito de reprodução: o host do endereço está liberado, como no guia por URL
+        http.allow_host(url::Url::parse(url).ok()?.host_str()?);
+        for host in self.allowed_hosts() {
+            http.allow_host(&host);
+        }
+        let opts = RequestOpts {
+            user_agent: Some(user_agent.to_string()),
+            referer: referer.map(str::to_string),
+            ..RequestOpts::default()
+        };
+        let (address, body) = http.fetch_playlist(url, &opts, limit).ok()?;
+        iptv_core::hls::select_variant(&body, &address, max_height)
+    }
+
     /// Fontes em atualização neste momento.
     pub fn busy_sources(&self) -> Vec<String> {
         lock(&self.inner.busy).iter().cloned().collect()

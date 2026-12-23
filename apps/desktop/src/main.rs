@@ -44,7 +44,7 @@ const MAX_PLAYLIST_BYTES: u64 = 512 * 1024 * 1024;
 /// State of the running app.
 struct Shell {
     engine: Arc<Engine>,
-    player: Player,
+    player: Arc<Player>,
     stage: Arc<WindowStage>,
     proxy: proxy::Proxy,
     geometry_file: PathBuf,
@@ -161,6 +161,12 @@ impl Stage for WindowStage {
 
     fn filter_folder(&self) -> PathBuf {
         self.data.join("filters")
+    }
+
+    fn hls_variant(&self, url: &str, user_agent: &str) -> Option<String> {
+        // no larger than the screen the window is on
+        let height = self.window().and_then(|w| w.current_monitor().ok().flatten()).map_or(0, |m| m.size().height);
+        self.app.try_state::<Shell>()?.engine.hls_variant(url, user_agent, height)
     }
 }
 
@@ -505,7 +511,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let geometry_file = data.join("window.json");
     app.manage(Shell {
         engine: Arc::clone(&engine),
-        player: Player::new(Arc::clone(&stage) as Arc<dyn Stage>, library_dir),
+        player: Arc::new(Player::new(Arc::clone(&stage) as Arc<dyn Stage>, library_dir)),
         stage: Arc::clone(&stage),
         proxy: proxy::Proxy::new(),
         geometry_file: geometry_file.clone(),

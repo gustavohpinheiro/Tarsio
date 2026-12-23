@@ -19,6 +19,7 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+iptv_core = { path = "../../codigo/crates/iptv_core" }
 iptv_ffi = { path = "../../codigo/crates/iptv_ffi" }
 tauri = { version = "2", features = ["custom-protocol"] }
 tauri-plugin-dialog = "2"

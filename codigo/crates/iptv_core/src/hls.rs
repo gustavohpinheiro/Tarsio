@@ -157,6 +157,105 @@ pub fn name_from_url(url: &Url) -> String {
     url.host_str().unwrap_or("HLS").to_string()
 }
 
+/// O endereço pede uma playlist HLS (`.m3u8` no caminho ou o formato pedido na consulta)? Só nesses
+/// vale baixar antes de reproduzir: um fluxo contínuo (`.ts`) nunca termina de baixar.
+pub fn looks_like_hls(url: &str) -> bool {
+    let Ok(url) = Url::parse(url) else { return false };
+    let asked = url.query_pairs().any(|(key, value)| {
+        ["output", "type", "extension", "format"].iter().any(|k| key.eq_ignore_ascii_case(k))
+            && value.eq_ignore_ascii_case("m3u8")
+    });
+    asked || url.path().to_ascii_lowercase().ends_with(".m3u8")
+}
+
+/// Codecs (prefixo do `CODECS`) que o player decodifica em software ou hardware.
+const CODECS: [&str; 16] = [
+    "avc1", "avc3", "hvc1", "hev1", "av01", "vp09", "vp8", "mp4a", "ac-3", "ec-3", "opus", "flac", "mp3", "vorbis",
+    "wvtt", "stpp",
+];
+const VIDEO_CODECS: [&str; 7] = ["avc1", "avc3", "hvc1", "hev1", "av01", "vp09", "vp8"];
+
+struct Variant {
+    bandwidth: u64,
+    height: Option<u32>,
+    has_video: bool,
+    supported: bool,
+    audio_group: Option<String>,
+    uri: String,
+}
+
+/// A variante de uma playlist mestre que vale abrir sozinha, para o player não sondar todas (cada uma
+/// é uma conexão a mais com o provedor): a de maior banda com altura até `max_height` (0 = sem limite),
+/// entre as de codec conhecido e com o áudio dentro dela. Sem nenhuma que caiba, a de menor altura.
+///
+/// `None` = na dúvida, abrir a mestre: não é mestre, há variáveis, legendas ou câmeras em faixas
+/// separadas (abrir a variante as perderia), todas as variantes têm o áudio à parte, ou o endereço
+/// da escolhida não é http(s). `base` é o endereço final da mestre (depois dos redirecionamentos).
+pub fn select_variant(master: &[u8], base: &str, max_height: u32) -> Option<String> {
+    if detect(master) != Some(HlsKind::Master) {
+        return None;
+    }
+    let (text, _) = decode_text(master);
+    let mut separate_audio: Vec<String> = Vec::new();
+    let mut muxed_audio: Vec<String> = Vec::new();
+    let mut variants: Vec<Variant> = Vec::new();
+    let mut pending: Option<Variant> = None;
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if starts_ci(line, "#EXT-X-DEFINE") || line.contains("{$") {
+            return None;
+        }
+        if starts_ci(line, "#EXT-X-MEDIA:") {
+            let kind = attr_value(line, "TYPE").unwrap_or_default().to_ascii_uppercase();
+            let has_uri = attr_value(line, "URI").is_some();
+            match kind.as_str() {
+                "SUBTITLES" | "VIDEO" if has_uri => return None,
+                "AUDIO" => {
+                    let group = attr_value(line, "GROUP-ID").unwrap_or_default();
+                    if has_uri { separate_audio.push(group) } else { muxed_audio.push(group) }
+                }
+                _ => {}
+            }
+        } else if starts_ci(line, "#EXT-X-STREAM-INF:") {
+            let codecs: Vec<String> = attr_value(line, "CODECS")
+                .map(|c| c.split(',').map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty()).collect())
+                .unwrap_or_default();
+            let starts_with_any = |codec: &String, list: &[&str]| list.iter().any(|p| codec.starts_with(p));
+            let height = attr_value(line, "RESOLUTION")
+                .and_then(|r| r.split(['x', 'X']).nth(1).and_then(|h| h.parse().ok()));
+            pending = Some(Variant {
+                bandwidth: attr_value(line, "BANDWIDTH").and_then(|b| b.parse().ok()).unwrap_or(0),
+                height,
+                has_video: height.is_some() || codecs.is_empty() || codecs.iter().any(|c| starts_with_any(c, &VIDEO_CODECS)),
+                supported: codecs.iter().all(|c| starts_with_any(c, &CODECS)),
+                audio_group: attr_value(line, "AUDIO"),
+                uri: String::new(),
+            });
+        } else if !line.starts_with('#') {
+            if let Some(mut variant) = pending.take() {
+                variant.uri = line.to_string();
+                variants.push(variant);
+            }
+        }
+    }
+    // só áudio não substitui vídeo
+    let any_video = variants.iter().any(|v| v.has_video);
+    variants.retain(|v| {
+        let self_contained = v
+            .audio_group
+            .as_ref()
+            .is_none_or(|group| !separate_audio.contains(group) || muxed_audio.contains(group));
+        v.supported && self_contained && (v.has_video || !any_video)
+    });
+    let fits = |v: &&Variant| max_height == 0 || v.height.is_none_or(|h| h <= max_height);
+    let chosen = variants
+        .iter()
+        .filter(fits)
+        .max_by_key(|v| v.bandwidth)
+        .or_else(|| variants.iter().min_by_key(|v| (v.height.unwrap_or(0), u64::MAX - v.bandwidth)))?;
+    let url = Url::parse(base).ok()?.join(&chosen.uri).ok()?;
+    matches!(url.scheme(), "http" | "https").then(|| url.to_string())
+}
+
 /// Interpreta a lista como HLS (um único canal). `None` se não for HLS.
 pub fn parse(bytes: &[u8], base: Option<&Url>) -> Option<Playlist> {
     detect(bytes)?;
@@ -233,6 +332,57 @@ mod tests {
         assert_eq!(name_from_url(&u("http://c.invalid/live/Canal%20Um/master.m3u8")), "Canal Um");
         assert_eq!(name_from_url(&u("http://c.invalid/index.m3u8")), "c.invalid");
         assert_eq!(name_from_url(&u("http://c.invalid/tv_serra-hd.m3u8?token=x")), "tv serra hd");
+    }
+
+    const QUALIDADES: &str = "#EXTM3U\n\
+        #EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=640x360,CODECS=\"avc1.4d401e,mp4a.40.2\"\nsd/p.m3u8\n\
+        #EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720\n/hd/p.m3u8?t=1\n\
+        #EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080\nhttps://cdn.invalid/fhd.m3u8\n\
+        #EXT-X-STREAM-INF:BANDWIDTH=9000000,RESOLUTION=1920x1080,CODECS=\"dvh1.05.06\"\ndv.m3u8\n\
+        #EXT-X-STREAM-INF:BANDWIDTH=64000,CODECS=\"mp4a.40.2\"\nradio.m3u8\n";
+    const BASE: &str = "http://s.invalid/live/master.m3u8";
+
+    #[test]
+    fn escolhe_a_maior_banda_que_cabe_na_tela() {
+        let pick = |height| select_variant(QUALIDADES.as_bytes(), BASE, height);
+        assert_eq!(pick(2160).as_deref(), Some("https://cdn.invalid/fhd.m3u8"), "o codec sem suporte fica de fora");
+        assert_eq!(pick(0), pick(2160));
+        assert_eq!(pick(900).as_deref(), Some("http://s.invalid/hd/p.m3u8?t=1"));
+        assert_eq!(pick(720), pick(900));
+        assert_eq!(pick(360).as_deref(), Some("http://s.invalid/live/sd/p.m3u8"));
+        assert_eq!(pick(100).as_deref(), Some("http://s.invalid/live/sd/p.m3u8"), "nada cabe: a menor com vídeo");
+    }
+
+    #[test]
+    fn audio_junto_e_preferido_e_na_duvida_fica_a_mestre() {
+        let audio = "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"sep\",NAME=\"a\",URI=\"a.m3u8\"\n";
+        let separate = "#EXT-X-STREAM-INF:BANDWIDTH=5,AUDIO=\"sep\"\nv.m3u8\n";
+        let muxed = "#EXT-X-STREAM-INF:BANDWIDTH=1\nm.m3u8\n";
+        let pick = |body: String| select_variant(format!("#EXTM3U\n{body}").as_bytes(), BASE, 1080);
+        assert_eq!(pick(format!("{audio}{separate}{muxed}")).as_deref(), Some("http://s.invalid/live/m.m3u8"));
+        assert_eq!(pick(format!("{audio}{separate}")), None);
+        // um idioma embutido na variante: ela serve
+        let embedded = "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"sep\",NAME=\"b\",DEFAULT=YES\n";
+        assert_eq!(pick(format!("{embedded}{audio}{separate}")).as_deref(), Some("http://s.invalid/live/v.m3u8"));
+        for doubt in [
+            "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"s\",NAME=\"pt\",URI=\"s.m3u8\"\n",
+            "#EXT-X-DEFINE:NAME=\"host\",VALUE=\"a\"\n",
+        ] {
+            assert_eq!(pick(format!("{doubt}{muxed}")), None, "{doubt}");
+        }
+        assert_eq!(pick("#EXT-X-STREAM-INF:BANDWIDTH=1\nfile:///etc/passwd\n".into()), None);
+        assert_eq!(pick("#EXT-X-STREAM-INF:BANDWIDTH=1\n{$host}/v.m3u8\n".into()), None);
+        assert_eq!(select_variant(MIDIA.as_bytes(), BASE, 1080), None);
+    }
+
+    #[test]
+    fn so_enderecos_de_playlist_sao_baixados_antes() {
+        for url in ["http://a.invalid/x.M3U8?t=1", "http://a.invalid/play?output=m3u8"] {
+            assert!(looks_like_hls(url), "{url}");
+        }
+        for url in ["http://a.invalid/live/u/p/1.ts", "http://a.invalid/live/u/p/1", "http://a.invalid/f.mp4", "x"] {
+            assert!(!looks_like_hls(url), "{url}");
+        }
     }
 
     #[test]

@@ -23,8 +23,10 @@ OpenGL sob o WebView, que ainda não foi escrita.
 Macs Intel ficam de fora: não há libmpv fixado para eles (o Homebrew não publica pacotes Intel do mpv atual).
 Fora do Windows, a busca num filme pode abrir a conexão nova um instante antes de fechar a antiga (HTTP do FFmpeg);
 com um provedor que só aceita uma conexão, a busca pode ser recusada. Em canais ao vivo não há busca. HLS e DASH são
-baixados um segmento por vez, menos a playlist mestre HLS (várias qualidades ou áudio separado), que pode usar duas
-conexões ao mesmo tempo.
+baixados um segmento por vez. A playlist mestre HLS é baixada antes, a conexão é fechada e só uma qualidade é aberta: a
+de maior banda que cabe na tela, com codec suportado e o áudio junto. Na dúvida (faixas de legenda ou de câmera,
+variáveis) o app abre a própria mestre, e aí são duas conexões. Um fluxo cujo áudio só existe em faixa separada precisa
+das duas, como em todo player.
 
 Ainda não há: gravação (escondida), Chromecast, busca por voz.
 
@@ -92,8 +94,8 @@ O único arquivo local lido é a lista que você escolhe, e quem a lê é o núc
 
 ## Servidor (pareamento e conta)
 
-O retransmissor ainda não aceita a origem do app de computador. Para aceitar, acrescente `'http://tarsio.localhost'` e
-`'tarsio://localhost'` a `TV_ORIGINS` em `apps/relay/src/index.js` e em `apps/relay/src/backup.js`.
+Compile com `VITE_RELAY_URL` apontando para o seu servidor (`https`). O servidor aceita a origem do app de computador no
+papel de TV.
 
 ## libmpv
 

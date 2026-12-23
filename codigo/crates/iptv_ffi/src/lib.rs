@@ -4865,6 +4865,14 @@ impl DeletionViews {
     }
 }
 
+impl Engine {
+    /// Variante a abrir quando `url` é uma playlist mestre HLS (para os cascos com player próprio).
+    /// Bloqueia enquanto baixa; `None` = reproduzir `url` como está.
+    pub fn hls_variant(&self, url: &str, user_agent: &str, max_height: u32) -> Option<String> {
+        self.rt.hls_variant(url, user_agent, None, max_height)
+    }
+}
+
 #[cfg(test)]
 impl Engine {
     fn snapshot_source_ids(&self) -> Vec<String> {

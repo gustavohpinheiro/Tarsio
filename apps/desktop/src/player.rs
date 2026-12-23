@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use crate::audio;
 use crate::filters;
 use crate::mpv::{self, Event, Mpv};
+use iptv_core::hls::looks_like_hls;
 
 /// The window side of the player.
 pub trait Stage: Send + Sync {
@@ -33,6 +34,9 @@ pub trait Stage: Send + Sync {
     fn set_awake(&self, awake: bool);
     /// A writable folder for the shader files of the picture filters.
     fn filter_folder(&self) -> PathBuf;
+    /// The variant to open instead of the HLS master playlist at `url` (`None` = open `url`). Blocks
+    /// while it downloads and leaves no connection open.
+    fn hls_variant(&self, url: &str, user_agent: &str) -> Option<String>;
 }
 
 #[derive(Default)]
@@ -48,6 +52,8 @@ struct Session {
     subtitle: String,
     size: (u32, u32),
     http_error: Option<u32>,
+    /// The master playlist behind the variant being played, to go back to once if it is refused.
+    fallback: Option<String>,
 }
 
 pub struct Player {
@@ -59,6 +65,8 @@ pub struct Player {
     /// libmpv quit by itself (its own window was closed): a new instance is needed.
     quit: Arc<AtomicBool>,
     audio_filter: Mutex<String>,
+    /// One open request at a time: resolving a master playlist is a connection of its own.
+    opening: Mutex<()>,
     /// Extra mpv options, used by the tests to run without a window or a sound card.
     overrides: Vec<(&'static str, String)>,
 }
@@ -104,6 +112,10 @@ pub fn stream_settings(url: &str, live: bool) -> [(&'static str, String); 3] {
         ("stream-lavf-o", stream),
         ("curl-enabled", if live { "no" } else { "yes" }.to_string()),
     ]
+}
+
+fn user_agent(options: &Value) -> &str {
+    options["userAgent"].as_str().filter(|a| !a.is_empty()).unwrap_or("Tarsio/0.1")
 }
 
 fn emit(stage: &dyn Stage, generation: u64, mut event: Value) {
@@ -202,6 +214,7 @@ impl Player {
             closing: Arc::default(),
             quit: Arc::default(),
             audio_filter: Mutex::default(),
+            opening: Mutex::default(),
             overrides: Vec::new(),
         }
     }
@@ -241,7 +254,7 @@ impl Player {
     }
 
     /// One `playerX(args)` call of the page. Returns what the page gets back.
-    pub fn call(&self, method: &str, args: &[Value]) -> Value {
+    pub fn call(self: &Arc<Self>, method: &str, args: &[Value]) -> Value {
         let text = |i: usize| args.get(i).and_then(Value::as_str).unwrap_or_default();
         let number = |i: usize| args.get(i).and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(0.0);
         match method {
@@ -300,41 +313,75 @@ impl Player {
         }
     }
 
-    fn open(&self, generation: u64, url: &str, options_json: &str) {
+    /// Starts an open request and returns at once: the page waits for this call, and resolving a
+    /// master playlist takes a download. The outcome arrives as events.
+    fn open(self: &Arc<Self>, generation: u64, url: &str, options_json: &str) {
         let options: Value = serde_json::from_str(options_json).unwrap_or_default();
         let live = options["live"].as_bool().unwrap_or(false);
         *lock(&self.session) = Session { generation, active: true, live, state: "loading", ..Session::default() };
         // before `loadfile`, so that nothing the stream reports can arrive ahead of it
         emit(&*self.stage, generation, json!({ "t": "state", "v": "loading" }));
         self.stage.set_awake(true);
-        if let Err(message) = self.load(url, &options, live) {
-            lock(&self.session).active = false;
-            self.stage.set_awake(false);
-            emit(&*self.stage, generation, json!({ "t": "state", "v": "error" }));
-            emit(&*self.stage, generation, json!({ "t": "error", "msg": message }));
+        // a master playlist is downloaded before mpv opens anything: the previous stream goes first
+        if looks_like_hls(url) {
+            self.with(|mpv| {
+                let _ = mpv.command(&["stop"]);
+            });
         }
+        let (player, url) = (Arc::clone(self), url.to_string());
+        std::thread::spawn(move || {
+            if let Err(message) = player.load(generation, &url, &options, live) {
+                if !player.wanted(generation) {
+                    return;
+                }
+                lock(&player.session).active = false;
+                player.stage.set_awake(false);
+                emit(&*player.stage, generation, json!({ "t": "state", "v": "error" }));
+                emit(&*player.stage, generation, json!({ "t": "error", "msg": message }));
+            }
+        });
     }
 
-    fn load(&self, url: &str, options: &Value, live: bool) -> Result<(), String> {
+    /// Whether the open request of `generation` is still the one the page wants.
+    fn wanted(&self, generation: u64) -> bool {
+        let session = lock(&self.session);
+        session.active && session.generation == generation && !self.closing.load(Ordering::SeqCst)
+    }
+
+    fn load(&self, generation: u64, url: &str, options: &Value, live: bool) -> Result<(), String> {
         if !playable_url(url) {
             return Err("unsupported address".to_string());
         }
+        let _turn = lock(&self.opening);
+        if !self.wanted(generation) {
+            return Ok(());
+        }
+        let agent = user_agent(options);
+        // in doubt, `None`: the address is played as it is
+        let variant = self.stage.hls_variant(url, agent).filter(|v| playable_url(v));
+        if !self.wanted(generation) {
+            return Ok(());
+        }
         let mpv = self.engine()?;
+        let address = variant.as_deref().unwrap_or(url);
         self.configure(&mpv, options, live);
-        for (name, value) in stream_settings(url, live) {
+        for (name, value) in stream_settings(address, live) {
             mpv.set(name, &value);
         }
         self.stage.set_video_visible(true);
         // held until the entry is known, so the event loop cannot see the file before we do
         let mut session = lock(&self.session);
-        mpv.command(&["loadfile", url, "replace"])?;
+        if !session.active || session.generation != generation {
+            return Ok(());
+        }
+        mpv.command(&["loadfile", address, "replace"])?;
         session.entry = mpv.number("playlist/0/id").unwrap_or(0.0) as i64;
+        session.fallback = variant.map(|_| url.to_string());
         Ok(())
     }
 
     fn configure(&self, mpv: &Mpv, options: &Value, live: bool) {
-        let agent = options["userAgent"].as_str().filter(|a| !a.is_empty()).unwrap_or("Tarsio/0.1");
-        mpv.set("user-agent", agent);
+        mpv.set("user-agent", user_agent(options));
         let start = options["startMs"].as_f64().unwrap_or(0.0) / 1000.0;
         mpv.set("start", &if start > 0.0 { format!("{start:.3}") } else { "none".into() });
         mpv.set("pause", "no");
@@ -410,7 +457,6 @@ impl EventLoop {
     /// Ends the session: reports the failure or the end and releases the connection.
     fn finish(&self, session: &mut Session, error: Option<String>) {
         session.loaded = false;
-        session.active = false;
         let generation = session.generation;
         // first of all: clears the playlist, so that nothing else gets opened while the reason is read
         let _ = self.mpv.command(&["stop"]);
@@ -426,6 +472,20 @@ impl EventLoop {
                 }
             }
         }
+        // the address of a variant may be good for one use only: ask for the master again, once
+        if error.is_some() && matches!(session.http_error, Some(401 | 403)) {
+            if let Some(master) = session.fallback.take() {
+                for (name, value) in stream_settings(&master, session.live) {
+                    self.mpv.set(name, &value);
+                }
+                if self.mpv.command(&["loadfile", &master, "replace"]).is_ok() {
+                    session.entry = self.mpv.number("playlist/0/id").unwrap_or(0.0) as i64;
+                    session.http_error = None;
+                    return;
+                }
+            }
+        }
+        session.active = false;
         match error {
             None => emit(&*self.stage, generation, json!({ "t": "state", "v": "ended" })),
             Some(error) => {

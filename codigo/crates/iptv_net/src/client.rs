@@ -434,6 +434,59 @@ impl HttpClient {
         Err(NetError::TooManyRedirects)
     }
 
+    /// Baixa uma playlist de reprodução inteira (até `limit` bytes) e devolve também o endereço final.
+    ///
+    /// Os hosts dos redirecionamentos são liberados: o player vai segui-los para o mesmo pedido do
+    /// usuário (servidores Xtream mandam o fluxo para outro endereço). O restante da política vale a
+    /// cada salto. O pedido vai com `Connection: close`: nada fica aberto quando a função retorna.
+    pub fn fetch_playlist(&mut self, url: &str, opts: &RequestOpts, limit: u64) -> Result<(String, Vec<u8>), NetError> {
+        let mut current = self.check_url(url)?;
+        for _ in 0..=MAX_REDIRECTS {
+            let mut req = self.with_timeouts(self.agent.get(current.as_str()), false).header("Connection", "close");
+            if let Some(ua) = &opts.user_agent {
+                req = req.header("User-Agent", ua);
+            }
+            if let Some(referer) = &opts.referer {
+                req = req.header("Referer", referer);
+            }
+            let resp = req.call().map_err(map_ureq)?;
+            let status = resp.status().as_u16();
+            if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                let next = resp
+                    .headers()
+                    .get("location")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|location| current.join(location).ok())
+                    .filter(|next| matches!(next.scheme(), "http" | "https"))
+                    .ok_or_else(|| NetError::Parse("redirecionamento sem Location".into()))?;
+                if let Some(host) = host_of(&next) {
+                    // HTTP simples só continua liberado se o destino também não perder a criptografia
+                    if next.scheme() == "http" && current.scheme() == "https" {
+                        return Err(NetError::HostNotAllowed { host });
+                    }
+                    self.allow_host(&host);
+                }
+                current = self.check_url(next.as_str())?;
+                continue;
+            }
+            if !(200..300).contains(&status) {
+                return Err(NetError::Http(status));
+            }
+            let mut body = Vec::new();
+            resp.into_body()
+                .into_with_config()
+                .limit(limit.saturating_add(1))
+                .reader()
+                .read_to_end(&mut body)
+                .map_err(|e| map_io(&e))?;
+            if body.len() as u64 > limit {
+                return Err(NetError::Parse("playlist maior que o limite".into()));
+            }
+            return Ok((current.to_string(), body));
+        }
+        Err(NetError::TooManyRedirects)
+    }
+
     /// GET de uma API JSON (sem seguir redirecionamentos). Qualquer status HTTP volta em
     /// [`ApiReply`] (o chamador decide: 404, 429 com `Retry-After`...). `headers` são extras
     /// (ex.: `Authorization`); nada deles aparece em mensagens de erro. Corpo limitado a 8 MiB.
