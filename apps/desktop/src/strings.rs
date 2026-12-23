@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 gustavohpinheiro
 
-//! The few texts of the native shell (menu and dialogs), in the three languages of the app.
+//! The few texts of the native shell (dialogs and the macOS menu), in the three languages of the app.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
@@ -21,11 +21,8 @@ impl Lang {
 }
 
 pub struct Texts {
-    pub file: &'static str,
-    pub open_playlist: &'static str,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub quit: &'static str,
-    pub view: &'static str,
-    pub fullscreen: &'static str,
     pub playlist_files: &'static str,
     pub open_failed: &'static str,
     pub vault_title: &'static str,
@@ -36,11 +33,7 @@ pub struct Texts {
 pub fn texts(lang: Lang) -> &'static Texts {
     match lang {
         Lang::Pt => &Texts {
-            file: "Arquivo",
-            open_playlist: "Abrir lista M3U…",
             quit: "Sair",
-            view: "Exibir",
-            fullscreen: "Tela cheia\tF",
             playlist_files: "Listas M3U",
             open_failed: "Não foi possível abrir a lista.",
             vault_title: "Cofre do sistema indisponível",
@@ -48,11 +41,7 @@ pub fn texts(lang: Lang) -> &'static Texts {
             start_failed: "O Tarsio não conseguiu abrir os seus dados.",
         },
         Lang::En => &Texts {
-            file: "File",
-            open_playlist: "Open M3U playlist…",
             quit: "Quit",
-            view: "View",
-            fullscreen: "Full screen\tF",
             playlist_files: "M3U playlists",
             open_failed: "The playlist could not be opened.",
             vault_title: "System vault unavailable",
@@ -60,11 +49,7 @@ pub fn texts(lang: Lang) -> &'static Texts {
             start_failed: "Tarsio could not open your data.",
         },
         Lang::Es => &Texts {
-            file: "Archivo",
-            open_playlist: "Abrir lista M3U…",
             quit: "Salir",
-            view: "Ver",
-            fullscreen: "Pantalla completa\tF",
             playlist_files: "Listas M3U",
             open_failed: "No se pudo abrir la lista.",
             vault_title: "Almacén del sistema no disponible",

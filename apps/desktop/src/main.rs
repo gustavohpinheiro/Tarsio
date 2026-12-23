@@ -29,7 +29,6 @@ use std::time::Duration;
 use iptv_ffi::{AccessListener, AppSnapshot, Engine, EngineEvent, StateListener};
 use serde_json::{json, Value};
 use tauri::http::{Method, Request, Response};
-use tauri::menu::{Menu, MenuItem, Submenu};
 use tauri::{AppHandle, DragDropEvent, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
@@ -39,6 +38,7 @@ use crate::strings::{texts, Lang};
 const WINDOW: &str = "main";
 const START_URL: &str = "tarsio://localhost/index.html";
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
+const REVEAL_LIMIT: Duration = Duration::from_secs(4);
 const MAX_PLAYLIST_BYTES: u64 = 512 * 1024 * 1024;
 
 /// State of the running app.
@@ -49,6 +49,7 @@ struct Shell {
     proxy: proxy::Proxy,
     geometry_file: PathBuf,
     closing: AtomicBool,
+    revealed: AtomicBool,
 }
 
 struct WindowStage {
@@ -56,7 +57,7 @@ struct WindowStage {
     /// The data folder of the app.
     data: PathBuf,
     plane: OnceLock<surface::Plane>,
-    rect: Mutex<Option<layout::StageRect>>,
+    rect: Mutex<Option<layout::Share>>,
     /// Last real client size: a minimized window reports zero.
     size: Mutex<(u32, u32)>,
 }
@@ -77,7 +78,7 @@ impl WindowStage {
         })
     }
 
-    /// Follows the window size: the backdrop covers it and the video keeps its place on the stage.
+    /// Follows the window size: the backdrop covers it and the video keeps its share of it.
     fn relayout(&self) {
         let (Some(plane), Some((client_width, client_height))) = (self.plane.get().copied(), self.client_size()) else {
             return;
@@ -87,7 +88,7 @@ impl WindowStage {
         // copied out: no lock is held while windows move
         let rect = *self.rect.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(rect) = rect {
-            let (x, y, w, h) = layout::from_stage(rect, width, height);
+            let (x, y, w, h) = layout::from_share(rect, width, height);
             surface::place(plane.video, x, y, w, h);
         }
     }
@@ -142,7 +143,7 @@ impl Stage for WindowStage {
             return;
         }
         let factor = f64::from(client_width) / css_width;
-        let rect = layout::to_stage(
+        let rect = layout::to_share(
             x * factor,
             y * factor,
             width * factor,
@@ -226,26 +227,46 @@ fn language(app: &AppHandle) -> Lang {
     app.try_state::<Shell>().map_or(Lang::En, |shell| Lang::from_tag(&shell.engine.snapshot().language))
 }
 
-fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
-    let t = texts(language(app));
-    let open = MenuItem::with_id(app, "open", t.open_playlist, true, Some("CmdOrCtrl+O"))?;
-    let quit = MenuItem::with_id(app, "quit", t.quit, true, Some("CmdOrCtrl+Q"))?;
-    let fullscreen = MenuItem::with_id(app, "fullscreen", t.fullscreen, true, None::<&str>)?;
-    let file = Submenu::with_items(app, t.file, true, &[&open, &quit])?;
-    let view = Submenu::with_items(app, t.view, true, &[&fullscreen])?;
-    Menu::with_items(app, &[&file, &view])
-}
-
-fn refresh_menu(app: &AppHandle) {
-    if let Ok(menu) = build_menu(app) {
-        let _ = app.set_menu(menu);
-    }
+/// macOS needs a menu for the system shortcuts (copy, paste, quit); elsewhere there is none.
+#[cfg(target_os = "macos")]
+fn mac_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, PredefinedMenuItem as Item, Submenu};
+    let quit = Item::quit(app, Some(texts(language(app)).quit))?;
+    let app_menu = Submenu::with_items(app, "Tarsio", true, &[&quit])?;
+    let edit = Submenu::with_items(
+        app,
+        "Edit",
+        true,
+        &[&Item::cut(app, None)?, &Item::copy(app, None)?, &Item::paste(app, None)?, &Item::select_all(app, None)?],
+    )?;
+    Menu::with_items(app, &[&app_menu, &edit])
 }
 
 fn set_fullscreen(app: &AppHandle, fullscreen: bool) {
     let Some(window) = app.get_webview_window(WINDOW) else { return };
     let _ = window.set_fullscreen(fullscreen);
-    let _ = if fullscreen { window.hide_menu() } else { window.show_menu() };
+}
+
+fn toggle_maximize(window: &WebviewWindow) {
+    let _ = if window.is_maximized().unwrap_or(false) { window.unmaximize() } else { window.maximize() };
+}
+
+/// Shows the window once the page has something to show (or the fallback gave up waiting).
+fn reveal(app: &AppHandle) {
+    let Some(shell) = app.try_state::<Shell>() else { return };
+    if shell.revealed.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let (Some(window), Some(shell)) = (handle.get_webview_window(WINDOW), handle.try_state::<Shell>()) else {
+            return;
+        };
+        restore_geometry(&window, &shell.geometry_file);
+        shell.stage.relayout();
+        let _ = window.show();
+        let _ = window.set_focus();
+    });
 }
 
 fn is_fullscreen(app: &AppHandle) -> bool {
@@ -313,7 +334,7 @@ fn choose_playlist(app: &AppHandle) {
 }
 
 /// `window.TarsioCore.call(method, argsJson)`.
-fn core_call(app: &AppHandle, shell: &Shell, body: &[u8]) -> String {
+fn core_call(shell: &Shell, body: &[u8]) -> String {
     let (method, args): (String, String) = match serde_json::from_slice(body) {
         Ok(call) => call,
         Err(_) => return "u".into(),
@@ -323,12 +344,7 @@ fn core_call(app: &AppHandle, shell: &Shell, body: &[u8]) -> String {
         // timing marks and the Android home screen have no meaning here
         "mark" | "home_refresh" | "discard_home_link" | "take_home_link" | "resolve_home_link" => "u".into(),
         _ => {
-            let language_may_change = method == "dispatch" && args.contains("set_language");
             let reply = shell.engine.web_call(method.clone(), args);
-            if language_may_change {
-                let handle = app.clone();
-                let _ = app.run_on_main_thread(move || refresh_menu(&handle));
-            }
             page_reply(&method, reply)
         }
     }
@@ -373,6 +389,24 @@ fn native_call(app: &AppHandle, shell: &Shell, body: &[u8]) -> Value {
             }
             json!(was)
         }
+        "minimizeWindow" | "toggleMaximize" | "dragWindow" => {
+            if let Some(window) = app.get_webview_window(WINDOW) {
+                match method.as_str().unwrap_or_default() {
+                    "minimizeWindow" => drop(window.minimize()),
+                    "dragWindow" => drop(window.start_dragging()),
+                    _ => toggle_maximize(&window),
+                }
+            }
+            Value::Null
+        }
+        "windowState" => {
+            let maximized = app.get_webview_window(WINDOW).and_then(|w| w.is_maximized().ok()).unwrap_or(false);
+            json!({ "maximized": maximized, "fullscreen": is_fullscreen(app) })
+        }
+        "pageReady" => {
+            reveal(app);
+            Value::Null
+        }
         "openPlaylist" => {
             choose_playlist(app);
             Value::Null
@@ -403,6 +437,9 @@ fn content_security_policy() -> String {
     )
 }
 
+/// The look of the computer interface. Only this shell serves it: the TV package never carries it.
+const DESKTOP_CSS: &str = include_str!("../../tizen_web/src/ui/desktop.css");
+
 fn respond(status: u16, content_type: &str, body: Vec<u8>) -> Response<Cow<'static, [u8]>> {
     Response::builder()
         .status(status)
@@ -418,7 +455,7 @@ fn serve(app: &AppHandle, request: &Request<Vec<u8>>) -> Response<Cow<'static, [
     let shell = app.try_state::<Shell>();
     match (request.method(), path, shell) {
         (&Method::POST, "/__core", Some(shell)) => {
-            respond(200, "text/plain; charset=utf-8", core_call(app, &shell, request.body()).into_bytes())
+            respond(200, "text/plain; charset=utf-8", core_call(&shell, request.body()).into_bytes())
         }
         (&Method::POST, "/__native", Some(shell)) => respond(
             200,
@@ -429,6 +466,7 @@ fn serve(app: &AppHandle, request: &Request<Vec<u8>>) -> Response<Cow<'static, [
             let answer = shell.proxy.fetch(request.uri().query().unwrap_or_default());
             respond(answer.status, &answer.content_type, answer.body)
         }
+        (&Method::GET, "/desktop.css", _) => respond(200, "text/css; charset=utf-8", DESKTOP_CSS.into()),
         (&Method::GET, _, _) => match app.asset_resolver().get(path.to_string()) {
             Some(asset) if asset.mime_type == "text/html" => {
                 respond(200, "text/html; charset=utf-8", classic_scripts(&asset.bytes))
@@ -450,6 +488,8 @@ fn classic_scripts(html: &[u8]) -> Vec<u8> {
         .filter(|line| !line.contains("$WEBAPIS/") && !line.contains("application/avplayer"))
         .collect::<Vec<_>>()
         .join("\n")
+        // last in the document: it wins over the styles the bundle adds to the head
+        .replace("</body>", "<link rel=\"stylesheet\" href=\"./desktop.css\"></body>")
         .into_bytes()
 }
 
@@ -463,7 +503,11 @@ fn is_app_url(url: &url::Url) -> bool {
 }
 
 fn restore_geometry(window: &WebviewWindow, file: &Path) {
-    let Some(saved) = window_state::load(file) else { return };
+    let Some(saved) = window_state::load(file) else {
+        // first run
+        let _ = window.maximize();
+        return;
+    };
     let on_screen = window.available_monitors().unwrap_or_default().iter().any(|m| {
         let (position, size) = (m.position(), m.size());
         window_state::visible_on(saved, (position.x, position.y, size.width, size.height))
@@ -542,6 +586,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         proxy: proxy::Proxy::new(),
         geometry_file: geometry_file.clone(),
         closing: AtomicBool::new(false),
+        revealed: AtomicBool::new(false),
     });
     engine.set_listener(Some(Arc::new(Listener { app: handle.clone() })));
     engine.set_access_listener(Some(Arc::new(Listener { app: handle.clone() })));
@@ -549,10 +594,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let start: url::Url = START_URL.parse()?;
     let mut builder = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::CustomProtocol(start))
         .title("Tarsio")
-        .inner_size(1280.0, 720.0)
-        .min_inner_size(640.0, 360.0)
+        .inner_size(1280.0, 800.0)
+        .min_inner_size(800.0, 540.0)
         .visible(false)
-        .menu(build_menu(&handle)?)
         .initialization_script(include_str!("shell.js"))
         // no F5, Ctrl+R, zoom or print shortcuts of the browser underneath
         .browser_accelerator_keys(false)
@@ -565,15 +609,27 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // is what lets the video plane show through; `transparent(true)` would leave the window without
     // a surface of its own. Elsewhere the video has its own window and the page stays opaque.
     let alpha = if cfg!(windows) { 0 } else { 255 };
-    builder = builder.background_color(tauri::window::Color(0, 0, 0, alpha));
+    builder = builder.background_color(tauri::window::Color(13, 27, 48, alpha));
+    // the page draws its own title bar; macOS keeps its buttons over the page
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.decorations(false).shadow(true);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true).menu(mac_menu(&handle)?);
+    }
     let window = builder.build()?;
     #[cfg(windows)]
     if let Some(plane) = surface::create(window.hwnd()?.0 as isize) {
         let _ = stage.plane.set(plane);
     }
-    restore_geometry(&window, &geometry_file);
-    stage.relayout();
-    window.show()?;
+    // shown by the page's first paint; never later than this
+    let late = handle.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(REVEAL_LIMIT);
+        reveal(&late);
+    });
 
     if !vault_ready {
         let t = texts(language(&handle));
@@ -639,16 +695,6 @@ fn main() {
         .register_asynchronous_uri_scheme_protocol("tarsio", |context, request, responder| {
             let app = context.app_handle().clone();
             tauri::async_runtime::spawn_blocking(move || responder.respond(serve(&app, &request)));
-        })
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            "open" => choose_playlist(app),
-            "fullscreen" => set_fullscreen(app, !is_fullscreen(app)),
-            "quit" => {
-                if let Some(window) = app.get_webview_window(WINDOW) {
-                    let _ = window.close();
-                }
-            }
-            _ => {}
         })
         .on_window_event(on_window_event)
         .setup(setup)

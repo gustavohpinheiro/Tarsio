@@ -339,6 +339,11 @@ impl Player {
                     return json!({ "muted": mpv.flag("mute"), "volume": mpv.number("volume") });
                 }
             }
+            "volumeState" => {
+                if let Some(mpv) = self.current() {
+                    return json!({ "volume": mpv.number("volume") });
+                }
+            }
             "changeVolume" => {
                 if let Some(mpv) = self.current() {
                     let volume = (mpv.number("volume").unwrap_or(100.0) + number(0)).clamp(0.0, 130.0);

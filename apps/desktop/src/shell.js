@@ -26,6 +26,8 @@
     bridge[method] = function () { native(method, Array.prototype.slice.call(arguments)); };
   });
   window.TarsioNative = bridge;
+  // what only a computer has: the window, the volume, the file dialog
+  window.TarsioShell = { call: native };
 
   // every load of the page starts without video: a reload would otherwise leave it playing behind
   native('pageStarted', []);
@@ -35,22 +37,33 @@
   });
 
   var badgeTimer = 0;
-  function badge(text) {
+  function badge(text, icon) {
     var element = document.getElementById('desktop-badge');
     if (!element) {
       element = document.createElement('div');
       element.id = 'desktop-badge';
-      element.style.cssText = 'position:fixed;top:24px;right:24px;z-index:9999;padding:8px 16px;border-radius:8px;' +
-        'background:rgba(10,21,38,.85);color:#fff;font:700 20px sans-serif;pointer-events:none';
+      element.style.cssText = 'position:fixed;top:48px;right:24px;z-index:9999;padding:8px 12px;border-radius:8px;' +
+        'display:flex;align-items:center;background:rgba(10,21,38,.9);color:#fff;pointer-events:none;' +
+        "font:500 14px 'Tarsio Rounded',sans-serif;font-variant-numeric:tabular-nums";
       document.body.appendChild(element);
     }
-    element.textContent = text;
-    element.style.display = 'block';
+    element.textContent = '';
+    if (icon) {
+      var picture = document.createElement('span');
+      picture.style.cssText = 'display:flex;margin-right:8px';
+      picture.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" ' +
+        'stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">' + icon + '</svg>';
+      element.appendChild(picture);
+    }
+    element.appendChild(document.createTextNode(text));
+    element.style.display = 'flex';
     clearTimeout(badgeTimer);
     badgeTimer = setTimeout(function () { element.style.display = 'none'; }, 1500);
   }
   function sound(state) {
-    if (state) badge(state.muted ? '\uD83D\uDD07' : '\uD83D\uDD0A ' + Math.round(state.volume) + '%');
+    if (!state) return;
+    var speaker = '<path d="M4 9h4l5-4v14l-5-4H4z"/>';
+    badge(Math.round(state.volume) + '%', speaker + (state.muted ? '<path d="M16 9l5 6M21 9l-5 6"/>' : '<path d="M16 9a5 5 0 0 1 0 6"/>'));
   }
   // a text field has the focus, or the page takes typed letters (search, catalog, dialogs)
   function typing(target) {
@@ -64,6 +77,9 @@
     var key = event.key;
     if (event.ctrlKey && (key === 'o' || key === 'O')) {
       native('openPlaylist', []);
+      used = true;
+    } else if (event.ctrlKey && (key === 'q' || key === 'Q')) {
+      native('exitApp', []);
       used = true;
     } else if (event.ctrlKey || event.altKey || event.metaKey) {
       return;
