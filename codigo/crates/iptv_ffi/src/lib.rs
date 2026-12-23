@@ -163,6 +163,8 @@ pub struct Engine {
     pending_account: Mutex<Option<PendingAccount>>,
     /// Perfil (id + 1) desbloqueado pelo PIN no casco web fino (`unlock`); 0 = nenhum. Trocar de perfil bloqueia de novo.
     web_unlocked: AtomicU64,
+    /// Casco web fino: categoria de canais aberta na página (vazia = todos), usada pelo CH+/CH−.
+    web_live_context: Mutex<String>,
     /// Revisão do progresso de retomada (muda a cada gravação/limpeza de `progress`).
     progress_revision: AtomicU64,
     /// Casco web fino: índice persistido de repetidos, cursores, irmãs e progresso.
@@ -668,6 +670,7 @@ impl Engine {
             access_gate: Mutex::new(()),
             pending_account: Mutex::new(None),
             web_unlocked: AtomicU64::new(0),
+            web_live_context: Mutex::default(),
             progress_revision: AtomicU64::new(0),
             web_versions: Arc::default(),
             versions_cond: Arc::new((Mutex::new(0), Condvar::new())),

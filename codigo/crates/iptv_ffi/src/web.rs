@@ -580,6 +580,31 @@ impl Engine {
         })
     }
 
+    /// Canal anterior ou seguinte ao que toca, na mesma ordem e com os mesmos filtros da lista da página
+    /// (categoria aberta, ocultos e bloqueados de fora), com volta nas pontas.
+    fn web_channel_step(&self, delta: i64) -> Option<String> {
+        let current = iptv_app::selectors::active_session(&self.rt.snapshot()).map(|x| x.channel.clone())?;
+        let category = lock(&self.web_live_context).clone();
+        let mut ids: Vec<String> = Vec::new();
+        let mut cursor = Value::Null;
+        loop {
+            let args = [json!("live"), json!(category), json!(ids.len()), json!(500), cursor];
+            let page: Value = serde_json::from_str(&self.web_page(&args, false).ok()?).ok()?;
+            let items = page["items"].as_array()?;
+            ids.extend(items.iter().filter_map(|i| i["id"].as_str().map(str::to_string)));
+            cursor = page["next"].clone();
+            if items.is_empty() || ids.len() >= page["total"].as_u64().unwrap_or(0) as usize {
+                break;
+            }
+        }
+        let position = ids.iter().position(|id| {
+            let (source, raw) = decode_source_id(id);
+            raw == current.id && source.is_none_or(|x| x == current.source_id)
+        })?;
+        let next = (position as i64 + delta).rem_euclid(ids.len() as i64) as usize;
+        Some(ids.swap_remove(next))
+    }
+
     /// `dispatch(ação JSON) -> efeitos JSON`. Só as ações que a navegação usa; as demais não fazem nada.
     fn web_action(&self, action: &str) -> Result<String, String> {
         let v: Value = serde_json::from_str(action).map_err(|e| format!("JSON: {e}"))?;
@@ -587,7 +612,21 @@ impl Engine {
         let text = |k: &str| v[k].as_str().unwrap_or_default();
         let mut effects: Vec<Value> = Vec::new();
         let act = match ty {
-            "key" => Some(Action::Key(parse_key(text("key")).ok_or("tecla desconhecida")?)),
+            "key" => {
+                let key = parse_key(text("key")).ok_or("tecla desconhecida")?;
+                let delta = match key {
+                    iptv_app::keys::Key::ChUp => 1,
+                    iptv_app::keys::Key::ChDown => -1,
+                    _ => 0,
+                };
+                if delta != 0 && self.rt.snapshot().screen == Screen::Player {
+                    return match self.web_channel_step(delta) {
+                        Some(id) => self.web_action(&json!({"type": "play_item", "id": id}).to_string()),
+                        None => Ok("[]".into()),
+                    };
+                }
+                Some(Action::Key(key))
+            }
             "navigate" => Some(Action::Navigate(parse_screen(text("screen")).ok_or("tela desconhecida")?)),
             "onboarding_next" => Some(Action::OnboardingNext),
             "onboarding_back" => Some(Action::OnboardingBack),
@@ -1382,6 +1421,10 @@ impl Engine {
             // ---- estado reativo
             "snapshot_json" => s(self.web_snapshot().to_string()),
             "dispatch" => s(self.web_action(&arg_str(a, 0))?),
+            "set_live_context" => {
+                *lock(&self.web_live_context) = arg_str(a, 0);
+                undef()
+            }
             "t" => s(i18n::t(self.rt.snapshot().settings.language, &arg_str(a, 0))),
             "profiles" => {
                 let active = self.rt.snapshot().profile.id.clone();

@@ -3071,3 +3071,53 @@ fn marcar_serie_ou_episodio_como_visto_esconde_episodios_em_todas_as_versoes() {
     let (a_has, b_has) = e.progress_updated_at(iptv_ffi::MediaKind::Episode, a.clone(), ep_a.clone()).map(|p| (p.is_some(), e.progress_updated_at(iptv_ffi::MediaKind::Episode, b.clone(), ep_b.clone()).unwrap().is_some())).unwrap();
     assert!(!a_has && !b_has, "o progresso do episódio some nas duas versões");
 }
+
+const ZAP: &str = "#EXTM3U\n\
+#EXTINF:-1 group-title=\"Um\",A\nhttp://h.invalid/live/u/p/1.ts\n\
+#EXTINF:-1 group-title=\"Um\",B\nhttp://h.invalid/live/u/p/2.ts\n\
+#EXTINF:-1 group-title=\"Oculta\",C\nhttp://h.invalid/live/u/p/3.ts\n\
+#EXTINF:-1 group-title=\"Trancada\",D\nhttp://h.invalid/live/u/p/4.ts\n\
+#EXTINF:-1 group-title=\"Um\",E\nhttp://h.invalid/live/u/p/5.ts\n\
+#EXTINF:-1 group-title=\"Dois\",F\nhttp://h.invalid/live/u/p/6.ts\n";
+
+fn action(e: &Engine, value: Value) -> String {
+    call(e, "dispatch", &serde_json::json!([value.to_string()]).to_string())
+}
+
+#[test]
+fn ch_mais_e_menos_seguem_a_categoria_aberta_e_pulam_ocultos_e_bloqueados() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let source = e.add_source_m3u_bytes("Lista".into(), ZAP.as_bytes().to_vec()).unwrap();
+    assert!(e.wait_idle(20_000));
+    let cats = json(&e, "categories", r#"["live"]"#);
+    let cat = |name: &str| cats.as_array().unwrap().iter().find(|c| c["name"] == name).unwrap()["id"].as_str().unwrap().to_string();
+    let (um, oculta, trancada) = (cat("Um"), cat("Oculta"), cat("Trancada"));
+    let hidden = call(&e, "organize_categories_batch", &serde_json::json!([source, "live", serde_json::json!([oculta]).to_string(), "hide"]).to_string());
+    assert!(!hidden.starts_with('x') && !hidden.starts_with('e'), "{hidden}");
+    assert_eq!(call(&e, "set_pin", r#"["1234","s"]"#), "u");
+    assert_eq!(call(&e, "set_category_locked", &format!(r#"["{trancada}",true]"#)), "u");
+    call(&e, "lock_now", "[]");
+
+    let id_of = |name: &str| {
+        let page = json(&e, "items_page", r#"["live","",0,50]"#);
+        page["items"].as_array().unwrap().iter().find(|i| i["name"] == name).unwrap()["id"].as_str().unwrap().to_string()
+    };
+    let play = |name: &str| assert!(action(&e, serde_json::json!({"type": "play_item", "id": id_of(name)})).starts_with('s'));
+    let step = |key: &str| -> String {
+        let reply = action(&e, serde_json::json!({"type": "key", "key": key}));
+        let effects: Value = serde_json::from_str(reply.strip_prefix('s').unwrap()).unwrap();
+        let next = effects.as_array().unwrap().iter().find(|f| f["type"] == "play").unwrap_or_else(|| panic!("sem troca: {reply}"));
+        let page = json(&e, "items_page", r#"["live","",0,50]"#);
+        page["items"].as_array().unwrap().iter().find(|i| i["id"] == next["item_id"]).unwrap()["name"].as_str().unwrap().to_string()
+    };
+
+    // sem categoria aberta (e nos favoritos, como no Tizen): todos, sem os ocultos nem os bloqueados
+    play("A");
+    assert_eq!([step("ch_up"), step("ch_up"), step("ch_up"), step("ch_up")], ["B", "E", "F", "A"]);
+    assert_eq!(step("ch_down"), "F");
+    // com a categoria aberta, só os dela, com volta
+    assert_eq!(call(&e, "set_live_context", &format!(r#"["{um}"]"#)), "u");
+    play("B");
+    assert_eq!([step("ch_up"), step("ch_up"), step("ch_down")], ["E", "A", "E"]);
+}
