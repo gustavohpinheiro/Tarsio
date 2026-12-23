@@ -273,7 +273,8 @@ function send(message, key = false) {
   if (!key) {
     // Every non-key message is acknowledged by the TV; say what is going on until it is.
     settle();
-    help('waiting');
+    // An earlier result must not sit above the new "waiting" line.
+    status('connected', 'on', 'waiting');
   }
   queued++;
   sendQueue = sendQueue.then(async () => {

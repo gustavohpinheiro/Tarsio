@@ -490,3 +490,17 @@ it('shows the chosen file name under its own button', async () => {
   ctx.element('file').onchange();
   expect(ctx.element('fileName').textContent).toBe('channels.m3u');
 });
+
+it('drops the previous result from the card while the next one is pending', async () => {
+  const ctx = await load();
+  await open(ctx);
+  const tv = await ctx.tv();
+  ctx.element('text').value = 'um'; ctx.element('sendText').onclick();
+  await vi.waitFor(() => expect(ctx.sockets[0].sent.length).toBe(1));
+  for (const frame of await tv.encrypt({ type: 'ack', of: 'text', ok: true })) ctx.sockets[0].onmessage({ data: frame });
+  await vi.waitFor(() => expect(ctx.element('status').textContent).toBe('Text sent'));
+  ctx.element('text').value = 'dois'; ctx.element('sendText').onclick();
+  expect(ctx.element('status').textContent).toBe('Connected to the TV');
+  expect(ctx.element('help').textContent).toContain('Waiting for the TV');
+  await vi.waitFor(() => expect(ctx.sockets[0].sent.length).toBe(2));
+});
