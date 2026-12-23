@@ -157,6 +157,8 @@ export class RecordingsScreen extends MainScreen {
     const keep = this.view.focusIndex;
     this.entries = rec.list();
     this.view.setData(this.entries.length, (i) => this.entries[i]);
+    // gravando sem nada salvo ainda, o Parar é o único alvo
+    if (active && !this.entries.length) this.focusActiveBanner = true;
     if (this.entries.length > 0) {
       this.view.setFocus(Math.max(0, Math.min(keep, this.entries.length - 1)));
     }

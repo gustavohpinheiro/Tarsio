@@ -86,8 +86,8 @@ export class FavoritesScreen extends MainScreen {
     this.hint.style.display = this.favs.length ? '' : 'none';
     // dentro de uma pasta vazia ainda é preciso poder trocar ou apagar a pasta
     this.organizeBtn.style.display = this.favs.length || this.folder ? '' : 'none';
-    this.grid.setActive(this.zone === 'content');
     this.settleFocus();
+    this.zoneChanged();
   }
 
   private pick(it: Item): void {
@@ -129,7 +129,8 @@ export class FavoritesScreen extends MainScreen {
 
   override onKey(k: LogicalKey): boolean {
     if (k === 'blue') { this.organize(); return true; }
-    if (k === 'ok' && this.zone === 'content' && this.favs.length === 0) { this.organize(); return true; }
+    // em pasta vazia o único alvo visível é o Organizar; na lista geral vazia ele some
+    if (k === 'ok' && this.zone === 'content' && this.favs.length === 0 && this.folder) { this.organize(); return true; }
     return super.onKey(k);
   }
 
@@ -140,8 +141,13 @@ export class FavoritesScreen extends MainScreen {
     this.build();
   }
 
+  protected hasFocusTarget(): boolean {
+    return this.favs.length > 0 || !!this.folder;
+  }
+
   protected zoneChanged(): void {
     this.grid.setActive(this.zone === 'content');
+    this.organizeBtn.classList.toggle('focus', this.zone === 'content' && this.favs.length === 0 && !!this.folder);
   }
 
   private toggleAt(i: number): void {
