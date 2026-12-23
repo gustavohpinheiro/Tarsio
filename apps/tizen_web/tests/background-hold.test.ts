@@ -17,23 +17,25 @@ function guide(playing: () => boolean) {
     signals.push(opts.signal);
     return new Promise<number>((_resolve, reject) => opts.signal.addEventListener('abort', () => reject(new Error('cancelado'))));
   });
-  const failed = vi.fn(); const deferred = vi.fn();
+  const failed = vi.fn(); const deferred = vi.fn(); const status = vi.fn();
   const store = new Store(new MemoryKV());
   const epg = new EpgManager({ core: { raw: { epg_sources_json: () => JSON.stringify([source]), epg_set_source_error: failed } } as never,
     net: { fetchStream } as never, store, blobs: new MemoryBlobStore(), nowSec: () => 1000, isPlaying: playing,
-    onUserDataChanged: () => {}, onDeferred: deferred, useWorker: false });
-  return { epg, fetchStream, signals, failed, deferred };
+    onUserDataChanged: () => {}, onDeferred: deferred, status, useWorker: false });
+  return { epg, fetchStream, signals, failed, deferred, status };
 }
 
 describe('guia na página', () => {
   it('derruba o download parado à espera da resposta antes de o vídeo abrir', async () => {
-    const { epg, fetchStream, signals, failed } = guide(() => false);
+    const { epg, fetchStream, signals, failed, status } = guide(() => false);
     const refresh = epg.refreshSource(source.id);
     await vi.waitFor(() => expect(fetchStream).toHaveBeenCalledTimes(1));
     epg.holdForPlayback();
     expect(signals[0].aborted).toBe(true);
     await refresh;
     expect(failed).not.toHaveBeenCalled();
+    // o indicador de "atualizando o guia" sai da tela
+    expect(status).toHaveBeenLastCalledWith({ phase: 'idle', sourceId: source.id, message: '' });
   });
 
   it('com gravação ou reprodução, o pedido do usuário avisa e fica para depois', async () => {

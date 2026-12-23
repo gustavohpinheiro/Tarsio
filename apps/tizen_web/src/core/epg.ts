@@ -937,7 +937,7 @@ export class EpgManager {
         message: `EPG ${updated?.programme_count ?? 0}`,
       });
     } catch (err) {
-      if (ctl.signal.aborted) return;
+      if (ctl.signal.aborted) { this.d.status?.({ phase: 'idle', sourceId: id, message: '' }); return; }
       const rawMessage = err instanceof Error ? err.message : String(err);
       const msg = /https?:|username|password/i.test(rawMessage) ? 'erro ao atualizar guia' : rawMessage;
       this.raw().epg_set_source_error?.(id, msg);
