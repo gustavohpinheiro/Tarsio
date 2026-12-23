@@ -110,6 +110,8 @@ describe('guia', () => {
     const l = slotLayout({ s: 900, e: 4500 }, 1800)!;
     expect(l.left).toBe(0);
     expect(l.width).toBeGreaterThan(0);
+    // a escala da linha do tempo acompanha a largura da janela: meia hora a 4 px por minuto
+    expect(slotLayout({ s: 1800, e: 3600 }, 1800, 4)).toEqual({ left: 0, width: 116 });
   });
 });
 

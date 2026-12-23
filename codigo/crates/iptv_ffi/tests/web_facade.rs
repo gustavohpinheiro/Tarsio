@@ -3363,3 +3363,86 @@ fn sem_nenhuma_lista_as_telas_recebem_listas_vazias() {
     }
 }
 
+
+/// Data do XMLTV (`AAAAMMDDhhmmss +0000`) a partir de um instante Unix.
+fn xmltv_time(unix: i64) -> String {
+    let (days, secs) = (unix.div_euclid(86_400), unix.rem_euclid(86_400));
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}{month:02}{day:02}{:02}{:02}{:02} +0000", secs / 3600, secs / 60 % 60, secs % 60)
+}
+
+/// Servidor local de um guia com um programa no ar e o seguinte, para o canal `a.br`.
+fn guide_server() -> String {
+    use std::io::{Read, Write};
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let programme = |from: i64, to: i64, title: &str| {
+        format!("<programme start=\"{}\" stop=\"{}\" channel=\"a.br\"><title>{title}</title></programme>", xmltv_time(from), xmltv_time(to))
+    };
+    let body = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><tv><channel id=\"a.br\"><display-name>Canal Um</display-name></channel>{}{}</tv>",
+        programme(now - 600, now + 600, "No ar"),
+        programme(now + 600, now + 1800, "Depois"),
+    );
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/guia.xml", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = [0u8; 2048];
+            let _ = stream.read(&mut request);
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    url
+}
+
+#[test]
+fn a_fonte_xmltv_entra_e_o_guia_aparece_na_pagina_fina() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let id = e.add_source_m3u_bytes("Lista".into(), LIST.as_bytes().to_vec()).unwrap();
+    e.set_active_source(id);
+    assert_eq!(json(&e, "epg_sources_json", "[]"), serde_json::json!([]));
+    // endereço recusado chega à página como erro, com o motivo
+    assert!(call(&e, "epg_add_source", r#"["Guia","ftp://x/guia.xml"]"#).starts_with('x'));
+
+    let url = guide_server();
+    let added = json(&e, "epg_add_source", &serde_json::json!(["Guia", url]).to_string());
+    assert_eq!(added[0]["name"], "Guia");
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while json(&e, "epg_sources_json", "[]")[0]["channel_count"] == 0 {
+        assert!(std::time::Instant::now() < limit, "guia não importado: {}", json(&e, "epg_sources_json", "[]"));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    let counts = json(&e, "snapshot_json", "[]")["counts"].clone();
+    assert_eq!((counts["epg_channels"].as_u64(), counts["epg_matched"].as_u64()), (Some(1), Some(1)), "{counts}");
+    let channels = json(&e, "items_page", r#"["live","",0,10]"#);
+    let channel = channels["items"].as_array().unwrap().iter().find(|c| c["name"] == "Canal Um").unwrap()["id"].as_str().unwrap().to_string();
+    let now_next = json(&e, "now_next", &serde_json::json!([serde_json::json!([channel]).to_string(), 0]).to_string());
+    assert_eq!(now_next[&channel]["now"]["t"], "No ar", "{now_next}");
+    assert_eq!(now_next[&channel]["next"]["t"], "Depois");
+
+    let one = serde_json::json!([channel]).to_string();
+    let binding = json(&e, "epg_channel_binding", &one);
+    assert_eq!((binding["epg_id"].as_str(), binding["source_name"].as_str()), (Some("a.br"), Some("Guia")), "{binding}");
+    let candidates = json(&e, "epg_channel_candidates", &serde_json::json!([channel, "", 10]).to_string());
+    assert_eq!(candidates[0]["epg_id"], "a.br");
+    assert_eq!(call(&e, "epg_is_topic_index_ready", "[]"), "b1");
+    assert_eq!(json(&e, "epg_topic_now", r#"["news",null,0,0,10]"#)["index_ready"], true);
+    assert_eq!(json(&e, "epg_add_wishlist", r#"["final"]"#), serde_json::json!(["final"]));
+    assert_eq!(json(&e, "epg_wishlist_matches", "[0]"), serde_json::json!([]));
+
+    let source = added[0]["id"].as_str().unwrap();
+    assert_eq!(json(&e, "epg_set_source_enabled", &serde_json::json!([source, false]).to_string())[0]["enabled"], false);
+    assert_eq!(json(&e, "snapshot_json", "[]")["counts"]["epg_matched"], 0);
+    assert_eq!(json(&e, "epg_remove_source", &serde_json::json!([source]).to_string()), serde_json::json!([]));
+}

@@ -189,6 +189,7 @@ html.desktop .screen-live .preview { cursor: pointer; }
 html.desktop .preview .ph { font-size: 13px; }
 html.desktop .epg-card { font-size: 13px; overflow: auto; }
 html.desktop .screen-live .epg-card { padding: 12px 8px 8px; }
+html.desktop .epg-bind-meta { font-size: 12px; }
 html.desktop .epg-card .t { font-size: 16px; }
 html.desktop .epg-pick-btn { font-size: 13px; }
 
@@ -196,14 +197,15 @@ html.desktop .epg-pick-btn { font-size: 13px; }
 html.desktop .guide, html.desktop .guide-topics { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 html.desktop .guide > .vview, html.desktop .guide-topics > .vview { flex: 1 1 0; }
 html.desktop .guide-head { height: 28px; flex: none; margin-left: 208px; font-size: 12px; }
-html.desktop .now-line { top: 28px; }
 html.desktop .guide-row { height: 44px; }
 html.desktop .guide-ch { width: 200px; font-size: 13px; padding: 0 10px; }
 html.desktop .guide-ch > * + * { margin-left: 8px; }
 html.desktop .guide-slots { left: 208px; }
 html.desktop .slot { display: flex; flex-direction: column; justify-content: center; font-size: 13px; padding: 0 8px; line-height: 17px; cursor: pointer; }
 html.desktop:not(.by-key) body .guide-row.focus { background: transparent; }
-html.desktop .now-line { top: 28px; }
+/* a linha do agora é posicionada a partir da grade; o cabeçalho começa depois da coluna dos canais */
+html.desktop .now-line { top: 28px; bottom: auto; height: 100vh; margin-left: -208px; pointer-events: none; }
+html.desktop .guide { overflow: hidden; }
 html.desktop .slot .ts { font-size: 11px; }
 html.desktop .guide-tabs, html.desktop .guide-mods { margin-bottom: 4px; }
 html.desktop .guide-mods .mod-chip { height: 30px; font-size: 13px; }

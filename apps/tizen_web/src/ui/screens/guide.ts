@@ -40,8 +40,8 @@ export function alignWindow(nowSec: number): number {
 export function slotLayout(
   p: { s: number; e: number },
   winStart: number,
-  windowMin = WINDOW_MIN,
   ppm = PPM,
+  windowMin = WINDOW_MIN,
 ): { left: number; width: number } | null {
   const winEnd = winStart + windowMin * 60;
   if (p.e <= winStart || p.s >= winEnd) return null;

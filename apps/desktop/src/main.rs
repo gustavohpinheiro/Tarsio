@@ -194,14 +194,26 @@ impl Listener {
     }
 }
 
+/// What the page is told when the core finishes background work; `None` for events it does not show.
+fn page_script(event: &EngineEvent) -> Option<String> {
+    let changed = "window.__tnThinChanged&&window.__tnThinChanged()";
+    match event {
+        EngineEvent::SourceRefreshed { .. } | EngineEvent::SourceRefreshFailed { .. } | EngineEvent::EpgImported { .. } => Some(changed.into()),
+        EngineEvent::EpgFailed { message } => {
+            Some(format!("window.__tnThinEpgFailed&&window.__tnThinEpgFailed({})", serde_json::json!(message)))
+        }
+        _ => None,
+    }
+}
+
 impl StateListener for Listener {
     fn on_state(&self, _state: AppSnapshot) {}
 
     fn on_event(&self, event: EngineEvent) {
-        if matches!(event, EngineEvent::SourceRefreshed { .. } | EngineEvent::SourceRefreshFailed { .. }) {
+        if let Some(script) = page_script(&event) {
             if let Some(shell) = self.app.try_state::<Shell>() {
                 shell.engine.web_call("invalidate".into(), "[]".into());
-                self.run_script("window.__tnThinChanged&&window.__tnThinChanged()");
+                self.run_script(&script);
             }
         }
     }
@@ -707,6 +719,16 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_page_hears_about_the_guide() {
+        use iptv_ffi::EngineEvent;
+        let imported = super::page_script(&EngineEvent::EpgImported { programmes: 2 }).unwrap();
+        assert!(imported.contains("__tnThinChanged()"), "{imported}");
+        let failed = super::page_script(&EngineEvent::EpgFailed { message: "sem \"resposta\"".into() }).unwrap();
+        assert!(failed.contains("__tnThinEpgFailed(\"sem \\\"resposta\\\"\")"), "{failed}");
+        assert!(super::page_script(&EngineEvent::ImdbChanged).is_none());
+    }
+
     use super::*;
 
     #[test]

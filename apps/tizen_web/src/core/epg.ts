@@ -14,6 +14,7 @@ import type { Core } from './engine';
 import { cancellation, MAX_DECODED_XMLTV, type Net } from './net';
 import { recordTiming, timeSync, timingsEnabled, TimingSamples } from './timings';
 import { concatAsync, isPackedStore } from './blobs';
+import { isThinShell } from './thin';
 import { GuideWorkerPool, type GuideWorkers } from './epg-worker';
 import { clearNoRange, clearPartial, sweepPartials, type PartialStore } from './epg-partial';
 import { importGuideStream, isPausedForPlayback, windowPageKey, EPG_PAGE_SIZE, EPG_RETENTION_FUTURE_SECS, EPG_RETENTION_PAST_SECS } from './epg-stream';
@@ -46,6 +47,8 @@ export interface EpgManagerDeps {
   /** Fornece o worker do guia (testes); o padrão é um único worker reaproveitado e encerrado quando ocioso. */
   guideWorkers?: GuideWorkers;
   onUpdated?: (reason: 'sources' | 'bindings' | 'topics') => void;
+  /** Casco fino: quem baixa o guia e casa os canais é o núcleo nativo. O padrão detecta a ponte. */
+  native?: boolean;
   status?: (ev: { phase: 'epg' | 'idle' | 'done' | 'error'; sourceId: string; message: string }) => void;
 }
 
@@ -64,8 +67,11 @@ export class EpgManager {
   private topicTimer: ReturnType<typeof setTimeout> | null = null;
   private topicEpoch = 0;
   private readonly pool: GuideWorkers;
+  private readonly native: boolean;
+  private heldAt = 0;
 
   constructor(private readonly d: EpgManagerDeps) {
+    this.native = d.native ?? isThinShell();
     this.pool = d.guideWorkers ?? new GuideWorkerPool({ diagnostics: () => timingsEnabled() });
   }
 
@@ -145,6 +151,30 @@ export class EpgManager {
     const secrets = this.d.store.load<Secrets>('secrets', {});
     secrets[key] = url; this.d.store.save('secrets', secrets);
     return 'epg-secret://' + key;
+  }
+
+  /** Ação sobre as fontes no núcleo nativo: a resposta é a lista atualizada. */
+  private nativeSources(method: 'epg_add_source' | 'epg_set_source_enabled' | 'epg_move_source' | 'epg_set_source_offset' | 'epg_remove_source' | 'epg_clear_source_cache', ...args: unknown[]): EpgSourceConfig[] {
+    const raw = this.raw() as unknown as Record<string, (...values: unknown[]) => string>;
+    const reply = raw[method](...args);
+    this.d.onUpdated?.('sources');
+    return reply ? (JSON.parse(reply) as EpgSourceConfig[]) : this.sources();
+  }
+
+  /**
+   * Casco fino, chamado sempre que o app está à toa ou o catálogo muda: o nativo baixa o que estiver vencido.
+   * Com vídeo tocando, ao contrário, os downloads param (nenhuma rede de fundo durante a reprodução).
+   */
+  maintainNative(): void {
+    if (!this.native) return;
+    if (!this.d.isPlaying()) {
+      this.raw().epg_refresh_if_stale?.();
+      return;
+    }
+    // o nativo segura por 5 s: renova antes disso
+    if (Date.now() - this.heldAt < 3000) return;
+    this.heldAt = Date.now();
+    this.raw().epg_hold?.();
   }
 
   registerAutoSources(urls: string[]): EpgSourceConfig[] {
@@ -259,6 +289,7 @@ export class EpgManager {
   }
 
   async addSource(name: string, url: string, autoLoad = true): Promise<EpgSourceConfig[]> {
+    if (this.native) return this.nativeSources('epg_add_source', name, url.trim());
     const fn = this.raw().epg_add_source;
     if (!fn) return [];
     const before = new Set(this.sources().map((s) => s.id));
@@ -276,6 +307,7 @@ export class EpgManager {
   }
 
   async setSourceEnabled(id: string, enabled: boolean): Promise<EpgSourceConfig[]> {
+    if (this.native) return this.nativeSources('epg_set_source_enabled', id, enabled);
     const fn = this.raw().epg_set_source_enabled;
     if (!fn) return [];
     JSON.parse(fn.call(this.raw(), id, enabled)) as EpgSourceConfig[];
@@ -291,6 +323,7 @@ export class EpgManager {
   }
 
   async moveSource(id: string, delta: number): Promise<EpgSourceConfig[]> {
+    if (this.native) return this.nativeSources('epg_move_source', id, delta);
     const fn = this.raw().epg_move_source;
     if (!fn) return [];
     JSON.parse(fn.call(this.raw(), id, delta)) as EpgSourceConfig[];
@@ -310,6 +343,7 @@ export class EpgManager {
   }
 
   async setSourceOffset(id: string, offsetMinutes: number): Promise<EpgSourceConfig[]> {
+    if (this.native) return this.nativeSources('epg_set_source_offset', id, offsetMinutes);
     const fn = this.raw().epg_set_source_offset;
     if (!fn) return [];
     JSON.parse(fn.call(this.raw(), id, offsetMinutes)) as EpgSourceConfig[];
@@ -323,6 +357,7 @@ export class EpgManager {
   }
 
   async removeSource(id: string): Promise<EpgSourceConfig[]> {
+    if (this.native) return this.nativeSources('epg_remove_source', id);
     const fn = this.raw().epg_remove_source;
     if (!fn) return [];
     const removed = this.sources().find(s => s.id === id);
@@ -351,6 +386,7 @@ export class EpgManager {
   }
 
   async clearSourceCache(id: string): Promise<EpgSourceConfig[]> {
+    if (this.native) return this.nativeSources('epg_clear_source_cache', id);
     const fn = this.raw().epg_clear_source_cache;
     if (!fn) return [];
     fn.call(this.raw(), id);
@@ -760,6 +796,10 @@ export class EpgManager {
   }
   /** Baixa e importa uma fonte específica em fatias, sem travar a UI/vídeo. */
   async refreshSource(id: string, background = false): Promise<void> {
+    if (this.native) {
+      this.raw().epg_refresh_source?.(id);
+      return;
+    }
     const src = this.sources().find((s) => s.id === id);
     if (!src || !src.enabled) return;
     const url = src.url.indexOf('epg-secret://') === 0 ? this.d.store.load<Secrets>('secrets', {})[src.url.slice('epg-secret://'.length)] : src.url;
@@ -882,6 +922,11 @@ export class EpgManager {
   }
 
   async autoRefreshDue(force = false): Promise<void> {
+    if (this.native) {
+      if (force) this.raw().epg_refresh_all?.();
+      else this.maintainNative();
+      return;
+    }
     // Parciais vencidos ou de fontes removidas não ficam ocupando o armazenamento da TV (atualização automática e manual).
     // Não varre se a lista de fontes não pôde ser lida (erro não é "nenhuma fonte").
     const live = this.sourcesStrict();

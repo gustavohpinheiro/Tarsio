@@ -730,7 +730,8 @@ export class App implements Ctx {
     const loadCatalog = () => {
     if (thin) {
       // catálogo no SQLite nativo: redesenha a tela montada sem recriar o DOM (sem IndexedDB, wasm ou Workers)
-      (window as unknown as { __tnThinChanged?: () => void }).__tnThinChanged = () => { this.userRev++; this.refresh(); };
+      (window as unknown as { __tnThinChanged?: () => void }).__tnThinChanged = () => { this.userRev++; this.refresh(); this.epg.maintainNative(); };
+      (window as unknown as { __tnThinEpgFailed?: (message: string) => void }).__tnThinEpgFailed = (message) => { this.toast(message); this.refresh(); };
       (window as unknown as { __tnThinAccessChanged?: (profile: string) => void }).__tnThinAccessChanged = (profile) => {
         this.dropHomeLinkForProfile(profile);
         this.playback.checkAccess();
@@ -746,6 +747,8 @@ export class App implements Ctx {
       this.refresh();
       console.info('[thin] catálogo pronto na página');
       thinMark('catalog_ready');
+      this.epg.maintainNative();
+      setInterval(() => this.epg.maintainNative(), 60_000);
       finishBootOverlay();
       offerAfterProfile();
       return;
@@ -1012,6 +1015,7 @@ export class App implements Ctx {
     if (playing) {
       this.imdb.interrupt();
       this.tmdb.interrupt();
+      this.epg.maintainNative();
     }
     if (playing) this.announcements?.abort();
     else this.pollAnnouncements(snap);
