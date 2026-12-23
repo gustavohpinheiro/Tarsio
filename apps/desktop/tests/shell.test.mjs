@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { serverWarning } from '../scripts/server-warning.mjs';
 
 const source = readFileSync(new URL('../src/shell.js', import.meta.url), 'utf8');
 
@@ -132,4 +133,14 @@ test('the bridge offers what the page asks the player for, picture filters inclu
   for (const method of new Set(wanted)) {
     if (method !== 'playerLastFrame') assert.equal(typeof offered[method], 'function', method);
   }
+});
+
+test('packaging warns when the server address is missing, without repeating it', () => {
+  for (const value of [undefined, '', 'http://relay.example.invalid', 'https://user:secret@relay.example.invalid', 'https://relay.example.invalid/path']) {
+    const warning = serverWarning(value);
+    assert.match(warning, /NO phone pairing and NO account/, String(value));
+    assert.ok(!warning.includes('example.invalid') && !warning.includes('secret'));
+  }
+  assert.equal(serverWarning('https://relay.example.invalid'), null);
+  assert.equal(serverWarning('https://relay.example.invalid/'), null);
 });

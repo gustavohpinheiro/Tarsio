@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { serverWarning } from './server-warning.mjs';
 
 const app = join(dirname(fileURLToPath(import.meta.url)), '..');
 const root = join(app, '..', '..');
@@ -27,3 +28,6 @@ for (const name of ['LICENSE', 'LICENSE-EXCEPTION', 'THIRD_PARTY_NOTICES.md']) {
 execFileSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe'), ['-a', '-cf', zip, '-C', out, 'Tarsio']);
 rmSync(folder, { recursive: true, force: true });
 console.log(zip);
+// printed last, so that it is not lost above the rest
+const warning = serverWarning(process.env.VITE_RELAY_URL);
+if (warning) console.warn(warning);
