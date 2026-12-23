@@ -3128,6 +3128,20 @@ fn ch_mais_e_menos_seguem_a_categoria_aberta_e_pulam_ocultos_e_bloqueados() {
     assert_eq!(call(&e, "set_live_context", &format!(r#"["{um}"]"#)), "u");
     play("B");
     assert_eq!([step("ch_up"), step("ch_up"), step("ch_down")], ["E", "A", "E"]);
+
+    // a ordem guardada acompanha o que muda: ocultar tira, mostrar devolve
+    assert_eq!(call(&e, "set_live_context", r#"[""]"#), "u");
+    assert_eq!(step("ch_up"), "F");
+    let organize = |action: &str| {
+        let reply = call(&e, "organize_categories_batch", &serde_json::json!([source, "live", serde_json::json!([oculta]).to_string(), action]).to_string());
+        assert!(!reply.starts_with('x') && !reply.starts_with('e'), "{reply}");
+    };
+    organize("show");
+    play("B");
+    assert_eq!(step("ch_up"), "C");
+    organize("hide");
+    play("B");
+    assert_eq!(step("ch_up"), "E");
 }
 
 #[test]
@@ -3231,4 +3245,28 @@ fn perfil_infantil_muda_ajuste_comum_mas_nao_libera_servidor_sem_https() {
     e.select_profile(kid).unwrap();
     assert!(set(serde_json::json!({"epg_shift_hours": 1.0})).starts_with('s'));
     assert!(set(serde_json::json!({"allowed_cleartext_hosts": ["a.invalid", "b.invalid"]})).contains("PIN"));
+}
+
+/// Medida do CH+/CH− com 30 mil canais (`cargo test --release -- --ignored --nocapture medida_do_zapping`).
+#[test]
+#[ignore = "medida de desempenho"]
+fn medida_do_zapping_com_30_mil_canais() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let mut list = String::from("#EXTM3U\n");
+    for i in 0..30_000 {
+        list.push_str(&format!("#EXTINF:-1 group-title=\"G{}\",Canal {i}\nhttp://h.invalid/live/u/p/{i}.ts\n", i % 20));
+    }
+    e.add_source_m3u_bytes("Grande".into(), list.into_bytes()).unwrap();
+    assert!(e.wait_idle(120_000));
+    let page = json(&e, "items_page", r#"["live","",0,1]"#);
+    assert_eq!(page["total"], 30_000);
+    assert!(action(&e, serde_json::json!({"type": "play_item", "id": page["items"][0]["id"]})).starts_with('s'));
+    for key in ["ch_up", "ch_up", "ch_up", "ch_down", "ch_down"] {
+        let started = std::time::Instant::now();
+        let reply = action(&e, serde_json::json!({"type": "key", "key": key}));
+        assert!(reply.contains("\"play\""), "{reply}");
+        let elapsed = started.elapsed();
+        eprintln!("zapping {key}: {elapsed:?}");
+    }
 }

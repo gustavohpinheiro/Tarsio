@@ -326,6 +326,8 @@ pub(crate) struct VersionCache {
     pub(super) totals: HashMap<String, usize>,
     /// Histogramas acumulados de notas (`[usize; 101]` por fonte/tipo/acesso) pré-aquecidos em 2º plano.
     pub(super) rating_hists: HashMap<String, [usize; 101]>,
+    /// Ordem dos canais da categoria aberta para o CH+/CH−, com a chave do que a define.
+    pub(super) zap: Option<(String, Arc<Vec<String>>)>,
     /// Quantas verificações por fonte/geração rodaram (`distinct_tkeys`; para teste e medição).
     pub scans: u64,
     /// Quantas montagens em segundo plano foram disparadas (para teste de espera progressiva).
@@ -350,6 +352,7 @@ impl Default for VersionCache {
             normal_writer: None,
             before_cleanup_hook: None,
             cursors: Vec::new(),
+            zap: None,
             siblings_key: Default::default(),
             siblings: HashMap::new(),
             progress_key: Default::default(),
@@ -498,6 +501,7 @@ impl Engine {
         cache.failed_build = None;
         Self::retire_ready_scope(&mut cache);
         cache.cursors.clear();
+        cache.zap = None;
         cache.siblings.clear();
         cache.progress_key = Default::default();
         cache.progress_by_key.clear();
@@ -512,6 +516,7 @@ impl Engine {
             cache.totals.clear();
             cache.rating_hists.clear();
             cache.cursors.clear();
+            cache.zap = None;
             cache.siblings.clear();
             cache.progress_key = Default::default();
             cache.progress_by_key.clear();
@@ -565,6 +570,7 @@ impl Engine {
         cache.failed_build = None;
         Self::retire_ready_scope(&mut cache);
         cache.cursors.clear();
+        cache.zap = None;
         cache.siblings.clear();
         cache.progress_key = Default::default();
         cache.progress_by_key.clear();

@@ -585,7 +585,30 @@ impl Engine {
     /// (categoria aberta, ocultos e bloqueados de fora), com volta nas pontas.
     fn web_channel_step(&self, delta: i64) -> Option<String> {
         let current = iptv_app::selectors::active_session(&self.rt.snapshot()).map(|x| x.channel.clone())?;
-        let category = lock(&self.web_live_context).clone();
+        let ids = self.web_zap_order(&lock(&self.web_live_context).clone())?;
+        let position = ids.iter().position(|id| {
+            let (source, raw) = decode_source_id(id);
+            raw == current.id && source.is_none_or(|x| x == current.source_id)
+        })?;
+        let next = (position as i64 + delta).rem_euclid(ids.len() as i64) as usize;
+        Some(ids[next].clone())
+    }
+
+    /// Ids da categoria na ordem da lista. Relidos só quando a lista, o perfil, os ocultos ou o bloqueio mudam:
+    /// com dezenas de milhares de canais, ler tudo a cada toque é visível.
+    fn web_zap_order(&self, category: &str) -> Option<Arc<Vec<String>>> {
+        let signature = self.web_signature(&self.web_sources());
+        let ratings_rev = self.rt.read(|st| st.ratings_revision());
+        let key = format!(
+            "{signature}|{}|{}|{}|{}|{category}",
+            self.profile_id(),
+            self.access_revision(),
+            self.web_session_unlocked(),
+            self.web_ready_for(&signature, ratings_rev).is_some(),
+        );
+        if let Some((_, ids)) = lock(&self.web_versions).zap.as_ref().filter(|(k, _)| *k == key) {
+            return Some(ids.clone());
+        }
         let mut ids: Vec<String> = Vec::new();
         let mut cursor = Value::Null;
         loop {
@@ -598,12 +621,9 @@ impl Engine {
                 break;
             }
         }
-        let position = ids.iter().position(|id| {
-            let (source, raw) = decode_source_id(id);
-            raw == current.id && source.is_none_or(|x| x == current.source_id)
-        })?;
-        let next = (position as i64 + delta).rem_euclid(ids.len() as i64) as usize;
-        Some(ids.swap_remove(next))
+        let ids = Arc::new(ids);
+        lock(&self.web_versions).zap = Some((key, ids.clone()));
+        Some(ids)
     }
 
     /// Cadastro ou edição de lista vindos da página: a senha vai para o cofre e o arquivo para o disco do app.
