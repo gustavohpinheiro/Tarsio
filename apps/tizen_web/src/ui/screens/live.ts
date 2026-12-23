@@ -67,6 +67,8 @@ export class LiveScreen extends MainScreen {
   private selecting = false;
   private selected = new Set<string>();
   private previewId = '';
+  /** Canal que o último clique pediu para a prévia (computador): o clique seguinte nele abre em tela cheia. */
+  private pickedId = '';
 
   constructor(ctx: Ctx) {
     super(ctx, 'live', false, true);
@@ -593,7 +595,10 @@ export class LiveScreen extends MainScreen {
   private previewPicked(): boolean {
     const it = this.focused();
     if (!isDesktopUi() || !it || !this.ctx.snap().settings.preview || !profile().livePreview) return false;
-    if (this.ctx.playback.currentId === it.id && this.ctx.playback.state !== 'error') return false;
+    // num duplo clique a prévia ainda nem começou: vale o canal já pedido
+    const current = this.ctx.playback.currentId === it.id;
+    if (current ? this.ctx.playback.state !== 'error' : this.pickedId === it.id) return false;
+    this.pickedId = it.id;
     if (this.chView.itemCount === 0 || this.cats[this.catView.focusIndex]?.locked) return false;
     this.updateSide();
     this.schedulePreview();
@@ -618,6 +623,8 @@ export class LiveScreen extends MainScreen {
   private playFocused(): void {
     const it = this.focused();
     if (!it) return;
+    // uma prévia ainda por começar não pode abrir depois da tela cheia
+    if (this.timer) clearTimeout(this.timer);
     lastPlayedFocus = { id: it.id, category: this.catId, index: this.chView.focusIndex, query: this.field.value(), allCats: this.allCats };
     this.ctx.playItem(it.id);
   }

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FULLSCREEN } from '../src/player/adapter';
 import { DESKTOP_STRINGS } from '../src/ui/desktop';
 import { isDesktopUi, shellCall } from '../src/ui/desktopmode';
+import { LiveScreen } from '../src/ui/screens/live';
 import { applyStage } from '../src/ui/layout';
 import { overrideStrings, setLang, tr } from '../src/ui/strings';
 import { fitGrid } from '../src/ui/virtual';
@@ -59,6 +60,25 @@ describe('interface de computador', () => {
     expect(tr('first.type')).toBe('Adicionar a lista');
     setLang('en');
     expect(tr('first.type')).toBe('Add the playlist');
+  });
+
+  it('um clique num canal pede a prévia; o segundo, mesmo antes de ela começar, vai para a tela cheia', () => {
+    computer();
+    let focused = { id: 'c1' };
+    const screen = {
+      pickedId: '', focused: () => focused, chView: { itemCount: 2 }, cats: [{}], catView: { focusIndex: 0 },
+      ctx: { snap: () => ({ settings: { preview: true } }), playback: { currentId: '', state: 'idle' } },
+      updateSide: vi.fn(), schedulePreview: vi.fn(),
+    };
+    const click = () => (LiveScreen.prototype as unknown as { previewPicked(this: unknown): boolean }).previewPicked.call(screen);
+    expect(click()).toBe(true);
+    expect(click()).toBe(false);
+    focused = { id: 'c2' };
+    expect(click()).toBe(true);
+    // prévia que falhou: o clique tenta de novo em vez de abrir a tela cheia
+    screen.ctx.playback = { currentId: 'c2', state: 'error' };
+    expect(click()).toBe(true);
+    expect(screen.schedulePreview).toHaveBeenCalledTimes(3);
   });
 
   it('fora do app do computador não há chamada à casca', () => {
