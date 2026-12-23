@@ -90,23 +90,30 @@ export function field(
   key: string,
   label: string,
   attrs: Record<string, string | boolean> = {},
-  hint?: string
-): { el: HTMLElement; input: HTMLInputElement } {
+  hint?: string,
+  /** O erro diz o mesmo que a dica: enquanto ele aparece, ela fica escondida. */
+  errorReplacesHint = false
+): { el: HTMLElement; input: HTMLInputElement; hint: HTMLElement | null } {
   const id = 'f-' + key.replace(/\./g, '-');
   const input = h('input', { id, type: 'text', ...attrs });
   input.value = store[key] || '';
   const problem = fieldErrors[key];
   const message = problem ? h('p', { class: 'field-error', id: `${id}-error`, text: problem }) : null;
+  const hintEl = hint ? h('p', { class: 'hint', id: `${id}-hint`, text: hint }) : null;
   if (problem) {
     input.setAttribute('aria-invalid', 'true');
-    input.setAttribute('aria-describedby', `${id}-error`);
+    if (errorReplacesHint) hintEl?.setAttribute('hidden', '');
   }
+  const described = [problem ? `${id}-error` : '', hintEl && !(problem && errorReplacesHint) ? `${id}-hint` : ''].filter(Boolean).join(' ');
+  if (described) input.setAttribute('aria-describedby', described);
   input.addEventListener('input', () => {
     store[key] = input.value;
     if (!fieldErrors[key]) return;
     delete fieldErrors[key];
     input.removeAttribute('aria-invalid');
-    input.removeAttribute('aria-describedby');
+    hintEl?.removeAttribute('hidden');
+    if (hintEl) input.setAttribute('aria-describedby', `${id}-hint`);
+    else input.removeAttribute('aria-describedby');
     message?.remove();
   });
   const el = h(
@@ -115,9 +122,9 @@ export function field(
     h('label', { for: id, text: label }),
     input,
     message,
-    hint ? h('p', { class: 'hint', text: hint }) : null
+    hintEl
   );
-  return { el, input };
+  return { el, input, hint: hintEl };
 }
 
 export function selectField(

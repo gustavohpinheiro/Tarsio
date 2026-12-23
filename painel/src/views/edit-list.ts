@@ -5,8 +5,8 @@
 
 import { saveDrawerPayload, type AccountDevice, type DrawerPayload, type ExportedSource, type PanelSession, type WasmCore } from '../api';
 import { t } from '../i18n';
-import { clearFieldErrors, discardEdit, invalid, rerender, run, state, type EditedList } from '../state';
-import { button, field, h } from '../ui';
+import { clearFieldErrors, confirmFor, discardEdit, invalid, rerender, run, state, type EditedList } from '../state';
+import { button, field, fieldErrors, h } from '../ui';
 
 const URL_MASK = '***';
 
@@ -31,11 +31,46 @@ const server = (url: string): string => {
   }
 };
 
-export function openEdit(dev: AccountDevice, source: ExportedSource): void {
+const account = (source: ExportedSource): string => `${source.url}\n${source.username || ''}`;
+
+/** Há algo digitado que ainda não foi salvo. */
+function unsaved(): boolean {
+  if (!state.editing) return false;
+  const { base } = state.editing;
+  return Boolean(state.form['edit.pass']) || (['name', 'url', 'user'] as const).some((key) => (state.form[`edit.${key}`] ?? '') !== base[key]);
+}
+
+/**
+ * Fecha a edição para se fazer outra coisa; com mudanças não salvas, pergunta antes.
+ * `false` quando a pessoa prefere continuar editando.
+ */
+export async function leaveEdit(session: PanelSession): Promise<boolean> {
+  if (!state.editing) return true;
+  if (unsaved()) {
+    const name = session.drawers[state.editing.tvId]?.payload?.config.sources.find((s) => s.id === state.editing!.sourceId)?.name;
+    const ok = await confirmFor(session, {
+      title: t('list.discard_title'),
+      body: t('list.discard_body', name || state.editing.base.name),
+      confirm: t('list.discard'),
+      danger: true,
+    });
+    if (!ok) return false;
+  }
   discardEdit();
   clearFieldErrors();
+  rerender();
+  return true;
+}
+
+export async function openEdit(session: PanelSession, dev: AccountDevice, source: ExportedSource): Promise<void> {
+  if (state.editing?.sourceId === source.id && state.editing.tvId === dev.id) {
+    state.focusField = 'edit.name';
+    return rerender();
+  }
+  if (!(await leaveEdit(session))) return;
+  clearFieldErrors();
   const base = shown(source);
-  state.editing = { tvId: dev.id, sourceId: source.id, base };
+  state.editing = { tvId: dev.id, sourceId: source.id, base, account: account(source) };
   state.form['edit.name'] = base.name;
   state.form['edit.url'] = base.url;
   state.form['edit.user'] = base.user;
@@ -54,21 +89,39 @@ function closeEdit(): void {
 /** A lista em edição nesta TV; o rascunho some se a TV mudou ou a lista não existe mais. */
 export function editedSource(dev: AccountDevice, sources: ExportedSource[]): ExportedSource | null {
   if (!state.editing) return null;
-  const found = state.editing.tvId === dev.id ? sources.find((s) => s.id === state.editing!.sourceId) : undefined;
-  if (!found) discardEdit();
+  const sameTv = state.editing.tvId === dev.id;
+  const found = sameTv ? sources.find((s) => s.id === state.editing!.sourceId) : undefined;
+  if (!found) {
+    // nesta TV, só outro lugar tira a lista de baixo da edição: excluir por aqui fecha a edição antes
+    if (sameTv) state.banner = { kind: 'err', text: t('list.gone', state.editing.base.name) };
+    discardEdit();
+    clearFieldErrors();
+  }
   return found || null;
 }
 
 /** Campo que a pessoa não mexeu acompanha o que está salvo agora (a tela pode ter sido recarregada). */
 function follow(source: ExportedSource): void {
-  const { base } = state.editing!;
+  const editing = state.editing!;
+  const { base } = editing;
   const current = shown(source);
   for (const key of ['name', 'url', 'user'] as const) {
-    if (current[key] !== base[key] && state.form[`edit.${key}`] === base[key]) {
-      state.form[`edit.${key}`] = current[key];
-      base[key] = current[key];
-    }
+    if (state.form[`edit.${key}`] === base[key]) state.form[`edit.${key}`] = current[key];
+    base[key] = current[key];
   }
+  if (editing.account === account(source)) return;
+  editing.account = account(source);
+  // a senha digitada era da conta anterior
+  if (!state.form['edit.pass']) return;
+  delete state.form['edit.pass'];
+  fieldErrors['edit.pass'] = t('list.pass_cleared');
+}
+
+/** Outra conta ou outro servidor: a senha guardada nunca vai para lá. */
+function needsNewPassword(source: ExportedSource): boolean {
+  const typed = (state.form['edit.url'] || '').trim();
+  if ((state.form['edit.user'] || '').trim() !== (source.username || '')) return true;
+  return typed !== maskUrl(source.url) && server(typed.replace(/\/+$/, '')) !== server(source.url);
 }
 
 export function editForm(wasm: WasmCore, session: PanelSession, dev: AccountDevice, source: ExportedSource): HTMLElement {
@@ -81,11 +134,13 @@ export function editForm(wasm: WasmCore, session: PanelSession, dev: AccountDevi
     autocomplete: 'off',
     autocapitalize: 'off',
     spellcheck: 'false',
-  });
+  }, xtream ? t('list.other_provider') : undefined);
   const user = xtream ? field(state.form, 'edit.user', t('list.user'), { autocomplete: 'off', autocapitalize: 'off' }) : null;
+  const passHint = (): string => t(needsNewPassword(source) ? 'list.need_new_pass' : source.secret ? 'list.pass_keep' : 'list.pass_hint');
   const pass = xtream
-    ? field(state.form, 'edit.pass', t('list.pass'), { type: 'password', autocomplete: 'new-password' }, t(source.secret ? 'list.pass_keep' : 'list.pass_hint'))
+    ? field(state.form, 'edit.pass', t('list.pass'), { type: 'password', autocomplete: 'new-password' }, passHint(), true)
     : null;
+  for (const input of pass ? [url.input, user!.input] : []) input.addEventListener('input', () => (pass!.hint!.textContent = passHint()));
   const elsewhere = session.index.devices.filter((d) => d.id !== dev.id && session.drawers[d.id]?.payload?.config.sources.some((s) => s.id === source.id));
   const cancel = (): void => {
     closeEdit();
@@ -123,9 +178,7 @@ export function editForm(wasm: WasmCore, session: PanelSession, dev: AccountDevi
     const listUrl = keptUrl ? source.url : xtream ? typed.replace(/\/+$/, '') : typed;
     if (xtream) {
       if (!username) return invalid('edit.user', 'list.need_user');
-      // outra conta ou outro servidor: a senha guardada nunca vai para lá
-      const moved = username !== (source.username || '') || (!keptUrl && server(listUrl) !== server(source.url));
-      if (moved && !password) return invalid('edit.pass', 'list.need_new_pass');
+      if (needsNewPassword(source) && !password) return invalid('edit.pass', 'list.need_new_pass');
     }
     const next: ExportedSource = { ...source, name: listName, url: listUrl };
     if (xtream) next.username = username;

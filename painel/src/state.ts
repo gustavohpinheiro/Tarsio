@@ -28,6 +28,8 @@ export interface EditedList {
   tvId: string;
   sourceId: string;
   base: { name: string; url: string; user: string };
+  /** Endereço e usuário guardados: a senha digitada vale para eles. */
+  account: string;
 }
 
 export const state: {

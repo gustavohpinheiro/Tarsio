@@ -9,6 +9,7 @@ import { addTvDevice, createAccountFromPanel, emptyDrawer, saveDrawerPayload, ty
 import { setLang, t } from '../src/i18n';
 import { render, setWasmForTest, state } from '../src/main';
 import { go, resetSession } from '../src/state';
+import { setConfirmForTest } from '../src/ui';
 import { maskUrl } from '../src/views/edit-list';
 import { MockEl } from './fake-dom';
 import { makeRelayBackend } from './relay-backend';
@@ -198,5 +199,92 @@ describe('Editar lista', () => {
     const ctx = await open();
     expect(ctx.find('edit-s3')).toBeUndefined();
     expect(ctx.texts()).toContain(t('list.file_note'));
+  });
+});
+
+/** Outra aba grava sem que esta saiba: o próximo envio daqui dá conflito. */
+async function changeElsewhere(ctx: Awaited<ReturnType<typeof open>>, mutate: (p: ReturnType<typeof ctx.stored>) => void) {
+  const other = JSON.parse(JSON.stringify(ctx.stored()));
+  mutate(other);
+  const stale = { ...ctx.session.drawers[ctx.sala] };
+  await saveDrawerPayload(new Engine(), ctx.session, ctx.sala, other);
+  ctx.session.drawers[ctx.sala] = stale;
+}
+
+describe('Editar lista, revisão', () => {
+  afterEach(() => setConfirmForTest(null));
+
+  it('forgets a typed password when the user or server changed elsewhere, and says why', async () => {
+    const ctx = await open();
+    await ctx.click('edit-s1');
+    ctx.type('f-edit-pass', 'senha da ana');
+    await changeElsewhere(ctx, (p) => (p.config.sources[0].username = 'carla'));
+    await ctx.save();
+    expect(ctx.find('f-edit-pass').value).toBe('');
+    expect(ctx.texts()).toContain(t('list.pass_cleared'));
+    ctx.type('f-edit-name', 'Minha');
+    await ctx.save();
+    expect(ctx.stored().config.sources[0]).toMatchObject({ name: 'Minha', username: 'carla', secret: 'guardada' });
+  });
+
+  it('shows one message under the password, matching what is required, tied to the field', async () => {
+    const ctx = await open();
+    await ctx.click('edit-s1');
+    const hint = () => ctx.find('f-edit-pass-hint');
+    expect(hint().textContent).toBe(t('list.pass_keep'));
+    expect(ctx.find('f-edit-pass').attrs['aria-describedby']).toBe('f-edit-pass-hint');
+    ctx.type('f-edit-user', 'bia');
+    expect(hint().textContent).toBe(t('list.need_new_pass'));
+    await ctx.save();
+    expect(hint().attrs.hidden).toBe('');
+    expect(ctx.find('f-edit-pass').attrs['aria-describedby']).toBe('f-edit-pass-error');
+    ctx.type('f-edit-pass', 'x');
+    expect(hint().attrs.hidden).toBeUndefined();
+    expect(ctx.find('f-edit-pass').attrs['aria-describedby']).toBe('f-edit-pass-hint');
+    expect(ctx.texts()).toContain(t('list.other_provider'));
+  });
+
+  it('says the playlist was removed elsewhere instead of calling it a conflict', async () => {
+    const ctx = await open();
+    await ctx.click('edit-s1');
+    ctx.type('f-edit-name', 'Minha');
+    await changeElsewhere(ctx, (p) => (p.config.sources = p.config.sources.filter((s) => s.id !== 's1')));
+    await ctx.save();
+    expect(state.banner?.text).toBe(t('list.gone', 'Casa'));
+    expect(ctx.texts()).toContain(t('list.gone', 'Casa'));
+    expect(state.editing).toBeNull();
+    expect(ctx.stored().config.sources.map((s) => s.id)).toEqual(['s2', 's3']);
+  });
+
+  it('asks before an unsaved draft is dropped by another Edit or by Delete', async () => {
+    const ctx = await open();
+    const asked: string[] = [];
+    let answer = false;
+    setConfirmForTest(async (opts) => {
+      asked.push(opts.title);
+      return answer;
+    });
+    await ctx.click('edit-s1');
+    await ctx.click('edit-s2');
+    expect(asked).toEqual([]);
+    ctx.type('f-edit-name', 'Rascunho');
+    await ctx.click('edit-s1');
+    await ctx.click('del-s1');
+    expect(asked).toEqual([t('list.discard_title'), t('list.discard_title')]);
+    expect(ctx.find('f-edit-name').value).toBe('Rascunho');
+    answer = true;
+    await ctx.click('edit-s1');
+    expect(ctx.find('f-edit-name').value).toBe('Casa');
+    expect(ctx.writes).toEqual([]);
+  });
+
+  it('deletes the list being edited without reporting it as removed elsewhere', async () => {
+    const ctx = await open();
+    setConfirmForTest(async () => true);
+    await ctx.click('edit-s1');
+    await ctx.click('del-s1');
+    await pause();
+    expect(state.banner?.text).toBe(t('list.deleted'));
+    expect(state.editing).toBeNull();
   });
 });

@@ -104,6 +104,9 @@ function appView(wasm: WasmCore): HTMLElement {
   );
   const out = button(t('nav.signout'), () => void signOut(), { kind: 'ghost', icon: 'signout', id: 'signout', ariaLabel: t('nav.signout') });
 
+  // a tela é montada antes do aviso: o que ela descobrir já aparece neste desenho
+  const page = views[state.page]();
+
   return h(
     'div',
     { class: 'app' },
@@ -114,7 +117,7 @@ function appView(wasm: WasmCore): HTMLElement {
       announcements(),
       banner(),
       // `disabled` no conjunto trava todos os controles enquanto uma ação está em andamento.
-      h('fieldset', { class: 'plain', disabled: Boolean(state.busy) }, views[state.page]())
+      h('fieldset', { class: 'plain', disabled: Boolean(state.busy) }, page)
     )
   );
 }
