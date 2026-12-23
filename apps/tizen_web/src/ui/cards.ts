@@ -76,6 +76,12 @@ export function fillCard(el: HTMLElement, d: CardData, o: CardOpts): void {
   if (d.sub) el.appendChild(h('div', { class: 'pc-sub ell', text: d.sub }));
 }
 
+/** "Nome (2020)" vira nome e ano separados, só para exibir; busca e identidade seguem com o nome original. */
+function splitYear(title: string): { name: string; year: string } {
+  const m = /^(.*?\S)\s*\(((?:19|20)\d\d)\)$/.exec(title);
+  return m ? { name: m[1], year: m[2] } : { name: title, year: '' };
+}
+
 /** Dados de cartão de um item do núcleo (progresso vem do armazenamento de retomada, se houver). */
 export function cardOfItem(it: Item, resume?: ResumeStore): CardData {
   const e = resume?.objectEntry(it.id);
@@ -92,11 +98,13 @@ export function cardOfItem(it: Item, resume?: ResumeStore): CardData {
     if (!watched && n > 0) sub = t ? tr('watched.n_of', n, t) : tr('watched.n', n);
   }
   const q = parseQuality(it.name, it.cat);
+  const title = live ? { name: q.title, year: '' } : splitYear(q.title);
+  if (!sub) sub = title.year;
   return {
     watched,
     toggle: !live,
     id: it.id,
-    name: q.title,
+    name: title.name,
     img: live ? it.logo : it.cover || it.logo,
     logo: live,
     kind: live ? 'live' : it.kind === 'series' || it.kind === 'episode' ? 'series' : 'vod',
@@ -112,13 +120,14 @@ export function cardOfItem(it: Item, resume?: ResumeStore): CardData {
 /** Dados de cartão de uma entrada de "Continuar assistindo" (episódio mostra série e "S1E3"). */
 export function cardOfResume(e: ResumeEntry): CardData {
   const tag = episodeTag(e);
+  const title = splitYear(e.kind === 'episode' && e.series ? e.series : e.name);
   return {
     id: e.id,
-    name: e.kind === 'episode' && e.series ? e.series : e.name,
+    name: title.name,
     img: e.img,
     kind: e.kind === 'episode' ? 'series' : 'vod',
     ratio: ratioOf(e),
-    sub: tag ? `${tag} · ${e.name}` : '',
+    sub: tag ? `${tag} · ${e.name}` : title.year,
   };
 }
 
