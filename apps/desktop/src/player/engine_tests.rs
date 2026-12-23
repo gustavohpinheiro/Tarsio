@@ -191,3 +191,15 @@ fn a_refused_stream_reports_the_status() {
     // an instance left alive would keep FFmpeg's log for itself
     player.shutdown();
 }
+
+#[test]
+fn a_window_of_its_own_has_keys_and_the_stage_window_has_none() {
+    let own = options(None);
+    let value = |settings: &[(&str, String)], name: &str| {
+        settings.iter().filter(|(n, _)| *n == name).map(|(_, v)| v.clone()).collect::<Vec<_>>()
+    };
+    for name in ["osc", "input-default-bindings", "input-vo-keyboard"] {
+        assert_eq!(value(&own, name), ["yes"], "{name}");
+        assert_eq!(value(&options(Some(1)), name), ["no"], "{name}");
+    }
+}

@@ -145,7 +145,11 @@ fn options(window: Option<isize>) -> Vec<(&'static str, String)> {
         Some(window) => options.push(("wid", window.to_string())),
         None => {
             // a window of its own, with mpv's default keys so it can be driven and closed
+            // libmpv leaves the keyboard off unless asked
             options.retain(|(name, _)| !matches!(*name, "osc" | "input-default-bindings" | "input-vo-keyboard" | "input-cursor"));
+            for name in ["osc", "input-default-bindings", "input-vo-keyboard"] {
+                options.push((name, "yes".to_string()));
+            }
             options.push(("title", "Tarsio".to_string()));
         }
     }
