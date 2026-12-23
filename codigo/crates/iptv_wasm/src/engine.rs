@@ -7607,8 +7607,8 @@ impl Engine {
                 return Some(found);
             }
         }
-        // ids numéricos se repetem entre aparelhos: só servem de reserva os gerados (e sem identidade global)
-        if dp.gid.is_some() || dp_id.is_empty() || dp_id.bytes().all(|b| b.is_ascii_digit()) {
+        // ids numéricos se repetem entre aparelhos: só os gerados servem de reserva
+        if dp_id.is_empty() || dp_id.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
         self.user.profiles.iter().position(|p| p.id == dp_id)
