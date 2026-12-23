@@ -297,7 +297,8 @@ export class SettingsScreen extends MainScreen {
 
   constructor(ctx: Ctx, section?: string) {
     super(ctx, 'settings');
-    if (section) this.secIdx = Math.max(0, SECTIONS.findIndex((s) => s.id === section));
+    const shortcut = this.shortcutSection(section);
+    if (shortcut >= 0) this.secIdx = shortcut;
     const list = this.list;
     list.addEventListener('scroll', () => this.updateThumb(list, this.sectionThumb));
     this.panel.addEventListener('scroll', () => this.updateThumb(this.panel, this.rowThumb));
@@ -328,7 +329,7 @@ export class SettingsScreen extends MainScreen {
     this.content.appendChild(h('div', { class: 'cols settings-cols' }, h('div', { class: 'settings-column', style: { width: '420px' } }, list, h('div', { class: 'settings-track' }, this.sectionThumb), moreHint()), h('div', { class: 'settings-column', style: { flex: '1', minWidth: '0' } }, this.panel, h('div', { class: 'settings-track' }, this.rowThumb), moreHint())));
     this.buildRows();
     // quem chegou por um atalho já quer mexer na seção, não escolhê-la
-    if (section && this.rows.some((r) => r.run)) {
+    if (shortcut >= 0 && this.rows.some((r) => r.run)) {
       this.area = 'rows';
       this.rowIdx = entryRow(this.rows);
     }
@@ -1247,6 +1248,12 @@ export class SettingsScreen extends MainScreen {
     );
     this.lastSec = this.secIdx;
     this.rows = rows;
+  }
+
+  /** Índice da seção pedida por atalho; -1 se não há pedido ou se o perfil não a mostra. */
+  private shortcutSection(section?: string): number {
+    const i = SECTIONS.findIndex((s) => s.id === section);
+    return i >= 0 && !this.sectionHidden(i) ? i : -1;
   }
 
   private sectionHidden(i: number): boolean {
