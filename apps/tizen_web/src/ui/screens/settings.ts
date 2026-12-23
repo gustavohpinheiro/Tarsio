@@ -95,6 +95,8 @@ interface Row {
   color?: Partial<Record<LogicalKey, () => void>>;
   /** Texto corrido (instruções): quebra linha e não recebe foco. */
   note?: boolean;
+  /** Linha que recebe o foco ao entrar na seção (no lugar da primeira acionável). */
+  first?: boolean;
   /** Nota que é título de um bloco de linhas. */
   title?: boolean;
   loading?: boolean;
@@ -227,6 +229,12 @@ export function aboutRows(
   return rows;
 }
 
+/** Onde o foco pousa ao entrar numa seção: a linha preferida, senão a primeira acionável. */
+export function entryRow(rows: Row[]): number {
+  const preferred = rows.findIndex((r) => r.first);
+  return Math.max(0, preferred >= 0 ? preferred : rows.findIndex((r) => r.run));
+}
+
 export class SettingsScreen extends MainScreen {
   private pairing = false;
   private pairPhone(): void {
@@ -309,7 +317,7 @@ export class SettingsScreen extends MainScreen {
         this.buildRows();
         if (this.rows.some((r) => r.run)) {
           this.area = 'rows';
-          this.rowIdx = Math.max(0, this.rows.findIndex((r) => r.run));
+          this.rowIdx = entryRow(this.rows);
         }
         this.paint();
       });
@@ -2116,7 +2124,7 @@ export class SettingsScreen extends MainScreen {
           if (this.rows.length > 0) {
             this.area = 'rows';
             this.buildRows();
-            this.rowIdx = Math.max(0, this.rows.findIndex((r) => r.run)); // sempre começa na primeira linha acionável
+            this.rowIdx = entryRow(this.rows); // sempre começa na primeira linha acionável
           }
           break;
         default:
@@ -2207,12 +2215,8 @@ export class SettingsScreen extends MainScreen {
       const synced = info.last_sync_at > 0
         ? tr('account.status_synced', new Date(info.last_sync_at * 1000).toLocaleString())
         : tr('account.status_dirty');
-      rows.push({
-        label: tr('account.status_on', info.username_display || 'Tarsio', info.device_name || info.device_id),
-        hint: info.dirty ? tr('account.status_dirty') : synced,
-        disabled: true,
-        run: () => {},
-      });
+      rows.push({ label: tr('account.status_on', info.username_display || 'Tarsio', info.device_name || info.device_id), note: true });
+      rows.push({ label: info.dirty ? tr('account.status_dirty') : synced, note: true });
       rows.push({
         label: tr('account.sync_now'),
         hint: relayUrl ? undefined : tr('cloud_backup.no_server'),
@@ -2248,12 +2252,8 @@ export class SettingsScreen extends MainScreen {
         run: () => this.confirmAccountSignOut(),
       });
     } else {
-      rows.push({
-        label: tr('account.status_off'),
-        hint: !isNativeAccountVault(this.ctx.core.raw) ? tr('account.tizen_storage_warn') : undefined,
-        disabled: true,
-        run: () => {},
-      });
+      rows.push({ label: tr('account.status_off'), note: true });
+      if (!isNativeAccountVault(this.ctx.core.raw)) rows.push({ label: tr('account.tizen_storage_warn'), note: true });
       rows.push({
         label: tr('account.create'),
         hint: relayUrl ? tr('account.rule_hint') : tr('cloud_backup.no_server'),
@@ -2274,6 +2274,7 @@ export class SettingsScreen extends MainScreen {
         rows.push({
           label: tr('account.via_phone'),
           hint: tr('account.via_phone_sub'),
+          first: true,
           run: () => this.pairPhone(),
         });
       }
