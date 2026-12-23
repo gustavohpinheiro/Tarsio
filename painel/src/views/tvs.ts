@@ -6,11 +6,13 @@
 import {
   addTvDevice,
   fetchDrawerHistory,
+  fetchDrawerVersion,
   isUnreadable,
   refreshPanelSession,
   removeTvDevice,
   restoreDrawerHistoryVersion,
   type AccountDevice,
+  type DrawerPayload,
   type PanelSession,
   type WasmCore,
 } from '../api';
@@ -198,6 +200,38 @@ export function tvsView(wasm: WasmCore, session: PanelSession): HTMLElement {
   );
 }
 
+/** "2 listas · 2 perfis · 14 favoritos" */
+export function summaryOf(payload: DrawerPayload | null | undefined): string {
+  const profiles = payload?.profiles || [];
+  const favorites = profiles.reduce((sum, p) => sum + p.favorites.length, 0);
+  return [
+    count(payload?.config.sources.length || 0, 'tv.counts_lists'),
+    count(profiles.length, 'tv.counts_profiles'),
+    count(favorites, 'profile.favorites'),
+  ].join(' · ');
+}
+
+/** A versão escolhida é baixada para mostrar o que há nela antes de confirmar. */
+async function restoreVersion(wasm: WasmCore, session: PanelSession, dev: AccountDevice, historyId: number, when: string): Promise<void> {
+  let version: DrawerPayload | undefined;
+  await run(t('common.loading'), async () => {
+    version = await fetchDrawerVersion(wasm, session, dev.id, historyId);
+  });
+  const loaded = version;
+  if (!loaded || state.session !== session) return;
+  const ok = await confirmDialog({
+    title: t('history.restore_title', when),
+    body: `${t('history.has', summaryOf(loaded))}\n${t('history.now', summaryOf(session.drawers[dev.id]?.payload))}\n\n${t('history.restore_body')}`,
+    confirm: t('history.restore'),
+  });
+  if (!ok) return;
+  await run(t('common.saving'), async () => {
+    await restoreDrawerHistoryVersion(wasm, session, dev.id, historyId, loaded);
+    state.history = { items: await fetchDrawerHistory(session, dev.id), loading: false };
+    return t('history.restored');
+  });
+}
+
 export function historyView(wasm: WasmCore, session: PanelSession): HTMLElement {
   const dev = selectedTv();
   const back = button(t('common.back'), () => go('tvs'), { icon: 'back', id: 'history-back' });
@@ -220,20 +254,8 @@ export function historyView(wasm: WasmCore, session: PanelSession): HTMLElement 
                 'li',
                 { class: 'row-item' },
                 h('div', { class: 'row-main' }, h('strong', { text: t('history.item', when) })),
-                button(t('history.restore'), () => {
-                  void confirmDialog({
-                    title: t('history.restore_title', when),
-                    body: t('history.restore_body'),
-                    confirm: t('history.restore'),
-                  }).then((ok) => {
-                    if (!ok) return;
-                    return run(t('common.saving'), async () => {
-                      await restoreDrawerHistoryVersion(wasm, session, dev.id, item.id);
-                      state.history = { items: await fetchDrawerHistory(session, dev.id), loading: false };
-                      return t('history.restored');
-                    });
-                  });
-                }, { id: `restore-${item.id}` })
+                button(t('history.restore'), () => void restoreVersion(wasm, session, dev, item.id, when),
+                { id: `restore-${item.id}` })
               );
             })
           )

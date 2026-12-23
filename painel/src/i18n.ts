@@ -195,6 +195,8 @@ export const TEXTS: Record<string, [string, string, string]> = {
   'history.empty_title': ['Nenhuma versão anterior', 'No previous versions', 'No hay versiones anteriores'],
   'history.empty': ['Quando algo mudar nesta TV, a versão antiga aparecerá aqui.', 'When something changes on this TV, the old version will show up here.', 'Cuando algo cambie en esta TV, la versión antigua aparecerá aquí.'],
   'history.item': ['Versão de {0}', 'Version from {0}', 'Versión del {0}'],
+  'history.has': ['Nesta versão: {0}', 'In this version: {0}', 'En esta versión: {0}'],
+  'history.now': ['Agora: {0}', 'Now: {0}', 'Ahora: {0}'],
   'history.restore': ['Restaurar', 'Restore', 'Restaurar'],
   'history.restore_title': ['Restaurar a versão de {0}?', 'Restore the version from {0}?', '¿Restaurar la versión del {0}?'],
   'history.restore_body': ['O conteúdo atual desta TV será trocado por ela. A versão atual continua guardada aqui.', 'This TV\'s current content is replaced by it. The current version stays available here.', 'El contenido actual de la TV se sustituye por ella. La versión actual queda guardada aquí.'],

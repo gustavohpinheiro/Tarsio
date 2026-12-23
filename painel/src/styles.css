@@ -314,7 +314,7 @@ select.lang option { background: var(--panel); color: var(--text); }
 
 .dialog { width: min(28rem, calc(100vw - 32px)); padding: 24px; border: 1px solid var(--hair); border-radius: var(--radius-panel); background: var(--panel); color: var(--text); }
 .dialog::backdrop { background: rgba(5, 12, 22, 0.8); }
-.dialog p { margin: 12px 0 24px; color: var(--muted); }
+.dialog p { margin: 12px 0 24px; color: var(--muted); white-space: pre-line; }
 
 @media (min-width: 720px) {
   .from-to { flex-direction: row; align-items: flex-end; }

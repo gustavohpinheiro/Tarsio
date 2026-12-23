@@ -5,12 +5,13 @@
 
 import { createRequire } from 'node:module';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { addTvDevice, emptyDrawer, saveDrawerPayload, createAccountFromPanel, type WasmCore } from '../src/api';
+import { addTvDevice, emptyDrawer, fetchDrawerHistory, saveDrawerPayload, createAccountFromPanel, type WasmCore } from '../src/api';
 import { setLang, t } from '../src/i18n';
 import { render, setWasmForTest, state } from '../src/main';
 import { clearFieldErrors, offerUndo, resetSession, UNDO_MS, type Page } from '../src/state';
 import { MockEl } from './fake-dom';
-import { syncedAgo } from '../src/views/tvs';
+import { summaryOf, syncedAgo } from '../src/views/tvs';
+import { setConfirmForTest } from '../src/ui';
 import { makeRelayBackend } from './relay-backend';
 
 const { Engine } = createRequire(import.meta.url)('./wasm-node/iptv_wasm.js');
@@ -147,5 +148,41 @@ describe('Desfazer favorito', () => {
     vi.advanceTimersByTime(UNDO_MS);
     expect(state.banner).toBeNull();
     vi.useRealTimers();
+  });
+});
+
+describe('Versões anteriores', () => {
+  it('shows what is in the chosen version before restoring, reading only that one', async () => {
+    const ctx = await open();
+    const session = state.session!;
+    const id = session.index.devices[0].id;
+    const wasm = new Engine();
+    const draft = emptyDrawer(id, 'Sala', 1);
+    draft.config.sources = [{ id: 's', name: 'A', kind: 'm3u_url', url: 'https://a.invalid/l.m3u' } as never];
+    await saveDrawerPayload(wasm, session, id, draft);
+    const next = JSON.parse(JSON.stringify(session.drawers[id].payload));
+    next.config.sources = [];
+    await saveDrawerPayload(wasm, session, id, next);
+    state.selectedTvId = id;
+    state.history = { items: await fetchDrawerHistory(session, id), loading: false };
+    state.page = 'history';
+    await render();
+    const relay = globalThis.fetch;
+    const reads: string[] = [];
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (/history\/\d+$/.test(String(url))) reads.push(String(url));
+      return relay(url, init);
+    });
+    let body = '';
+    setConfirmForTest(async (opts) => {
+      body = opts.body;
+      return false;
+    });
+    ctx.root.findAll((e) => /^restore-/.test(e.attrs.id || ''))[0].click();
+    await new Promise((r) => setTimeout(r, 200));
+    setConfirmForTest(null);
+    expect(reads).toHaveLength(1);
+    expect(body).toContain(t('history.has', summaryOf(draft)));
+    expect(body).toContain(t('history.now', summaryOf(session.drawers[id].payload)));
   });
 });

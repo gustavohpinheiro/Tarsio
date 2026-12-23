@@ -805,19 +805,30 @@ export async function fetchDrawerHistory(
   return Array.isArray(data.items) ? data.items : [];
 }
 
-export async function restoreDrawerHistoryVersion(
+/** Baixa e decifra uma versão anterior, sem gravar nada. */
+export async function fetchDrawerVersion(
   wasm: WasmCore,
   session: PanelSession,
   drawerId: string,
   historyId: number
-): Promise<LoadedDrawer> {
+): Promise<DrawerPayload> {
   const res = await fetchWithTimeout(relayEndpoint(session.relayUrl, `${session.accountId}/${drawerId}/history/${historyId}`), {
     method: 'GET',
     headers: { Authorization: `Bearer ${session.writeToken}` },
   });
   if (!res.ok) throw mapStatusErr(res.status);
   const blobB64 = bytesToB64(new Uint8Array(await res.arrayBuffer()));
-  const oldPayload = JSON.parse(wasm.account_open_drawer(session.dekB64, drawerId, blobB64)) as DrawerPayload;
+  return JSON.parse(wasm.account_open_drawer(session.dekB64, drawerId, blobB64)) as DrawerPayload;
+}
+
+export async function restoreDrawerHistoryVersion(
+  wasm: WasmCore,
+  session: PanelSession,
+  drawerId: string,
+  historyId: number,
+  loaded?: DrawerPayload
+): Promise<LoadedDrawer> {
+  const oldPayload = loaded ?? (await fetchDrawerVersion(wasm, session, drawerId, historyId));
   // Restaurar é pedido explícito e serve justamente para recuperar um conteúdo que não abre.
   return await saveDrawerPayload(wasm, session, drawerId, oldPayload, { replaceUnreadable: true });
 }
