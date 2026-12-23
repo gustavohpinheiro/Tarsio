@@ -2906,8 +2906,8 @@ body:not(.pointer) .detail .btns .btn-back { display: none; }
 .hero-bg:not(.has-art)::before { content: ''; position: absolute; right: 0; bottom: 0; width: 200px; height: 200px; background: url('../assets/brand/cover-peek.svg') right bottom / contain no-repeat; }
 
 /* grade: título em até duas linhas com o ano embaixo, sem mudar a altura do cartão */
-.vcell.pcard .pc-cap { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; padding-top: 4px; font-size: 20px; line-height: 23px; max-height: 50px; }
-.vcell.pcard .pc-sub { line-height: 22px; }
+.poster.pcard .pc-cap { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; padding-top: 4px; font-size: 20px; line-height: 23px; max-height: 50px; }
+.poster.pcard .pc-sub { line-height: 22px; }
 
 /* nas fileiras e grades os olhos do társio são só assinatura; no detalhe ficam inteiros */
 .pcard .cover-ph.peek::after { opacity: .45; }
