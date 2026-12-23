@@ -2891,3 +2891,6 @@ body:not(.pointer) .detail .btns .btn-back { display: none; }
 .detail .meta { color: var(--muted); }
 .detail-noplot { font-size: 24px; margin: 14px 0 24px; }
 .detail-backdrop:empty { display: none; }
+/* linha aberta (categoria, canal na prévia): fundo e peso, sem borda */
+.row.current:not(.focus) { background: var(--raised); }
+.row.current .name { font-weight: 600; }

@@ -65,6 +65,8 @@ export class LiveScreen extends MainScreen {
   private loading: CatalogLoading;
   private selecting = false;
   private selected = new Set<string>();
+  private catTitle = h('div', { class: 'col-title ell', text: tr('nav.live') });
+  private previewedRow: Element | null = null;
 
   constructor(ctx: Ctx) {
     super(ctx, 'live', false, true);
@@ -76,7 +78,7 @@ export class LiveScreen extends MainScreen {
       rowH: 76,
       viewportH: 820,
       render: (el, c) => {
-        el.className = 'vcell row cat-row focusable';
+        el.className = 'vcell row cat-row focusable' + (c?.id === this.catId ? ' current' : '');
         el.textContent = '';
         if (!c) return;
         el.title = c.name;
@@ -167,7 +169,7 @@ export class LiveScreen extends MainScreen {
       if (it) this.openEpgPicker(it);
     });
     const bar = h('div', { class: 'search-bar' }, this.field.el, this.toggle, this.countEl);
-    const left = h('div', { class: 'col', style: { width: '440px' } }, h('div', { class: 'col-title', text: tr('nav.live') }), this.catView.el);
+    const left = h('div', { class: 'col', style: { width: '440px' } }, this.catTitle, this.catView.el);
     const mid = h('div', { class: 'col', style: { width: '660px' } }, bar, this.chView.el, this.loading.el, this.empty);
     const right = h(
       'div',
@@ -230,6 +232,7 @@ export class LiveScreen extends MainScreen {
 
   private selectCategory(id: string, keepFocus = false): void {
     this.catId = id;
+    this.markCategory();
     this.ctx.resume.setLastLiveCategory(id);
     this.ctx.core.raw.set_live_context(id === FAV ? '' : id);
     const cache = new PageCache<Item>((o, l) => this.ctx.core.page('live', id, o, l));
@@ -327,6 +330,22 @@ export class LiveScreen extends MainScreen {
     this.field.el.classList.toggle('focus', on && this.sub === 'search');
     this.toggle.classList.toggle('focus', on && this.sub === 'toggle');
     this.epgPickBtn.classList.toggle('focus', on && this.sub === 'epg_pick');
+    this.markPreviewed();
+  }
+
+  /** A categoria aberta fica marcada (fundo, sem borda: borda é foco) e dá nome à coluna. */
+  private markCategory(): void {
+    const name = this.cats.find((c) => c.id === this.catId)?.name;
+    this.catTitle.textContent = name ? `${tr('nav.live')}  ·  ${name}` : tr('nav.live');
+    this.catView.refreshVisible();
+  }
+
+  /** O canal da prévia continua marcado quando o foco vai para outro lugar. */
+  private markPreviewed(): void {
+    this.previewedRow?.classList.remove('current');
+    const elsewhere = this.sub === 'epg_pick' || (this.sub === 'channels' && this.zone !== 'content');
+    this.previewedRow = elsewhere ? this.chView.el.querySelector(`[data-i="${this.chView.focusIndex}"]`) : null;
+    this.previewedRow?.classList.add('current');
   }
 
   private focused(): Item | undefined {
