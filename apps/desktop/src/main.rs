@@ -32,7 +32,7 @@ use tauri::http::{Method, Request, Response};
 use tauri::{AppHandle, DragDropEvent, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
-use crate::player::{Player, Stage};
+use crate::player::{lock, Player, Stage};
 use crate::strings::{texts, Lang};
 
 const WINDOW: &str = "main";
@@ -48,6 +48,8 @@ struct Shell {
     stage: Arc<WindowStage>,
     proxy: proxy::Proxy,
     geometry_file: PathBuf,
+    /// Size and position of the window while neither maximized nor full screen.
+    restored_geometry: Mutex<Option<window_state::Geometry>>,
     closing: AtomicBool,
     revealed: AtomicBool,
 }
@@ -280,6 +282,8 @@ fn reveal(app: &AppHandle) {
         let (Some(window), Some(shell)) = (handle.get_webview_window(WINDOW), handle.try_state::<Shell>()) else {
             return;
         };
+        // what a first run, which starts maximized, goes back to
+        remember_geometry(&window.as_ref().window(), &shell);
         restore_geometry(&window, &shell.geometry_file);
         shell.stage.relayout();
         let _ = window.show();
@@ -540,19 +544,27 @@ fn restore_geometry(window: &WebviewWindow, file: &Path) {
     }
 }
 
-fn save_geometry(window: &tauri::Window, file: &Path) {
+/// The window as it is now; nothing while full screen or minimized.
+fn current_geometry(window: &tauri::Window) -> Option<window_state::Geometry> {
     if window.is_fullscreen().unwrap_or(true) || window.is_minimized().unwrap_or(true) {
-        return;
+        return None;
     }
     let maximized = window.is_maximized().unwrap_or(false);
-    // keep the restored size of a maximized window
-    let previous = window_state::load(file).filter(|_| maximized);
-    let (Ok(position), Ok(size)) = (window.outer_position(), window.inner_size()) else { return };
-    let geometry = previous.map_or(
-        window_state::Geometry { x: position.x, y: position.y, width: size.width, height: size.height, maximized },
-        |p| window_state::Geometry { maximized, ..p },
-    );
-    window_state::save(file, geometry);
+    let (Ok(position), Ok(size)) = (window.outer_position(), window.inner_size()) else { return None };
+    Some(window_state::Geometry { x: position.x, y: position.y, width: size.width, height: size.height, maximized })
+}
+
+fn remember_geometry(window: &tauri::Window, shell: &Shell) {
+    if let Some(now) = current_geometry(window).filter(|g| !g.maximized) {
+        *lock(&shell.restored_geometry) = Some(now);
+    }
+}
+
+fn save_geometry(window: &tauri::Window, shell: &Shell) {
+    let restored = *lock(&shell.restored_geometry);
+    if let Some(geometry) = current_geometry(window).and_then(|now| window_state::to_save(now, restored)) {
+        window_state::save(&shell.geometry_file, geometry);
+    }
 }
 
 /// Tells the user why there is no window, then quits. On a thread of its own: `setup` runs on the
@@ -603,6 +615,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         stage: Arc::clone(&stage),
         proxy: proxy::Proxy::new(),
         geometry_file: geometry_file.clone(),
+        restored_geometry: Mutex::new(window_state::load(&geometry_file)),
         closing: AtomicBool::new(false),
         revealed: AtomicBool::new(false),
     });
@@ -669,7 +682,11 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     let app = window.app_handle();
     let Some(shell) = app.try_state::<Shell>() else { return };
     match event {
-        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => shell.stage.relayout(),
+        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+            remember_geometry(window, &shell);
+            shell.stage.relayout();
+        }
+        WindowEvent::Moved(_) => remember_geometry(window, &shell),
         WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
             if let Some(path) = paths.iter().find(|p| is_playlist(p)) {
                 import_playlist(app.clone(), path.clone());
@@ -678,7 +695,7 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
             if !shell.closing.swap(true, Ordering::SeqCst) {
-                save_geometry(window, &shell.geometry_file);
+                save_geometry(window, &shell);
                 let _ = window.hide();
                 // away from the window thread, which libmpv needs while it closes its video window
                 // whatever libmpv does while closing, no process stays behind the closed window

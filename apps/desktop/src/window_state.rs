@@ -37,6 +37,15 @@ pub fn save(path: &Path, g: Geometry) {
     let _ = std::fs::write(path, text.to_string());
 }
 
+/// What to write on close: the window as it is, or, when it is maximized, the size and position it
+/// goes back to. Without knowing them nothing is written, rather than the size of the screen.
+pub fn to_save(current: Geometry, restored: Option<Geometry>) -> Option<Geometry> {
+    if !current.maximized {
+        return Some(current);
+    }
+    restored.map(|g| Geometry { maximized: true, ..g })
+}
+
 /// Whether the title bar would be reachable on a monitor given as (x, y, width, height).
 pub fn visible_on(g: Geometry, monitor: (i32, i32, u32, u32)) -> bool {
     let (x, y, width, height) = monitor;
@@ -60,6 +69,14 @@ mod tests {
         assert_eq!(load(&path), Some(SAVED));
         let _ = std::fs::remove_file(path);
         assert_eq!(parse(r#"{"x":0,"y":0,"width":1,"height":1}"#), None);
+    }
+
+    #[test]
+    fn closing_maximized_keeps_the_restored_size() {
+        let screen = Geometry { x: 0, y: 0, width: 1920, height: 1080, maximized: true };
+        assert_eq!(to_save(screen, Some(SAVED)), Some(Geometry { maximized: true, ..SAVED }));
+        assert_eq!(to_save(screen, None), None);
+        assert_eq!(to_save(SAVED, None), Some(SAVED));
     }
 
     #[test]

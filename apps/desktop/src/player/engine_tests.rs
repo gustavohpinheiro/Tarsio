@@ -322,6 +322,8 @@ struct Recorder(Arc<Mutex<Vec<Value>>>, Arc<Probe>);
 struct Probe {
     player: std::sync::OnceLock<std::sync::Weak<Player>>,
     open_paths: Mutex<Vec<Option<String>>>,
+    /// How many times the background downloads were told to stop.
+    holds: std::sync::atomic::AtomicUsize,
 }
 
 impl Stage for Recorder {
@@ -329,6 +331,9 @@ impl Stage for Recorder {
         None
     }
     fn set_video_visible(&self, _visible: bool) {}
+    fn hold_background(&self) {
+        self.1.holds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
     fn set_video_rect(&self, _: f64, _: f64, _: f64, _: f64, _: f64) {}
     fn run_script(&self, script: String) {
         let start = script.rfind("onPlayer(").expect("event") + "onPlayer(".len();
@@ -386,9 +391,10 @@ fn a_plain_playlist_stops_at_the_end_of_its_first_item() {
     let _turn = alone();
     let list = b"#EXTM3U\n#EXTINF:-1,a\none.ts\n#EXTINF:-1,b\ntwo.ts\n".to_vec();
     let server = serve(vec![("/list.m3u", list), ("/one.ts", CLIP.to_vec()), ("/two.ts", CLIP.to_vec())], false);
-    let (player, events) = player(&[SILENT[0], SILENT[1], ("speed", "8")]);
+    let (player, events, probe) = probed_player(&[SILENT[0], SILENT[1], ("speed", "8")]);
     open(&player, 1, &format!("{}/list.m3u", server.base), false);
     assert!(wait_for(&events, state("ended")), "{:?}", lock(&events));
+    assert_eq!(probe.holds.load(std::sync::atomic::Ordering::SeqCst), 1, "downloads are held before connecting");
     std::thread::sleep(Duration::from_millis(800));
     assert_eq!(lock(&server.log).paths.iter().filter(|p| *p == "/two.ts").count(), 0);
     assert!(lock(&events).iter().any(|e| e["t"] == "ready"));
