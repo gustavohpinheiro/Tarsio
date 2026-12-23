@@ -245,6 +245,7 @@ html.desktop .detail .cover { width: clamp(200px, 22vw, 320px); height: clamp(30
 html.desktop .detail .info { padding: 8px 0; background: none; border: 0; max-width: 880px; overflow: auto; }
 html.desktop .detail .info::before { content: none; }
 html.desktop .detail .meta { font-size: 13px; }
+html.desktop .watched-tag { font-size: 12px; font-weight: 600; padding: 2px 8px; }
 html.desktop .detail .plot { font-size: 14px; max-height: none; margin: 12px 0 16px -10px; max-width: 70ch; }
 html.desktop .detail-badges .q-pill { font-size: 11px; padding: 2px 8px; }
 html.desktop .detail-director, html.desktop .detail-season-plot, html.desktop .imdb-line { font-size: 13px; }
