@@ -65,7 +65,7 @@ export class SearchScreen extends MainScreen {
       },
       () => { this.info.textContent = ''; this.info.appendChild(loadingIndicator(tr('search.searching'), true)); },
     );
-    this.kbdBtn = h('span', { class: 'chip focusable', text: '⌨ ' + tr('search.kbd') });
+    this.kbdBtn = h('span', { class: 'chip focusable osk-open', text: '⌨ ' + tr('search.kbd') });
     this.kbdBtn.addEventListener('mouseenter', () => {
       this.enterContent();
       this.setZone2('kbd');
