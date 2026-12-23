@@ -284,9 +284,13 @@ fn reveal(app: &AppHandle) {
         };
         // what a first run, which starts maximized, goes back to
         remember_geometry(&window.as_ref().window(), &shell);
-        restore_geometry(&window, &shell.geometry_file);
-        shell.stage.relayout();
+        let maximize = restore_geometry(&window, &shell.geometry_file);
         let _ = window.show();
+        // after showing: a window maximized while hidden forgets where it goes back to
+        if maximize {
+            let _ = window.maximize();
+        }
+        shell.stage.relayout();
         let _ = window.set_focus();
     });
 }
@@ -524,24 +528,22 @@ fn is_app_url(url: &url::Url) -> bool {
     }
 }
 
-fn restore_geometry(window: &WebviewWindow, file: &Path) {
+/// Puts the window where it was; the answer is whether it is to be maximized after that.
+fn restore_geometry(window: &WebviewWindow, file: &Path) -> bool {
     let Some(saved) = window_state::load(file) else {
         // first run
-        let _ = window.maximize();
-        return;
+        return true;
     };
     let on_screen = window.available_monitors().unwrap_or_default().iter().any(|m| {
         let (position, size) = (m.position(), m.size());
         window_state::visible_on(saved, (position.x, position.y, size.width, size.height))
     });
     if !on_screen {
-        return;
+        return false;
     }
     let _ = window.set_size(tauri::PhysicalSize::new(saved.width, saved.height));
     let _ = window.set_position(tauri::PhysicalPosition::new(saved.x, saved.y));
-    if saved.maximized {
-        let _ = window.maximize();
-    }
+    saved.maximized
 }
 
 /// The window as it is now; nothing while full screen or minimized.
