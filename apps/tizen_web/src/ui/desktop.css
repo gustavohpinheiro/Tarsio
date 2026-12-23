@@ -1,0 +1,347 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Copyright (C) 2026 gustavohpinheiro */
+
+/* Computador: palco do tamanho da janela, densidade de mesa, superfícies chapadas.
+   Servida só pela casca do computador; a TV e o Android não a carregam. */
+
+html.desktop { --title-h: 36px; --side-w: 224px; }
+html.desktop body {
+  --radius: 8px;
+  --hair: rgba(232, 237, 242, 0.08);
+  --hover: rgba(232, 237, 242, 0.06);
+  --surface-gradient: var(--panel);
+  --menu-gradient: var(--panel);
+  --app-gradient: var(--bg);
+  --surface-shadow: none;
+  --surface-border: var(--hair);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.4;
+  -webkit-user-select: none;
+  user-select: none;
+}
+html.desktop body.theme-light { --hair: rgba(13, 27, 48, 0.1); --hover: rgba(13, 27, 48, 0.05); }
+html.desktop input, html.desktop textarea, html.desktop .backup-code { -webkit-user-select: text; user-select: text; }
+html.desktop #stage { width: 100vw; height: 100vh; }
+html.desktop h1 { font-size: 24px; font-weight: 600; margin-bottom: 16px; }
+html.desktop h2 { font-size: 16px; font-weight: 600; margin-bottom: 8px; }
+html.desktop .hero-title, html.desktop .rail-title, html.desktop .pcard.focus .pc-cap, html.desktop .poster.focus .pc-cap { font-weight: 600; }
+html.desktop ::-webkit-scrollbar { width: 10px; height: 10px; }
+html.desktop ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 5px; border: 3px solid transparent; background-clip: padding-box; }
+html.desktop ::-webkit-scrollbar-track { background: transparent; }
+
+/* ---------- foco só com teclado; o mouse realça ---------- */
+html.desktop .focusable, html.desktop .pbtn, html.desktop .osd .bar, html.desktop .field, html.desktop .epg-pick-input { border-width: 2px; }
+html.desktop .focusable, html.desktop .pbtn, html.desktop .menu-item, html.desktop .chip, html.desktop .menu-back { cursor: pointer; transition: background-color 0.12s, border-color 0.12s; }
+html.desktop .focus, html.desktop .focusable.focus, html.desktop .setting.focus { transform: none; }
+html.desktop:not(.by-key) body .focusable.focus:not(.field),
+html.desktop:not(.by-key) body .pbtn.focus,
+html.desktop:not(.by-key) body .mini-guide-row.focus { border-color: transparent; }
+html.desktop:not(.by-key) body .primary.focus { background: var(--accent); color: #05100f; }
+html.desktop .tab-focus, html.desktop .tab-focus.focusable { outline: 2px solid var(--accent); outline-offset: -2px; }
+html.desktop .row:hover, html.desktop .setting:hover, html.desktop .menu-item:hover, html.desktop .menu-overlay .opt:hover,
+html.desktop .guide-ch:hover, html.desktop .slot:hover, html.desktop .mini-guide-row:hover { background-color: var(--hover); }
+html.desktop .row.focus:hover, html.desktop .menu-item.current:hover { background-color: var(--raised); }
+html.desktop .poster:hover, html.desktop .rcard:hover, html.desktop .detail-cast-card:hover { border-color: var(--line); }
+html.desktop .btn:hover, html.desktop .chip:hover { filter: brightness(1.12); }
+
+/* ---------- barra de título ---------- */
+.tn-titlebar { position: fixed; top: 0; left: 0; right: 0; height: 36px; z-index: 1000; display: flex; justify-content: flex-end; color: var(--text); transition: opacity 0.2s; }
+.tn-titlebar button { width: 46px; height: 36px; padding: 0; border: 0; background: transparent; color: inherit; display: flex; align-items: center; justify-content: center; }
+.tn-titlebar button:hover { background: rgba(127, 140, 160, 0.22); }
+.tn-titlebar button.tn-close:hover { background: #c42b1c; color: #fff; }
+html.desktop.fullscreen .tn-titlebar { display: none; }
+html.desktop.fullscreen { --title-h: 0px; }
+body.in-player .tn-titlebar { background: rgba(8, 10, 12, 0.55); color: #fff; }
+body.in-player.osd-idle .tn-titlebar { opacity: 0; pointer-events: none; }
+body.in-player.osd-idle, body.in-player.osd-idle * { cursor: none !important; }
+
+/* ---------- barra lateral ---------- */
+html.desktop .menu,
+html.desktop .screen.compact-menu .menu,
+html.desktop .screen.compact-menu.menu-open .menu { width: var(--side-w); padding: 8px 8px 12px; border-right: 1px solid var(--hair); box-shadow: none; overflow: hidden auto; }
+html.desktop.mac .menu { padding-top: 36px; }
+html.desktop .screen.compact-menu .content { margin-left: var(--side-w); }
+html.desktop .menu > * + * { margin-top: 2px; }
+html.desktop .menu > * { flex: none; }
+html.desktop .brand, html.desktop .screen.compact-menu:not(.menu-open) .brand { justify-content: flex-start; padding: 0 8px 12px; height: 48px; }
+html.desktop .brand-mascot, html.desktop .screen.compact-menu:not(.menu-open) .brand-mascot { width: 32px; height: 32px; border-radius: 6px; }
+html.desktop .screen.compact-menu:not(.menu-open) .brand-words { display: flex; }
+html.desktop .brand-words strong { font-size: 15px; font-weight: 600; letter-spacing: 1px; }
+html.desktop .brand-words small { display: none; }
+html.desktop .menu-item,
+html.desktop .screen.compact-menu:not(.menu-open) .menu-item { height: 36px; justify-content: flex-start; padding: 0 12px; font-size: 14px; white-space: nowrap; border-radius: 8px; }
+html.desktop .screen.compact-menu:not(.menu-open) .menu-item span { display: inline; }
+html.desktop .menu-item svg { width: 18px; height: 18px; flex: 0 0 18px; }
+html.desktop .menu-item > * + * { margin-left: 12px; }
+html.desktop .menu > .menu-settings { margin-top: auto; }
+html.desktop body .menu-back, html.desktop body .screen.compact-menu .menu-back { display: none; }
+html.desktop .menu-profile .profile-avatar-frame, html.desktop .menu-profile .profile-avatar, html.desktop .menu-profile-fallback { width: 22px; height: 22px; flex: 0 0 22px; font-size: 12px; }
+
+/* ---------- conteúdo ---------- */
+html.desktop .content { padding: calc(var(--title-h) + 8px) 24px 12px; display: flex; flex-direction: column; min-height: 0; }
+html.desktop .cols { flex: 1; min-height: 0; height: auto; }
+html.desktop .cols > * + * { margin-left: 12px; }
+html.desktop .col { display: flex; flex-direction: column; padding: 8px; overflow: hidden; }
+html.desktop .col-title { font-size: 12px; padding: 4px 8px 8px; }
+html.desktop .vview.vfit { flex: 1 1 0; min-height: 0; height: auto; }
+html.desktop .vview-bar { width: 8px; pointer-events: auto; background: transparent; }
+html.desktop .vview-thumb { border-radius: 4px; background: var(--line); }
+html.desktop .vview-bar:hover .vview-thumb { background: var(--muted); }
+html.desktop .vview-pos { font-size: 12px; padding: 4px 10px; }
+html.desktop .row { font-size: 14px; padding: 0 8px; border-radius: 6px; }
+html.desktop .row > * + * { margin-left: 8px; }
+html.desktop .row .num { width: 36px; flex-basis: 36px; font-size: 12px; }
+html.desktop .row .sub { font-size: 12px; }
+html.desktop .row .badge { font-size: 12px; }
+html.desktop .logo-box, html.desktop .row .logo { width: 36px; height: 36px; border-radius: 6px; }
+html.desktop .row.cat-row { font-size: 13px; }
+
+/* capas */
+html.desktop .poster { margin: 8px; }
+html.desktop .poster .pc-cap, html.desktop .pc-cap { height: auto; display: block; padding: 6px 8px 0; font-size: 13px; line-height: 18px; }
+html.desktop .pc-sub { font-size: 12px; line-height: 16px; padding: 0 8px; }
+html.desktop .q-pill { font-size: 10px; padding: 1px 5px; border-radius: 4px; }
+html.desktop .pc-imdb { font-size: 11px; padding: 1px 6px; top: 6px; right: 6px; }
+html.desktop .pc-badge { width: 24px; height: 24px; top: 6px; left: 6px; font-size: 14px; }
+html.desktop .card-w, html.desktop .card-x, html.desktop .card-i { width: 28px; height: 28px; top: 34px; right: 6px; font-size: 14px; }
+html.desktop .card-x.card-x-paired, html.desktop .card-i { right: 38px; }
+html.desktop .card-i.card-i-paired { right: 70px; }
+html.desktop .cover-ph-title { font-size: 14px; margin-top: 8px; padding: 0 8px; }
+html.desktop .cover-ph-icon { font-size: 28px; }
+
+/* controles */
+html.desktop .btn { height: 36px; padding: 0 16px; font-size: 14px; margin-right: 8px; justify-content: center; }
+html.desktop .btn > * + * { margin-left: 8px; }
+html.desktop .chip { height: 32px; padding: 0 12px; font-size: 13px; border-radius: 8px; }
+html.desktop .search-bar { padding: 0; margin-bottom: 8px; }
+html.desktop .search-bar > * + * { margin-left: 8px; }
+html.desktop .search-field, html.desktop .search-bar.big .search-field { height: 34px; padding: 0 12px; border-radius: 8px; max-width: 520px; }
+html.desktop .sf-icon { font-size: 16px; }
+html.desktop .sf-input { font-size: 14px; }
+html.desktop .sf-clear { font-size: 13px; cursor: pointer; }
+html.desktop .bar-count, html.desktop .empty-inline { font-size: 12px; }
+html.desktop .empty-state { font-size: 14px; margin-top: 80px; }
+html.desktop .empty-art { font-size: 64px; }
+html.desktop .hint-line { font-size: 12px; margin: 4px 0 8px; }
+html.desktop .key { height: 36px; font-size: 14px; }
+
+/* ---------- início ---------- */
+html.desktop .screen-home .content { display: block; overflow-y: auto; overflow-x: hidden; scroll-behavior: smooth; }
+html.desktop .home-summary { font-size: 12px; height: 20px; margin-bottom: 8px; padding: 0; }
+html.desktop .home-sync { font-size: 12px; }
+html.desktop .hero, html.desktop .home-has-summary .hero { height: clamp(240px, 38vh, 420px); border-radius: 12px; }
+html.desktop .hero-info, html.desktop .home-has-summary .hero-info, html.desktop body.light .hero-info { left: 24px; top: auto; bottom: 24px; width: min(520px, 62%); }
+html.desktop .hero-title, html.desktop .home-has-summary .hero-title { font-size: 32px; line-height: 1.15; max-height: 74px; }
+html.desktop .hero-meta { font-size: 13px; min-height: 18px; margin-top: 4px; }
+html.desktop .hero-plot, html.desktop .home-has-summary .hero-plot { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; font-size: 14px; max-height: 60px; margin-top: 8px; }
+html.desktop .hero-category { font-size: 12px; padding: 2px 10px; margin-bottom: 8px; font-weight: 600; }
+html.desktop .hero-actions { margin-top: 12px; }
+html.desktop .hero-action { height: 36px; padding: 0 16px; font-size: 14px; margin-right: 8px; border: 2px solid transparent; }
+html.desktop .rails-view, html.desktop .home-has-summary .rails-view { height: auto; margin-top: 20px; overflow: visible; }
+html.desktop .rails-stack { transition: none; will-change: auto; }
+html.desktop .rail-block { height: auto; margin-bottom: 16px; }
+html.desktop .rail-head { margin: 0 0 4px; }
+html.desktop .rail-title { font-size: 16px; height: auto; line-height: 24px; }
+html.desktop .rail-title::before, html.desktop .hrail::after { content: none; }
+html.desktop .rail-pos { font-size: 12px; }
+html.desktop .hrail { width: 100%; }
+html.desktop .hrail-track { left: 0; }
+html.desktop .hrail-bar { left: 0; height: 2px; opacity: 0; }
+html.desktop .hrail:hover .hrail-bar { opacity: 1; }
+html.desktop .hrail-arrow { position: absolute; top: calc(50% - 40px); width: 32px; height: 48px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); opacity: 0; z-index: 6; cursor: pointer; }
+html.desktop .hrail-arrow::before { content: ''; display: block; width: 8px; height: 8px; margin: 0 auto; border: solid currentColor; border-width: 2px 2px 0 0; transform: translateX(-2px) rotate(45deg); }
+html.desktop .hrail-arrow.prev { left: 4px; }
+html.desktop .hrail-arrow.prev::before { transform: translateX(2px) rotate(-135deg); }
+html.desktop .hrail-arrow.next { right: 4px; }
+html.desktop .hrail:hover .hrail-arrow { opacity: 0.94; }
+html.desktop .skel-card { width: 160px; height: 296px; }
+html.desktop .center-box { margin: 64px auto 0; max-width: 560px; }
+html.desktop .center-box h1 { font-size: 24px; }
+html.desktop .center-box p { font-size: 14px; }
+html.desktop .disclaimer { font-size: 12px; margin-top: 20px; padding: 8px 12px; }
+
+/* ---------- catálogo e ao vivo: colunas elásticas ---------- */
+html.desktop .screen-movies .cols > .col:first-child, html.desktop .screen-series .cols > .col:first-child { width: clamp(180px, 17vw, 280px) !important; flex: none; }
+html.desktop .col.col-grid { padding: 8px 4px !important; }
+html.desktop .col-grid .search-bar, html.desktop .col-grid .col-title { padding: 0 8px; }
+
+html.desktop .screen-live .content { padding: 0; border-width: var(--title-h) 16px 12px 16px; border-top-width: calc(var(--title-h) + 8px); }
+html.desktop .screen-live .cols > * + * { margin-left: 0; }
+html.desktop .screen-live .col-gap { width: 12px; }
+html.desktop .screen-live .col:first-child { width: clamp(170px, 16vw, 280px) !important; flex: none; }
+html.desktop .screen-live .col:nth-child(3) { width: auto !important; flex: 4 1 0; }
+html.desktop .screen-live .col-preview { flex: 5 1 0 !important; padding: 0; min-width: 260px; }
+html.desktop .screen-live .preview-frame { border-width: 8px 8px 0; }
+html.desktop .screen-live .preview { cursor: pointer; }
+html.desktop .preview .ph { font-size: 13px; }
+html.desktop .epg-card { font-size: 13px; overflow: auto; }
+html.desktop .screen-live .epg-card { padding: 12px 8px 8px; }
+html.desktop .epg-card .t { font-size: 16px; }
+html.desktop .epg-pick-btn { font-size: 13px; }
+
+/* ---------- guia ---------- */
+html.desktop .guide, html.desktop .guide-topics { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+html.desktop .guide > .vview, html.desktop .guide-topics > .vview { flex: 1 1 0; }
+html.desktop .guide-head { height: 28px; flex: none; margin-left: 208px; font-size: 12px; }
+html.desktop .now-line { top: 28px; }
+html.desktop .guide-row { height: 44px; }
+html.desktop .guide-ch { width: 200px; font-size: 13px; padding: 0 10px; }
+html.desktop .guide-ch > * + * { margin-left: 8px; }
+html.desktop .guide-slots { left: 208px; }
+html.desktop .slot { font-size: 13px; padding: 3px 8px; line-height: 17px; cursor: pointer; }
+html.desktop .slot .ts { font-size: 11px; }
+html.desktop .guide-tabs, html.desktop .guide-mods { margin-bottom: 4px; }
+html.desktop .guide-mods .mod-chip { height: 30px; font-size: 13px; }
+html.desktop .content > .muted { font-size: 13px !important; }
+html.desktop .topic-top, html.desktop .topic-badge { font-size: 12px; }
+html.desktop .topic-prog { font-size: 14px; margin: 2px 0 4px; }
+html.desktop .screen-guide .content > h1 { flex: none; }
+
+/* ---------- configurações ---------- */
+html.desktop .settings-cols { height: auto; }
+html.desktop .settings-column:first-child { width: 232px !important; flex: none !important; }
+html.desktop .settings-column:first-child .settings-scroll { width: 100% !important; }
+html.desktop .settings-column:last-child { flex: 0 1 760px !important; }
+html.desktop .settings-scroll { padding: 8px 12px 8px 8px; }
+html.desktop .setting { height: auto; min-height: 40px; padding: 4px 12px; font-size: 14px; margin-bottom: 4px; border-radius: 6px; box-shadow: none; }
+html.desktop .setting.setting-tmdb { min-height: 48px; padding: 8px 12px; }
+html.desktop .tmdb-credit-text { font-size: 12px; }
+html.desktop .tmdb-credit-url { font-size: 11px; }
+html.desktop .sec-title { font-size: 12px; text-transform: none; letter-spacing: 0; margin: 16px 0 8px 4px; }
+html.desktop .settings-track { width: 4px; right: 2px; }
+html.desktop .settings-thumb { width: 4px; }
+
+/* ---------- diálogos e avisos ---------- */
+html.desktop .modal, html.desktop .news-modal { width: min(560px, 92vw); max-height: 86vh; overflow: auto; padding: 20px 24px; border-radius: 12px; }
+html.desktop .modal h2 { font-size: 18px; }
+html.desktop .modal .hint, html.desktop .modal .warn, html.desktop .note { font-size: 12px; }
+html.desktop .field input, html.desktop .field select, html.desktop .epg-pick-input { height: 36px; font-size: 14px; }
+html.desktop .field label { font-size: 12px; margin-bottom: 4px; }
+html.desktop .field { margin: 8px 0; }
+html.desktop .choose-list { max-height: 60vh; overflow: auto; }
+html.desktop .news-body { font-size: 14px; }
+html.desktop .numpad { grid-template-columns: repeat(3, 72px); }
+html.desktop .backup-code { font-size: 18px; }
+html.desktop .account-lgpd, html.desktop .account-diff { font-size: 13px; }
+html.desktop .toast { bottom: 24px; font-size: 14px; padding: 10px 16px; max-width: 80vw; }
+html.desktop .status-bar { left: calc(var(--side-w) + 16px); bottom: 8px; font-size: 12px; }
+html.desktop .status-bar.active { top: 4px; bottom: auto; left: calc(var(--side-w) + 24px); right: 160px; padding: 4px 8px 6px; font-size: 12px; z-index: 1001; }
+html.desktop body.background-task-active .content { padding-top: calc(var(--title-h) + 8px); }
+html.desktop .wishlist-banner { top: 44px; right: 16px; max-width: 480px; padding: 10px 12px; }
+html.desktop .wishlist-title { font-size: 14px; }
+html.desktop .wishlist-ch, html.desktop .wishlist-dot, html.desktop .wishlist-btn { font-size: 12px; }
+
+/* ---------- detalhe ---------- */
+html.desktop .detail-screen { padding-top: var(--title-h); }
+html.desktop .detail-screen .content { padding-top: 8px; }
+html.desktop .detail > * + * { margin-left: 24px; }
+html.desktop .detail .cover { width: clamp(200px, 22vw, 320px); height: clamp(300px, 33vw, 480px); }
+html.desktop .detail .info { padding: 20px 24px; border-radius: 12px; max-width: 880px; }
+html.desktop .detail .meta { font-size: 13px; }
+html.desktop .detail .plot { font-size: 14px; max-height: none; margin: 12px 0 16px -10px; max-width: 70ch; }
+html.desktop .detail-badges .q-pill { font-size: 11px; padding: 2px 8px; }
+html.desktop .detail-director, html.desktop .detail-season-plot, html.desktop .imdb-line { font-size: 13px; }
+html.desktop .detail-plot-more, html.desktop .detail-tmdb-pill, html.desktop .imdb-line .muted { font-size: 12px; }
+html.desktop .detail-tmdb-attr { font-size: 11px; }
+html.desktop .detail-cast-card { width: 96px; }
+html.desktop .detail-cast-avatar, html.desktop .detail-cast-img { width: 64px; height: 64px; }
+html.desktop .detail-cast-name { font-size: 12px; }
+html.desktop .detail-cast-char { font-size: 11px; }
+html.desktop .detail-cast-list { padding: 8px 0; }
+html.desktop .detail-seasons-col { width: 220px; }
+html.desktop .detail-series-wrap > * + * { margin-left: 16px; }
+html.desktop .detail-ep-thumb, html.desktop .detail-ep-thumbbox { width: 120px; height: 68px; }
+html.desktop .detail-ep-plot, html.desktop .detail-ep-rating, html.desktop .season-row .season-sub { font-size: 12px; }
+html.desktop .detail-episode-title { padding: var(--title-h) 32px 8px; font-size: 16px; }
+html.desktop .actor-results { padding: calc(var(--title-h) + 16px) 32px 16px !important; display: flex; flex-direction: column; }
+
+/* ---------- primeira abertura ---------- */
+html.desktop body.onboarding-active .status-bar.active { left: 24px; }
+html.desktop .onboarding-active .center-box p, html.desktop .onboarding-active .onboarding-steps, html.desktop .onboarding-active .disclaimer { font-size: 14px; }
+html.desktop .first-run { justify-content: center; padding: var(--title-h) 32px 0; }
+html.desktop .first-main { width: auto; max-width: 480px; }
+html.desktop .first-head { margin-bottom: 16px; }
+html.desktop .first-head h1 { font-size: 32px; }
+html.desktop .first-logo { margin-right: 12px; }
+html.desktop .first-logo .brand-mascot { width: 56px; height: 56px; }
+html.desktop .first-main .onboarding-steps { font-size: 15px; margin-bottom: 24px; }
+html.desktop .first-actions > .btn { width: 320px; height: 40px; margin: 0 0 8px; font-size: 14px; }
+html.desktop .first-more { flex-wrap: wrap; margin-top: 8px; }
+html.desktop .first-more > .btn { height: 32px; margin: 0 8px 8px 0; padding: 0 12px; font-size: 13px; }
+html.desktop .first-main .disclaimer { width: auto; margin-top: 16px; font-size: 12px; }
+html.desktop .first-mascot { width: auto; margin-left: 64px; }
+html.desktop .first-mascot .brand-mascot { width: clamp(180px, 24vw, 320px); height: auto; }
+html.desktop .first-phone { width: 320px; margin-left: 48px; padding: 20px 0; }
+html.desktop .first-phone h2 { font-size: 16px; margin-bottom: 12px; }
+html.desktop .first-phone p { font-size: 13px; margin-top: 12px; }
+html.desktop .first-qr { width: 240px; height: 240px; }
+html.desktop .first-done h1 { font-size: 32px; }
+html.desktop .first-done .loading-mark .brand-mascot { width: 160px; height: 160px; }
+html.desktop .first-done .loading-label { font-size: 16px; }
+html.desktop .loading-label { font-size: 14px; }
+html.desktop .loading-mark .brand-mascot { width: 72px; height: 72px; }
+html.desktop .loading-indicator.compact .loading-mark .brand-mascot { width: 24px; height: 24px; }
+html.desktop .loading-indicator.compact .loading-label { font-size: 13px; }
+html.desktop .splash { font-size: 14px; }
+
+/* ---------- reprodutor ---------- */
+html.desktop .osd { padding: 48px 24px 16px; }
+html.desktop .osd .chnum { font-size: 20px; font-weight: 600; }
+html.desktop .osd .chname { font-size: 18px; }
+html.desktop .osd .top > * + * { margin-left: 12px; }
+html.desktop .osd .prog { font-size: 14px; margin-top: 4px; }
+html.desktop .osd .next { font-size: 13px; margin-top: 2px; }
+html.desktop .osd .bar { height: 10px; margin-top: 12px; border-radius: 6px; cursor: pointer; }
+html.desktop .osd .times { font-size: 12px; margin-top: 4px; }
+html.desktop .osd .hints { display: none; }
+html.desktop .ctl { margin-top: 8px; }
+html.desktop .ctl > * { margin: 0 4px 0 0; }
+html.desktop .pbtn { height: 36px; padding: 0 12px; font-size: 13px; border-radius: 8px; font-family: inherit; color: inherit; }
+html.desktop .pbtn .pbtn-icon { font-size: 20px; }
+html.desktop .ctl .pbtn.back { order: 3; margin-left: 8px; }
+html.desktop .tn-volume { order: 1; display: flex; align-items: center; margin-left: auto; height: 36px; padding: 0 8px; }
+html.desktop .tn-volume input { width: 96px; margin-left: 8px; accent-color: var(--accent); cursor: pointer; }
+html.desktop .ctl .tn-full { order: 2; border: 2px solid transparent; }
+html.desktop .tn-seek-tip { position: absolute; transform: translateX(-50%); padding: 2px 8px; border-radius: 6px; background: var(--panel); border: 1px solid var(--line); font-size: 12px; font-variant-numeric: tabular-nums; opacity: 0; pointer-events: none; }
+html.desktop .tn-seek-tip.on { opacity: 1; }
+html.desktop .player .q-badge { font-size: 11px; font-weight: 600; padding: 1px 6px; }
+html.desktop .player-clock { font-size: 14px; top: calc(var(--title-h) + 8px); right: 24px; }
+html.desktop .player-entry { font-size: 40px; top: 72px; right: 24px; }
+html.desktop .player-corner-note { font-size: 14px; left: 24px; bottom: 24px; padding: 6px 12px; }
+html.desktop .player-status { font-size: 16px; padding: 12px 20px; }
+html.desktop .player-status.err { font-size: 15px; max-width: 70vw; }
+html.desktop .menu-overlay { width: 340px; padding: calc(var(--title-h) + 8px) 12px 12px; overflow: auto; }
+html.desktop .menu-overlay .opt { height: 36px; font-size: 14px; padding: 0 10px; cursor: pointer; }
+html.desktop .menu-overlay .grp { font-size: 12px; margin: 12px 0 4px 4px; }
+html.desktop .mini-guide { width: 360px; top: 44px; left: 16px; bottom: 16px; padding: 12px; border-radius: 12px; overflow: auto; }
+html.desktop .mini-guide-head { font-size: 15px; margin-bottom: 8px; }
+html.desktop .mini-guide-row { padding: 4px 8px; margin-bottom: 4px; border-width: 2px; cursor: pointer; }
+html.desktop .mini-guide-row .mg-num { font-size: 13px; width: 36px; margin-right: 8px; }
+html.desktop .mini-guide-row .mg-name { font-size: 13px; }
+html.desktop .mini-guide-row .mg-epg, html.desktop .mini-guide-hint { font-size: 12px; }
+html.desktop .player-pause-card { width: 440px; padding: 20px 24px; }
+html.desktop .player-pause-title { font-size: 18px; }
+html.desktop .player-pause-meta, html.desktop .player-pause-btn { font-size: 14px; }
+html.desktop .player-pause-thumb { width: 64px; height: 92px; margin-right: 16px; }
+html.desktop .subtitle-layer { font-size: 2.6vh !important; }
+html.desktop .next-episode-card, html.desktop .intro-skip-hint { font-size: 14px; }
+
+/* ---------- janela estreita: a barra lateral vira só ícones ---------- */
+@media (max-width: 1100px) {
+  html.desktop { --side-w: 56px; }
+  html.desktop .menu-item span,
+  html.desktop .screen.compact-menu:not(.menu-open) .menu-item span,
+  html.desktop .screen.compact-menu:not(.menu-open) .brand-words,
+  html.desktop .brand-words { display: none; }
+  html.desktop .menu-item,
+  html.desktop .screen.compact-menu:not(.menu-open) .menu-item { justify-content: center; padding: 0; }
+  html.desktop .brand, html.desktop .screen.compact-menu:not(.menu-open) .brand { justify-content: center; padding-left: 0; padding-right: 0; }
+  html.desktop .content { padding-left: 16px; padding-right: 16px; }
+  html.desktop .settings-column:first-child { width: 188px !important; }
+  html.desktop .detail .cover { width: 200px; height: 300px; }
+}
+@media (max-width: 960px) {
+  html.desktop .first-mascot { display: none; }
+  html.desktop .screen-live .col-preview { min-width: 220px; }
+}

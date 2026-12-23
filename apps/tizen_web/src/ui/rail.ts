@@ -6,6 +6,7 @@
  * faixa desliza por `transform` (sem reflow). Células reaproveitadas.
  */
 
+import { isDesktopUi } from './desktopmode';
 import { releaseImages } from './img';
 import { profile } from './perfstate';
 
@@ -66,12 +67,15 @@ export class HRail<T> {
   private lastHover = -1;
   private from = -1;
   private to = -1;
+  private viewportW: number;
+  private arrows: HTMLElement[] = [];
 
   constructor(private readonly o: RailOptions<T>) {
     this.el = document.createElement('div');
     this.el.className = 'hrail';
     this.el.style.height = `${o.cardH + 28}px`;
-    this.el.style.width = `${o.viewportW}px`;
+    this.viewportW = o.viewportW;
+    if (!isDesktopUi()) this.el.style.width = `${o.viewportW}px`;
     this.track = document.createElement('div');
     this.track.className = 'hrail-track';
     this.el.appendChild(this.track);
@@ -97,11 +101,46 @@ export class HRail<T> {
       'wheel',
       (e) => {
         if (this.maxScroll() <= 0) return;
+        const { deltaX, deltaY, shiftKey } = e as WheelEvent;
+        // no computador a roda rola a página; a fileira anda com Shift ou com a rolagem horizontal
+        if (isDesktopUi() && !shiftKey && Math.abs(deltaY) >= Math.abs(deltaX)) return;
         e.preventDefault();
-        this.scrollBy(((e as WheelEvent).deltaY > 0 ? 1 : -1) * this.step());
+        this.scrollBy(((deltaY || deltaX) > 0 ? 1 : -1) * this.step());
       },
       { passive: false },
     );
+    if (isDesktopUi()) this.addArrows();
+  }
+
+  private addArrows(): void {
+    this.arrows = [-1, 1].map((dir) => {
+      const arrow = document.createElement('button');
+      arrow.type = 'button';
+      arrow.className = dir < 0 ? 'hrail-arrow prev' : 'hrail-arrow next';
+      arrow.tabIndex = -1;
+      arrow.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.scrollBy(dir * Math.max(this.step(), this.viewportW - this.step()));
+      });
+      this.el.appendChild(arrow);
+      return arrow;
+    });
+    if (typeof ResizeObserver === 'undefined') return;
+    new ResizeObserver(() => {
+      const width = this.el.clientWidth;
+      if (!width || width === this.viewportW) return;
+      this.viewportW = width;
+      this.scrollX = Math.min(this.scrollX, this.maxScroll());
+      this.from = this.to = -1;
+      this.updateBarSize();
+      this.draw();
+    }).observe(this.el);
+  }
+
+  private paintArrows(): void {
+    if (!this.arrows.length) return;
+    this.arrows[0].style.display = this.scrollX > 0 ? '' : 'none';
+    this.arrows[1].style.display = this.scrollX < this.maxScroll() - 1 ? '' : 'none';
   }
 
   private step(): number {
@@ -109,7 +148,7 @@ export class HRail<T> {
   }
 
   private maxScroll(): number {
-    return Math.max(0, this.items.length * this.step() - this.o.gap - this.o.viewportW);
+    return Math.max(0, this.items.length * this.step() - this.o.gap - this.viewportW);
   }
 
   indexOf(node: Node | null): number {
@@ -157,7 +196,7 @@ export class HRail<T> {
       const left = this.focus * this.step();
       const right = left + this.o.cardW;
       if (left < this.scrollX) this.scrollX = left;
-      else if (right > this.scrollX + this.o.viewportW) this.scrollX = right - this.o.viewportW;
+      else if (right > this.scrollX + this.viewportW) this.scrollX = right - this.viewportW;
       this.scrollX = Math.max(0, Math.min(this.maxScroll(), this.scrollX));
     }
     this.draw();
@@ -179,7 +218,7 @@ export class HRail<T> {
   }
 
   private updateBarSize(): void {
-    const m = computeRailIndicator(this.scrollX, this.o.cardW, this.o.gap, this.o.viewportW, this.items.length);
+    const m = computeRailIndicator(this.scrollX, this.o.cardW, this.o.gap, this.viewportW, this.items.length);
     this.bar.style.display = m.visible ? '' : 'none';
     if (m.visible && m.thumbW !== this.lastThumbW) {
       this.lastThumbW = m.thumbW;
@@ -192,7 +231,7 @@ export class HRail<T> {
   }
 
   private updateBarPos(): void {
-    const m = computeRailIndicator(this.scrollX, this.o.cardW, this.o.gap, this.o.viewportW, this.items.length);
+    const m = computeRailIndicator(this.scrollX, this.o.cardW, this.o.gap, this.viewportW, this.items.length);
     if (!m.visible) return;
     if (m.thumbX !== this.lastThumbX) {
       this.lastThumbX = m.thumbX;
@@ -215,9 +254,10 @@ export class HRail<T> {
     const transform = `translateX(${-this.scrollX}px)`;
     if (transform !== this.trackTransform) { this.trackTransform = transform; this.track.style.transform = transform; }
     this.updateBarPos();
+    this.paintArrows();
     const overscan = profile().light ? 0 : 1;
     const from = Math.max(0, Math.floor(this.scrollX / step) - overscan);
-    const to = Math.min(this.items.length, Math.ceil((this.scrollX + this.o.viewportW) / step) + overscan);
+    const to = Math.min(this.items.length, Math.ceil((this.scrollX + this.viewportW) / step) + overscan);
     if (from === this.from && to === this.to) return;
     this.from = from;
     this.to = to;

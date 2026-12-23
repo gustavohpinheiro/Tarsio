@@ -18,6 +18,7 @@ import { clear, h, ICONS } from '../dom';
 import { appendCover } from '../cover';
 import { releaseImages } from '../img';
 import { loadingIndicator } from '../loading';
+import { isDesktopUi } from '../desktopmode';
 import { HRail } from '../rail';
 import { profile } from '../perfstate';
 import { MainScreen } from '../shell';
@@ -31,6 +32,8 @@ const CARD_H = IMG_H + 64;
 const GAP = 20;
 const BLOCK_H = 40 + CARD_H + 24 + 10;
 const RAIL_W = 1544;
+const DESKTOP_CARD_W = 160;
+const DESKTOP_GAP = 16;
 
 const recommendationCache = new WeakMap<object, { signature: string; items: Item[] }>();
 
@@ -259,7 +262,8 @@ export class HomeScreen extends MainScreen {
     viewport.addEventListener(
       'wheel',
       (e) => {
-        if (e.defaultPrevented || this.rails.length < 2) return;
+        // no computador a página rola sozinha
+        if (e.defaultPrevented || this.rails.length < 2 || isDesktopUi()) return;
         e.preventDefault();
         this.enterContent();
         this.moveRail((e as WheelEvent).deltaY > 0 ? 1 : -1);
@@ -271,15 +275,16 @@ export class HomeScreen extends MainScreen {
     this.content.appendChild(viewport);
 
     const defs = this.railDefs();
+    const desktop = isDesktopUi();
     for (let ri = 0; ri < defs.length; ri++) {
       const d = defs[ri];
       const view = new HRail<RailItem>({
-        cardW: CARD_W,
-        cardH: CARD_H,
-        gap: GAP,
+        cardW: desktop ? DESKTOP_CARD_W : CARD_W,
+        cardH: desktop ? DESKTOP_CARD_W * 1.5 + 56 : CARD_H,
+        gap: desktop ? DESKTOP_GAP : GAP,
         viewportW: RAIL_W,
         render: (el, it) => {
-          fillCard(el, it.card, { w: CARD_W, imgH: IMG_H });
+          fillCard(el, it.card, desktop ? { w: DESKTOP_CARD_W, imgH: DESKTOP_CARD_W * 1.5 } : { w: CARD_W, imgH: IMG_H });
           if (d.id === 'continue' && it.item) {
             el.appendChild(h('span', { class: it.card.toggle ? 'card-i' : 'card-i', text: 'i', attrs: { title: tr('cont.details') } }));
           }
@@ -453,7 +458,9 @@ export class HomeScreen extends MainScreen {
 
   /** Foco visual + deslocamento vertical das faixas + hero. */
   private paint(): void {
-    if (this.stack) this.stack.style.transform = `translateY(${-Math.min(this.r, Math.max(0, this.rails.length - 1)) * BLOCK_H}px)`;
+    if (this.stack && !isDesktopUi()) this.stack.style.transform = `translateY(${-Math.min(this.r, Math.max(0, this.rails.length - 1)) * BLOCK_H}px)`;
+    // no computador a página rola: o teclado leva a fileira focada para a vista
+    else if (document.documentElement.classList.contains('by-key') && this.heroFocus === null) this.rails[this.r]?.view.el.parentElement?.scrollIntoView({ block: 'nearest' });
     this.rails.forEach((r, i) => {
       const active = this.zone === 'content' && this.heroFocus === null && i === this.r;
       if (active && r.view.focusIndex < 0) r.view.setFocus(0);

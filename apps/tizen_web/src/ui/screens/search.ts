@@ -12,7 +12,7 @@ import { cancelDictation, dictate, voiceSupported } from '../../input/dictation'
 import { withVoiceNotice } from '../voice-notice';
 import { subscribeBootStages } from '../../core/boot-metrics';
 import type { Item } from '../../types';
-import { cardOfItem, fillCard } from '../cards';
+import { cardOfItem, fillCard, sizePosterCell } from '../cards';
 import type { Ctx } from '../ctx';
 import { h } from '../dom';
 import { loadingIndicator } from '../loading';
@@ -95,13 +95,12 @@ export class SearchScreen extends MainScreen {
       cellClass: 'poster focusable',
       showPosition: true,
       render: (el, it, i) => {
-        el.style.width = `${CELL_W - 24}px`;
-        el.style.height = `${CELL_H - 16}px`;
+        const size = sizePosterCell(el, this.view);
         if (!it) {
           el.textContent = '';
           return;
         }
-        fillCard(el, cardOfItem(it, this.ctx.resume), { w: CELL_W - 24, imgH: 336 });
+        fillCard(el, cardOfItem(it, this.ctx.resume), size);
       },
       onHover: (i) => {
         this.enterContent();
@@ -375,7 +374,7 @@ export class SearchScreen extends MainScreen {
           case 'down':
           case 'left':
           case 'right': {
-            const n = moveInGrid(v.focusIndex, k, COLS, v.itemCount);
+            const n = moveInGrid(v.focusIndex, k, v.columns, v.itemCount);
             if (n === null) {
               if (k === 'up') this.setZone2('field');
               else if (k === 'left') return false;

@@ -71,6 +71,7 @@ import { estimateMb, type ImdbState } from '../../core/imdb';
 import { TMDB_SITE } from '../../core/tmdb';
 import { epgErrorText, getLang, setLang, sourceErrorText, tr, browserDeviceLang, mapLocaleToLang, readTizenLocale, type Lang } from '../strings';
 import { applyTheme, THEME_PREFS, type ThemePref } from '../theme';
+import { isDesktopUi, shellCall } from '../desktopmode';
 import { VirtualView } from '../virtual';
 import QRCode from 'qrcode';
 import { isRelayConfigured } from '../../core/relay';
@@ -1539,6 +1540,11 @@ export class SettingsScreen extends MainScreen {
 
   /** Arquivo local: em DEV por caminho do disco; fora da TV também por seletor de arquivo do navegador. */
   private addM3uFile(): void {
+    // no computador a casca abre o diálogo do sistema e importa a lista
+    if (isDesktopUi()) {
+      shellCall('openPlaylist');
+      return;
+    }
     const dev = this.ctx.net.dev;
     const fields = [{ key: 'name', label: tr('form.name'), required: true }];
     if (dev) fields.push({ key: 'path', label: tr('form.path'), required: false } as never);
@@ -1683,6 +1689,7 @@ export class SettingsScreen extends MainScreen {
     let idx = 0;
     const view = new VirtualView<(typeof all)[number]>({
       rowH: 60,
+      desktop: { rowH: 40 },
       viewportH: 700,
       render: (el, c) => {
         el.className = 'vcell row focusable';

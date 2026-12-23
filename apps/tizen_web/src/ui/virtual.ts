@@ -6,6 +6,7 @@
  * A matemática é pura (testável sem navegador); `VirtualView` apenas a aplica ao DOM.
  */
 
+import { isDesktopUi } from './desktopmode';
 import { images, releaseImages } from './img';
 import { profile } from './perfstate';
 import { fmtNumber, tr } from './strings';
@@ -183,7 +184,27 @@ export class PageCache<T> {
   }
 }
 
+/** Medidas no computador, onde a vista acompanha o tamanho do contêiner. */
+export interface DesktopFit {
+  /** Altura da linha de uma lista. */
+  rowH?: number;
+  /** Largura mínima da célula de uma grade de capas. */
+  cellMinW?: number;
+}
+
+/** Margem entre capas e altura da legenda, no computador. */
+export const DESKTOP_CELL_GAP = 16;
+export const DESKTOP_CAPTION_H = 44;
+
+/** Colunas e célula (capa 2:3) de uma grade para a largura disponível. */
+export function fitGrid(width: number, cellMinW: number): { cols: number; cellW: number; rowH: number } {
+  const cols = Math.max(1, Math.floor(width / cellMinW));
+  const cellW = Math.max(1, Math.floor(width / cols));
+  return { cols, cellW, rowH: Math.round((cellW - DESKTOP_CELL_GAP) * 1.5) + DESKTOP_CAPTION_H + DESKTOP_CELL_GAP };
+}
+
 export interface VirtualOptions<T> {
+  desktop?: DesktopFit;
   rowH: number;
   /** Colunas (1 = lista). */
   cols?: number;
@@ -234,15 +255,28 @@ export class VirtualView<T> {
   private tf = '';
   private lastHover = -1;
   private get: (i: number) => T | undefined = () => undefined;
-  private readonly cols: number;
+  private cols: number;
+  private rowH: number;
+  private cellW: number;
+  private viewportH: number;
+  private readonly fluid: boolean;
+  private wheelTarget: number | null = null;
   /** Quantidade de elementos criados no total (diagnóstico/testes). */
   created = 0;
 
   constructor(private readonly o: VirtualOptions<T>) {
     this.cols = o.cols ?? 1;
+    this.rowH = o.rowH;
+    this.cellW = o.cellW ?? 200;
+    this.viewportH = o.viewportH;
+    this.fluid = isDesktopUi();
     this.el = document.createElement('div');
     this.el.className = 'vview';
-    this.el.style.height = `${o.viewportH}px`;
+    if (this.fluid) {
+      this.el.className = 'vview vfit';
+      if (this.cols > 1) ({ cols: this.cols, cellW: this.cellW, rowH: this.rowH } = fitGrid(1200, o.desktop?.cellMinW ?? 170));
+      else this.rowH = o.desktop?.rowH ?? 40;
+    } else this.el.style.height = `${o.viewportH}px`;
     this.inner = document.createElement('div');
     this.inner.className = 'vview-inner';
     this.el.appendChild(this.inner);
@@ -277,11 +311,88 @@ export class VirtualView<T> {
         const dy = (e as WheelEvent).deltaY;
         if (!dy || this.maxScroll() <= 0) return;
         e.preventDefault();
+        if (this.fluid) { this.glide(dy); return; }
         const steps = Math.max(1, Math.min(4, Math.round(Math.abs(dy) / 100)));
-        this.scrollBy((dy > 0 ? 1 : -1) * steps * this.o.rowH);
+        this.scrollBy((dy > 0 ? 1 : -1) * steps * this.rowH);
       },
       { passive: false },
     );
+    if (this.fluid) {
+      this.dragBar();
+      if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.refit()).observe(this.el);
+    }
+  }
+
+  get columns(): number {
+    return this.cols;
+  }
+
+  /** Largura da célula e altura da linha em uso (no computador, seguem o contêiner). */
+  get cellWidth(): number {
+    return this.cellW;
+  }
+
+  get rowHeight(): number {
+    return this.rowH;
+  }
+
+  private refit(): void {
+    const width = this.el.clientWidth;
+    const height = this.el.clientHeight;
+    if (!width || !height) return;
+    let changed = false;
+    if ((this.o.cols ?? 1) > 1) {
+      const fit = fitGrid(width - 8, this.o.desktop?.cellMinW ?? 170);
+      if (fit.cols !== this.cols || fit.cellW !== this.cellW) {
+        ({ cols: this.cols, cellW: this.cellW, rowH: this.rowH } = fit);
+        changed = true;
+      }
+    }
+    if (height !== this.viewportH) {
+      this.viewportH = height;
+      changed = true;
+    }
+    if (!changed) return;
+    this.scrollTop = Math.min(this.scrollTop, this.maxScroll());
+    this.rows.forEach((el) => this.release(el));
+    this.rows.clear();
+    this.pool = [];
+    this.updateBarSize();
+    this.redraw();
+  }
+
+  /** Roda do mouse no computador: desliza até o destino em vez de saltar linhas. */
+  private glide(delta: number): void {
+    const running = this.wheelTarget !== null;
+    this.wheelTarget = Math.min(this.maxScroll(), Math.max(0, (this.wheelTarget ?? this.scrollTop) + delta));
+    if (running) return;
+    const step = () => {
+      if (this.wheelTarget === null) return;
+      const left = this.wheelTarget - this.scrollTop;
+      const done = Math.abs(left) < 1;
+      this.scrollTop = done ? this.wheelTarget : this.scrollTop + left * 0.3;
+      this.draw();
+      if (done) this.wheelTarget = null;
+      else requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+
+  private dragBar(): void {
+    const move = (e: PointerEvent) => {
+      const box = this.bar.getBoundingClientRect();
+      const thumb = Math.max(0, this.lastThumbH);
+      const ratio = (e.clientY - box.top - thumb / 2) / Math.max(1, box.height - thumb);
+      this.wheelTarget = null;
+      this.scrollTop = Math.max(0, Math.min(1, ratio)) * this.maxScroll();
+      this.draw();
+    };
+    this.bar.addEventListener('pointerdown', (e) => {
+      this.bar.setPointerCapture(e.pointerId);
+      this.bar.addEventListener('pointermove', move);
+      move(e);
+    });
+    this.bar.addEventListener('lostpointercapture', () => this.bar.removeEventListener('pointermove', move));
   }
 
   /** Índice do item que contém o nó (ou -1). */
@@ -294,7 +405,7 @@ export class VirtualView<T> {
   }
 
   private maxScroll(): number {
-    return Math.max(0, Math.ceil(this.count / this.cols) * this.o.rowH - this.o.viewportH);
+    return Math.max(0, Math.ceil(this.count / this.cols) * this.rowH - this.viewportH);
   }
 
   /** Rolagem livre (roda do mouse): não mexe no foco. */
@@ -311,6 +422,7 @@ export class VirtualView<T> {
     this.focus = Math.min(this.focus, count - 1);
     this.lastHover = -1;
     this.scrollTop = 0;
+    this.wheelTarget = null;
     this.updateBarSize();
     if (count <= 0) this.hidePos();
     this.redraw();
@@ -362,7 +474,7 @@ export class VirtualView<T> {
     if (scroll) {
       const row = Math.floor(i / this.cols);
       const nrows = Math.ceil(this.count / this.cols);
-      this.scrollTop = scrollForRow(row, this.scrollTop, this.o.viewportH, this.o.rowH, nrows);
+      this.scrollTop = scrollForRow(row, this.scrollTop, this.viewportH, this.rowH, nrows);
     }
     this.draw();
     const rerenderFocus = typeof this.o.focusRerender === 'function' ? this.o.focusRerender() : this.o.focusRerender;
@@ -384,7 +496,7 @@ export class VirtualView<T> {
   }
 
   private updateBarSize(): void {
-    const m = computeScrollBar(this.scrollTop, this.o.viewportH, this.o.rowH, this.count, this.cols);
+    const m = computeScrollBar(this.scrollTop, this.viewportH, this.rowH, this.count, this.cols);
     this.bar.style.display = m.visible ? '' : 'none';
     if (m.visible && m.thumbH !== this.lastThumbH) {
       this.lastThumbH = m.thumbH;
@@ -397,7 +509,7 @@ export class VirtualView<T> {
   }
 
   private updateBarPos(): void {
-    const m = computeScrollBar(this.scrollTop, this.o.viewportH, this.o.rowH, this.count, this.cols);
+    const m = computeScrollBar(this.scrollTop, this.viewportH, this.rowH, this.count, this.cols);
     if (!m.visible) return;
     if (m.thumbY !== this.lastThumbY) {
       this.lastThumbY = m.thumbY;
@@ -455,8 +567,8 @@ export class VirtualView<T> {
 
   private place(el: HTMLElement, i: number, firstRow: number): void {
     const r = Math.floor(i / this.cols) - firstRow;
-    const x = this.cols > 1 ? (i % this.cols) * (this.o.cellW ?? 200) : 0;
-    el.style.transform = `translate(${x}px, ${r * this.o.rowH}px)`;
+    const x = this.cols > 1 ? (i % this.cols) * (this.cellW) : 0;
+    el.style.transform = `translate(${x}px, ${r * this.rowH}px)`;
   }
 
   private mountCell(i: number, firstRow: number, parent: HTMLElement | DocumentFragment = this.inner): void {
@@ -466,8 +578,8 @@ export class VirtualView<T> {
       el = document.createElement('div');
       el.style.position = 'absolute';
       el.style.top = '0';
-      el.style.height = `${this.o.rowH}px`;
-      if (this.cols > 1) { el.style.left = '0'; el.style.width = `${this.o.cellW ?? 200}px`; }
+      el.style.height = `${this.rowH}px`;
+      if (this.cols > 1) { el.style.left = '0'; el.style.width = `${this.cellW}px`; }
       else { el.style.left = '0'; el.style.right = '0'; }
       this.created++;
     }
@@ -483,9 +595,9 @@ export class VirtualView<T> {
 
   private draw(): void {
     const nrows = Math.ceil(this.count / this.cols);
-    const w = computeWindow(this.scrollTop, this.o.viewportH, this.o.rowH, nrows, this.o.overscan ?? 1);
+    const w = computeWindow(this.scrollTop, this.viewportH, this.rowH, nrows, this.o.overscan ?? 1);
     const { from, to } = itemRange(w, this.cols, this.count);
-    const tf = `translateY(${-(this.scrollTop - w.firstRow * this.o.rowH)}px)`;
+    const tf = `translateY(${-(this.scrollTop - w.firstRow * this.rowH)}px)`;
     if (tf !== this.tf) { this.tf = tf; this.inner.style.transform = tf; }
     this.updateBarPos();
     if (from === this.from && to === this.to && w.firstRow === this.firstRow) {
@@ -505,7 +617,8 @@ export class VirtualView<T> {
       if (i < from || i >= to) { this.release(el); this.rows.delete(i); }
       else if (rebase) this.place(el, i, w.firstRow);
     });
-    if (initial) {
+    // no computador as células entram de uma vez: rolando rápido não sobram buracos
+    if (initial || this.fluid) {
       const fragment = document.createDocumentFragment();
       for (let i = from; i < to; i++) this.mountCell(i, w.firstRow, fragment);
       this.inner.appendChild(fragment);

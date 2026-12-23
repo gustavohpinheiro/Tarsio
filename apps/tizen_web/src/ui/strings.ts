@@ -422,6 +422,13 @@ const S: Record<string, Row> = {
   'status.error': ['Falha em {0}: {1}', 'Failed on {0}: {1}', 'Error en {0}: {1}'],
   'onb.lang_hint': ['Escolha com as setas e OK.', 'Pick with the arrows and OK.', 'Elige con las flechas y OK.'],
   'first.phone': ['Cadastrar a lista pelo celular', 'Add the playlist from your phone', 'Añadir la lista desde el móvil'],
+  'desktop.open_file': ['Abrir arquivo M3U', 'Open an M3U file', 'Abrir un archivo M3U'],
+  'desktop.minimize': ['Minimizar', 'Minimize', 'Minimizar'],
+  'desktop.maximize': ['Maximizar', 'Maximize', 'Maximizar'],
+  'desktop.restore': ['Restaurar', 'Restore', 'Restaurar'],
+  'desktop.close': ['Fechar', 'Close', 'Cerrar'],
+  'desktop.volume': ['Volume', 'Volume', 'Volumen'],
+  'desktop.fullscreen': ['Tela cheia', 'Full screen', 'Pantalla completa'],
   'first.type': ['Digitar na TV', 'Type it on the TV', 'Escribir en la TV'],
   'first.account': ['Entrar na Conta Tarsio', 'Sign in to Tarsio Account', 'Entrar en la Cuenta Tarsio'],
   'first.retry': ['Tentar de novo', 'Try again', 'Reintentar'],
@@ -1076,12 +1083,19 @@ export function readTizenLocale(cb: (locale: string | null) => void): void {
 
 const IDX: Record<Lang, 0 | 1 | 2> = { 'pt-BR': 0, en: 1, es: 2 };
 
+let overrides: Record<string, Row> = {};
+
+/** Textos próprios de uma plataforma (o computador não tem controle remoto). */
+export function overrideStrings(rows: Record<string, Row>): void {
+  overrides = rows;
+}
+
 /** Traduz uma chave; `{0}`, `{1}` ou `{nome}` recebem os parâmetros. */
 export function tr(key: string, ...params: (string | number)[]): string;
 export function tr(key: string, params: Record<string, string | number>): string;
 export function tr(key: string, ...rest: unknown[]): string {
-  const row = S[key];
-  let s = row ? row[IDX[current]] || row[1] : key;
+  const row = overrides[key] ?? S[key];
+  let s = row ? row[IDX[current]] ?? row[1] : key;
   const first = rest[0];
   if (first && typeof first === 'object') {
     const o = first as Record<string, string | number>;

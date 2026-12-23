@@ -12,6 +12,7 @@ import { clear, h } from '../dom';
 import { appendCover } from '../cover';
 import { MainScreen } from '../shell';
 import { fmtClock, tr } from '../strings';
+import { isDesktopUi } from '../desktopmode';
 import { PageCache, VirtualView } from '../virtual';
 
 const WINDOW_MIN = 180;
@@ -63,6 +64,9 @@ export class GuideScreen extends MainScreen {
   private empty: HTMLElement;
   private topicEmpty: HTMLElement;
   private nowLine: HTMLElement;
+  /** Largura da coluna dos canais e da linha do tempo (no computador, segue a janela). */
+  private readonly channelColumn = isDesktopUi() ? 208 : 260;
+  private slotsW = SLOTS_W;
 
   private mode: GuideMode = 'schedule';
   private focusArea: 'tabs' | 'mods' | 'body' = 'body';
@@ -89,6 +93,7 @@ export class GuideScreen extends MainScreen {
 
     this.view = new VirtualView<Item>({
       rowH: 76,
+      desktop: { rowH: 48 },
       viewportH: 740,
       showPosition: true,
       render: (el, it) => this.renderRow(el, it),
@@ -111,6 +116,7 @@ export class GuideScreen extends MainScreen {
 
     this.topicView = new VirtualView<TopicProgrammeItem>({
       rowH: 88,
+      desktop: { rowH: 68 },
       viewportH: 700,
       focusRerender: true,
       showPosition: true,
@@ -131,6 +137,8 @@ export class GuideScreen extends MainScreen {
         if (item) this.ctx.playItem(item.channel_id);
       },
     });
+
+    if (isDesktopUi() && typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.fitTimeline()).observe(this.view.el);
 
     this.scheduleWrap = h('div', { class: 'guide' }, this.head, this.view.el);
     this.topicWrap = h('div', { class: 'guide-topics' }, this.topicEmpty, this.topicView.el);
@@ -309,17 +317,29 @@ export class GuideScreen extends MainScreen {
     this.build();
   }
 
+  private get ppm(): number {
+    return this.slotsW / WINDOW_MIN;
+  }
+
+  private fitTimeline(): void {
+    const width = this.view.el.clientWidth - this.channelColumn - 10;
+    if (width <= 0 || width === this.slotsW) return;
+    this.slotsW = width;
+    this.drawHead();
+    this.view.refreshVisible();
+  }
+
   private drawHead(): void {
     clear(this.head);
     for (let m = 0; m < WINDOW_MIN; m += 30) {
       const t = h('div', { class: 'tick', text: fmtClock(this.winStart + m * 60) });
-      t.style.left = `${m * PPM}px`;
+      t.style.left = `${m * this.ppm}px`;
       this.head.appendChild(t);
     }
     const now = this.ctx.nowSec();
-    const x = ((now - this.winStart) / 60) * PPM;
-    if (x >= 0 && x <= SLOTS_W) {
-      this.nowLine.style.left = `${260 + x}px`;
+    const x = ((now - this.winStart) / 60) * this.ppm;
+    if (x >= 0 && x <= this.slotsW) {
+      this.nowLine.style.left = `${this.channelColumn + x}px`;
       this.head.appendChild(this.nowLine);
     }
   }
@@ -344,12 +364,12 @@ export class GuideScreen extends MainScreen {
     if (list.length === 0) {
       const s = h('div', { class: 'slot focusable' + (activeRow ? ' focus' : ''), text: tr('guide.no_programme') });
       s.style.left = '0px';
-      s.style.width = `${SLOTS_W - 4}px`;
+      s.style.width = `${this.slotsW - 4}px`;
       s.style.color = 'var(--muted)';
       slots.appendChild(s);
     }
     for (const p of list) {
-      const lay = slotLayout(p, this.winStart);
+      const lay = slotLayout(p, this.winStart, this.ppm);
       if (!lay) continue;
       const selected = activeRow && this.cursor >= p.s && this.cursor < p.e;
       const scheduled = !!this.ctx.recorder?.list().some(

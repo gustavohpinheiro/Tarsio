@@ -3,7 +3,8 @@
 
 /** Escala do palco 1920x1080 para o viewport e conversão de coordenadas para o vídeo nativo. */
 
-import { isNativeVideo, type Rect } from '../player/adapter';
+import { FULLSCREEN, isNativeVideo, type Rect } from '../player/adapter';
+import { isDesktopUi } from './desktopmode';
 
 export const BASE_W = 1920;
 export const BASE_H = 1080;
@@ -58,6 +59,16 @@ export function keepForKeyboard(prev: { w: number; h: number } | null, next: { w
 }
 
 export function applyStage(stage: HTMLElement, vw: number, vh: number): StageMetrics {
+  if (isDesktopUi()) {
+    // computador: o palco é a própria janela, sem escala nem faixas
+    metrics = { scale: 1, offsetX: 0, offsetY: 0 };
+    stage.style.width = `${vw}px`;
+    stage.style.height = `${vh}px`;
+    stage.style.transform = '';
+    FULLSCREEN.w = vw;
+    FULLSCREEN.h = vh;
+    return metrics;
+  }
   metrics = computeMetrics(vw, vh);
   stage.style.transform = `translate(${metrics.offsetX}px, ${metrics.offsetY}px) scale(${metrics.scale})`;
   return metrics;

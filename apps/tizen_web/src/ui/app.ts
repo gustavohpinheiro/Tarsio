@@ -50,6 +50,8 @@ import type { Ctx, Route, Screen } from './ctx';
 import { clear, h } from './dom';
 import { loadingIndicator, LoadingStages, setLoadingLabel, withLoading } from './loading';
 import { applyStage, keepForKeyboard, rectMapperFor, viewportSize } from './layout';
+import { isDesktopUi } from './desktopmode';
+import { FULLSCREEN } from '../player/adapter';
 import { ModalHost } from './modal';
 import { PlaybackController } from './playback';
 import { CatalogScreen } from './screens/catalog';
@@ -862,10 +864,12 @@ export class App implements Ctx {
     if (key === this.fitKey) return;
     const a = document.activeElement as HTMLElement | null;
     const typing = !!a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable);
-    if (keepForKeyboard(this.fitSize, v, typing)) return;
+    if (!isDesktopUi() && keepForKeyboard(this.fitSize, v, typing)) return;
     this.fitKey = key;
     this.fitSize = v;
     applyStage(this.stage, v.w, v.h);
+    // computador: o vídeo em tela cheia acompanha a janela
+    if (isDesktopUi() && this.playback && this.core.snapshot().screen === 'player') this.playback.setRect(FULLSCREEN);
   }
   private fitSize: { w: number; h: number } | null = null;
 

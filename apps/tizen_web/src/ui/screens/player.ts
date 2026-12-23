@@ -22,6 +22,8 @@ import type { Item } from '../../types';
 import { fmtBytes, fmtRecDuration } from '../../core/recorder';
 import type { Ctx, Screen } from '../ctx';
 import { h, ICONS, LOGO_SVG } from '../dom';
+import { isDesktopUi } from '../desktopmode';
+import { decoratePlayer } from '../desktop';
 import { loadingIndicator, setLoadingLabel } from '../loading';
 import { fmtClock, fmtDuration, tr, trackLanguage } from '../strings';
 
@@ -187,11 +189,27 @@ export class PlayerScreen implements Screen {
     // clique na barra = ir para aquele ponto (somente VOD)
     this.bar.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (ctx.playback.live) return;
+      // no computador a barra é arrastável e a busca sai ao soltar
+      if (ctx.playback.live || isDesktopUi()) return;
       const r = this.bar.getBoundingClientRect();
       if (r.width > 0) ctx.playback.seekToFraction(Math.max(0, Math.min(1, ((e as MouseEvent).clientX - r.left) / r.width)));
       this.showOsd();
     });
+    if (isDesktopUi()) {
+      decoratePlayer({
+        controls: ctl,
+        bar: this.bar,
+        fill: this.barFill,
+        seekable: () => !ctx.playback.live,
+        duration: () => ctx.playback.adapter.duration(),
+        seek: (fraction) => {
+          this.subtitleQueue.clear();
+          ctx.playback.seekToFraction(fraction);
+          this.showOsd();
+        },
+        keepVisible: () => this.showOsd(),
+      });
+    }
     this.updateSeekLabels();
     this.osd = h('div', { class: 'osd' }, h('div', { class: 'top' }, this.chNum, this.chName, this.quality), this.progLine, this.nextLine, this.bar, this.times, ctl, this.hints);
     this.osd.addEventListener('click', (e) => e.stopPropagation());
@@ -270,6 +288,7 @@ export class PlayerScreen implements Screen {
 
   onShow(): void {
     this.active = true;
+    if (isDesktopUi()) document.body.classList.add('in-player');
     this.showOsd();
     if (!this.tick) this.tick = setInterval(() => { if (this.active) this.draw(); else this.updateConveniences(); }, 1000);
     this.unsub.push(this.ctx.playback.onChange(() => this.draw()));
@@ -295,6 +314,7 @@ export class PlayerScreen implements Screen {
 
   onHide(): void {
     this.active = false;
+    if (isDesktopUi()) document.body.classList.remove('in-player', 'osd-idle');
     this.closeMiniGuide();
     this.closeSeekMenu();
     if (this.tick && !this.sleepDeadline && !this.sleepAtEnd) { clearInterval(this.tick); this.tick = undefined; }
@@ -321,18 +341,22 @@ export class PlayerScreen implements Screen {
   }
 
   private pokeOsd(): void {
-    if (!this.osdVisible) this.showOsd();
+    // no computador os controles ficam enquanto o mouse se mexe
+    if (!this.osdVisible || isDesktopUi()) this.showOsd();
   }
 
   private showOsd(): void {
     this.osdVisible = true;
     this.osd.classList.remove('hidden');
+    if (isDesktopUi()) document.body.classList.remove('osd-idle');
     if (this.osdTimer) clearTimeout(this.osdTimer);
     this.osdTimer = setTimeout(() => {
       if (this.ctx.modal.open || this.ctx.playback.state === 'error' || this.seekMenu || this.seekTarget !== null) { this.showOsd(); return; }
       this.osdVisible = false;
       this.osd.classList.add('hidden');
-    }, OSD_MS);
+      // o cursor e a barra de título somem junto
+      if (isDesktopUi() && this.active) document.body.classList.add('osd-idle');
+    }, isDesktopUi() ? 3000 : OSD_MS);
   }
 
   /** Escreve só se mudou (evita trabalho de layout a cada segundo). */

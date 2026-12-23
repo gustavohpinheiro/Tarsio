@@ -8,6 +8,7 @@ import { accountRelayBase } from '../../core/account';
 import type { LogicalKey } from '../../input/keys';
 import type { Ctx, Screen } from '../ctx';
 import { clear, h, LOGO_SVG } from '../dom';
+import { isDesktopUi, shellCall } from '../desktopmode';
 import { setLang, tr, type Lang } from '../strings';
 import { loadingIndicator } from '../loading';
 import { REFRESH_ON_OPEN } from '../../core/storage';
@@ -143,6 +144,7 @@ export class OnboardingScreen implements Screen {
         else a.push({ label: tr(this.phone === 'failed' ? 'first.retry' : 'first.phone'), run: () => this.startPhone(), primary: true });
       }
       a.push({ label: tr('first.type'), run: this.openAddSource, primary: !a.length });
+      if (isDesktopUi() && !child) a.push({ label: tr('desktop.open_file'), run: () => { shellCall('openPlaylist'); } });
       const openAccount = this.openAccount;
       if (openAccount && !child && accountRelayBase(this.ctx.relayUrl)) a.push({ label: tr('first.account'), run: () => { this.closePhone(); this.draw(); openAccount(); } });
       if (demo) a.push({ ...demo, small: true });

@@ -74,7 +74,7 @@ export abstract class MainScreen implements Screen {
       back.addEventListener('click', () => this.ctx.pressBack());
       menu.appendChild(back);
     }
-    this.el = h('div', { class: compactMenu ? 'screen compact-menu' : 'screen' }, menu, this.content);
+    this.el = h('div', { class: `screen screen-${route}${compactMenu ? ' compact-menu' : ''}` }, menu, this.content);
     // mouse: sair do menu recolhido o fecha (o foco volta ao conteúdo)
     if (compactMenu) menu.addEventListener('mouseleave', () => this.enterContent());
     if (startInMenu) this.zone = 'menu';

@@ -20,6 +20,7 @@ import { appendCover } from '../cover';
 import { baseRectOf } from '../layout';
 import { MainScreen } from '../shell';
 import { SearchField } from '../searchfield';
+import { isDesktopUi } from '../desktopmode';
 import { PageCache, VirtualView } from '../virtual';
 import { profile } from '../perfstate';
 import { CatalogLoading } from '../catalog-loading';
@@ -60,6 +61,7 @@ export class LiveScreen extends MainScreen {
   private loading: CatalogLoading;
   private selecting = false;
   private selected = new Set<string>();
+  private previewId = '';
 
   constructor(ctx: Ctx) {
     super(ctx, 'live', false, true);
@@ -69,6 +71,7 @@ export class LiveScreen extends MainScreen {
     );
     this.catView = new VirtualView<CatRow>({
       rowH: 76,
+      desktop: { rowH: 36 },
       viewportH: 820,
       render: (el, c) => {
         el.className = 'vcell row cat-row focusable';
@@ -91,6 +94,7 @@ export class LiveScreen extends MainScreen {
     });
     this.chView = new VirtualView<Item>({
       rowH: 76,
+      desktop: { rowH: 52 },
       viewportH: 748,
       showPosition: true,
       render: (el, it) => {
@@ -124,7 +128,8 @@ export class LiveScreen extends MainScreen {
       onPick: (i) => {
         this.setSub('channels');
         this.chView.setFocus(i, false);
-        if (this.selecting) this.markFocused(); else this.playFocused();
+        if (this.selecting) this.markFocused();
+        else if (!this.previewPicked()) this.playFocused();
       },
     });
     this.field = new SearchField(
@@ -171,6 +176,10 @@ export class LiveScreen extends MainScreen {
       this.epgBox,
     );
     this.el.classList.add('screen-live');
+    if (isDesktopUi()) {
+      this.previewBox.addEventListener('click', () => { if (this.focused()) this.playFocused(); });
+      if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.fitPreview()).observe(this.previewBox);
+    }
     this.content.appendChild(
       h('div', { class: 'cols' }, left, h('div', { class: 'col-gap' }), mid, h('div', { class: 'col-gap' }), right),
     );
@@ -565,8 +574,28 @@ export class LiveScreen extends MainScreen {
       if (this.zone !== 'content' || (this.sub !== 'channels' && this.sub !== 'epg_pick')) return;
       const r = baseRectOf(this.previewBox);
       if (r.w === 0) return;
+      this.previewId = it.id;
       this.ctx.playback.preview(it.id, r);
     }, 350);
+  }
+
+  /**
+   * No computador o primeiro clique num canal o abre na prévia; o segundo (ou o clique na prévia) vai
+   * para a tela cheia sem abrir outra conexão. Devolve `false` quando é para ir direto à tela cheia.
+   */
+  private previewPicked(): boolean {
+    const it = this.focused();
+    if (!isDesktopUi() || !it || !this.ctx.snap().settings.preview || !profile().livePreview) return false;
+    if (this.ctx.playback.currentId === it.id && this.ctx.playback.state !== 'error') return false;
+    if (this.chView.itemCount === 0 || this.cats[this.catView.focusIndex]?.locked) return false;
+    this.updateSide();
+    this.schedulePreview();
+    return true;
+  }
+
+  private fitPreview(): void {
+    const box = baseRectOf(this.previewBox);
+    if (box.w > 0 && this.previewId && this.ctx.playback.currentId === this.previewId && this.ctx.snap().screen !== 'player') this.ctx.playback.setRect(box);
   }
 
   private paintPreview(): void {
