@@ -2926,3 +2926,7 @@ body:not(.pointer) .detail .btns .btn-back { display: none; }
 .note.note-title { color: var(--text); font-size: 24px; font-weight: 600; }
 
 .empty-state > .btn { margin-top: 24px; }
+
+/* leitura à distância: pelo menos 22px para informação e 24px para ação */
+.hero-action { font-size: 24px; }
+.topic-top, .mini-guide-row .mg-epg, .mini-guide-hint, .osd .hints, .modal .hint { font-size: 22px; }
