@@ -447,10 +447,24 @@ it('gives the send button back after 15 seconds or when the link drops', async (
   button.id = 'sendM3u';
   ctx.element('m3u').value = 'https://example.invalid/list.m3u';
   button.onclick();
+  await vi.waitFor(() => expect(ctx.sockets[0].sent.length).toBe(1));
   vi.advanceTimersByTime(15000);
   expect(button.disabled).toBe(false);
   button.onclick();
+  await vi.waitFor(() => expect(ctx.sockets[0].sent.length).toBe(2));
   ctx.sockets[0].readyState = 3;
   ctx.sockets[0].onclose({ code: 1006, reason: '' });
   expect(button.textContent).toBe('Send playlist');
+});
+
+it('tells how to get past a refusal and returns to the connected card after six seconds', async () => {
+  const ctx = await load();
+  await open(ctx);
+  const tv = await ctx.tv();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  for (const frame of await tv.encrypt({ type: 'ack', of: 'source', ok: false, reason: 'blocked' })) ctx.sockets[0].onmessage({ data: frame });
+  await vi.waitFor(() => expect(ctx.element('status').textContent).toContain('adult profile'));
+  vi.advanceTimersByTime(6000);
+  expect(ctx.element('status').textContent).toBe('Connected');
+  expect(ctx.element('help').textContent).toContain('adult profile');
 });

@@ -23,12 +23,12 @@ const words = {
     rw: 'Retroceder', ff: 'Avançar', ch_up: 'Canal +', ch_down: 'Canal −',
     'text.ok': 'Texto enviado', 'text.nofield': 'A TV não tem campo de texto ativo. Abra a busca ou selecione um campo.',
     'text.blocked': 'A TV recusou: perfil infantil ou tela de configuração.', 'text.invalid': 'A TV não aceitou o texto.',
-    'source.ok': 'A TV recebeu: lista adicionada', 'source.blocked': 'A TV recusou: perfil infantil.', 'source.invalid': 'A TV não aceita esses dados de fonte.',
+    'source.ok': 'A TV recebeu: lista adicionada', 'source.blocked': 'A TV recusou: perfil infantil. Na TV, troque para um perfil adulto e envie de novo.', 'source.invalid': 'A TV não aceita esses dados de fonte.',
     'source.rejected': 'A TV recusou a fonte. Confira os dados.',
     accountTitle: 'Conta Tarsio', accModeLabel: 'Ação', accOptLogin: 'Entrar na conta', accOptCreate: 'Criar conta nova',
     accUserLabel: 'Usuário', accPassLabel: 'Senha', accDeviceLabel: 'Nome desta TV (ex.: Sala)', sendAccount: 'Enviar para a TV',
     needAccountFields: 'Informe usuário e senha (e nome da TV ao criar).',
-    'account.ok': 'Credenciais enviadas. Confirme na TV.', 'account.blocked': 'A TV recusou: perfil infantil.',
+    'account.ok': 'Credenciais enviadas. Confirme na TV.', 'account.blocked': 'A TV recusou: perfil infantil. Na TV, troque para um perfil adulto e envie de novo.',
     'account.weak': 'Senha fraca (use >= 12 caracteres ou >= 4 palavras).', 'account.invalid_cred': 'Usuário ou senha inválidos.',
     'account.rejected': 'Não foi possível concluir na TV.', 'account.invalid': 'Dados da conta inválidos.'
   },
@@ -52,12 +52,12 @@ const words = {
     rw: 'Rewind', ff: 'Fast forward', ch_up: 'Channel +', ch_down: 'Channel −',
     'text.ok': 'Text sent', 'text.nofield': 'The TV has no active text field. Open search or select a field.',
     'text.blocked': 'The TV refused: kids profile or settings screen.', 'text.invalid': 'The TV did not accept the text.',
-    'source.ok': 'The TV got it: playlist added', 'source.blocked': 'The TV refused: kids profile.', 'source.invalid': 'The TV does not accept this source data.',
+    'source.ok': 'The TV got it: playlist added', 'source.blocked': 'The TV refused: kids profile. On the TV, switch to an adult profile and send again.', 'source.invalid': 'The TV does not accept this source data.',
     'source.rejected': 'The TV refused the source. Check the details.',
     accountTitle: 'Tarsio Account', accModeLabel: 'Action', accOptLogin: 'Sign in', accOptCreate: 'Create new account',
     accUserLabel: 'Username', accPassLabel: 'Password', accDeviceLabel: 'This TV name (e.g. Living Room)', sendAccount: 'Send to TV',
     needAccountFields: 'Enter username and password (and TV name when creating).',
-    'account.ok': 'Credentials sent. Finish on the TV.', 'account.blocked': 'The TV refused: kids profile.',
+    'account.ok': 'Credentials sent. Finish on the TV.', 'account.blocked': 'The TV refused: kids profile. On the TV, switch to an adult profile and send again.',
     'account.weak': 'Weak password (use >= 12 chars or >= 4 words).', 'account.invalid_cred': 'Invalid username or password.',
     'account.rejected': 'Could not complete on the TV.', 'account.invalid': 'Invalid account details.'
   },
@@ -81,12 +81,12 @@ const words = {
     rw: 'Retroceder', ff: 'Avanzar', ch_up: 'Canal +', ch_down: 'Canal −',
     'text.ok': 'Texto enviado', 'text.nofield': 'La TV no tiene un campo de texto activo. Abre la búsqueda o selecciona un campo.',
     'text.blocked': 'La TV lo rechazó: perfil infantil o pantalla de ajustes.', 'text.invalid': 'La TV no aceptó el texto.',
-    'source.ok': 'La TV lo recibió: lista añadida', 'source.blocked': 'La TV lo rechazó: perfil infantil.', 'source.invalid': 'La TV no acepta estos datos de fuente.',
+    'source.ok': 'La TV lo recibió: lista añadida', 'source.blocked': 'La TV lo rechazó: perfil infantil. En la TV, cambia a un perfil adulto y envía de nuevo.', 'source.invalid': 'La TV no acepta estos datos de fuente.',
     'source.rejected': 'La TV rechazó la fuente. Revisa los datos.',
     accountTitle: 'Cuenta Tarsio', accModeLabel: 'Acción', accOptLogin: 'Iniciar sesión', accOptCreate: 'Crear cuenta nueva',
     accUserLabel: 'Usuario', accPassLabel: 'Contraseña', accDeviceLabel: 'Nombre de esta TV (ej.: Salón)', sendAccount: 'Enviar a la TV',
     needAccountFields: 'Introduce usuario y contraseña (y nombre de TV al crear).',
-    'account.ok': 'Credenciales enviadas. Termina en la TV.', 'account.blocked': 'La TV lo rechazó: perfil infantil.',
+    'account.ok': 'Credenciales enviadas. Termina en la TV.', 'account.blocked': 'La TV lo rechazó: perfil infantil. En la TV, cambia a un perfil adulto y envía de nuevo.',
     'account.weak': 'Contraseña débil (usa >= 12 caracteres o >= 4 palabras).', 'account.invalid_cred': 'Usuario o contraseña incorrectos.',
     'account.rejected': 'No se pudo completar en la TV.', 'account.invalid': 'Datos de cuenta no válidos.'
   }
@@ -234,6 +234,7 @@ function connect() {
     if (!stopped && !document.hidden) { status('disconnected', 'err', unanswered ? 'unknown' : 'lostHelp'); retry = setTimeout(connect, delay); delay = Math.min(delay * 2, 30000); }
   };
 }
+const REFUSAL_MS = 6000;
 // The TV answers text and source messages with { type: 'ack', of, ok, reason? }; anything else is ignored.
 function acknowledged(message) {
   if (!message || message.type !== 'ack' || (message.of !== 'text' && message.of !== 'source' && message.of !== 'account')) return;
@@ -241,7 +242,10 @@ function acknowledged(message) {
   if (message.of !== 'text') stopSending();
   if (message.of === 'source') { $('sent').hidden = message.ok !== true; $('sentText').textContent = message.ok === true ? t['source.ok'] : ''; }
   const key = message.of + '.' + (message.ok === true ? 'ok' : String(message.reason || ''));
-  status(t[key] ? key : message.of + '.invalid', message.ok === true ? 'ok' : 'err');
+  const shown = t[key] ? key : message.of + '.invalid';
+  status(shown, message.ok === true ? 'ok' : 'err');
+  // After a refusal the card goes back to the connection state, keeping the reason on the second line.
+  if (message.ok !== true) setTimeout(() => { if (current.key === shown && ws?.readyState === WebSocket.OPEN) status('connected', 'on', shown); }, REFUSAL_MS);
   // The TV has the list: do not keep provider credentials on the screen.
   if (message.ok === true && message.of === 'source' && pair) { pair.listSent = true; save(); }
   if (message.ok === true && message.of === 'source') for (const id of ['m3u', 'url', 'username', 'password']) $(id).value = '';
