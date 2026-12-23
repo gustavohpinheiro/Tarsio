@@ -98,6 +98,7 @@ const GUARDED_METHODS: &[&str] = &[
     "account_session_info",
     "account_session_auth",
     "account_session_update",
+    "account_session_commit",
     "account_session_mark_dirty",
     "account_session_clear",
     "account_tv_create",
@@ -1539,6 +1540,10 @@ impl Engine {
             "account_session_auth" => s(self.account_session_auth_json(&arg_str(a, 0)).map_err(web_err)?),
             "account_session_update" => {
                 self.account_session_update_json(&arg_str(a, 0), &arg_str(a, 1)).map_err(web_err)?;
+                undef()
+            }
+            "account_session_commit" => {
+                self.account_session_commit(&arg_str(a, 0)).map_err(web_err)?;
                 undef()
             }
             "account_session_mark_dirty" => {

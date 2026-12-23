@@ -27,6 +27,20 @@ describe('filtro de imagem', () => {
     for (let t = 1; t < 20; t++) expect(guard.check(1000 + t * 10, 5000 + t * 6000)).toBe(false);
   });
 
+  it('não culpa o filtro pelo que o aparelho já perdia sem ele', () => {
+    const guard = new DropGuard();
+    expect(guard.check(0, 0, false)).toBe(false);
+    guard.check(0, 5000, false);
+    guard.check(60, 15_000, false); // 60 quadros por janela sem filtro
+    expect(guard.check(70, 16_000)).toBe(false); // ligou o filtro: nova medição
+    expect(guard.check(170, 20_000)).toBe(false); // 100 <= 48 + 60
+    expect(guard.check(190, 22_000)).toBe(true);
+    guard.forget();
+    guard.check(0, 0);
+    guard.check(0, 5000);
+    expect(guard.check(60, 6000)).toBe(true);
+  });
+
   it('navegador usa o filter do CSS e nada em Normal', () => {
     const video = { style: { filter: '' } };
     const adapter = new Html5Adapter(rules);
@@ -41,10 +55,11 @@ describe('filtro de imagem', () => {
 
   it('Android só monta o processamento com filtro e reabre para ligar ou desligar', async () => {
     const calls: string[] = [];
+    let opened: unknown;
     const host: { onPlayer?: (e: NativePlayerEvent) => void } = {};
     vi.stubGlobal('window', { __tnNative: host, innerWidth: 1920 });
     const bridge = {
-      playerOpen: (generation: number, _url: string, opts: string) => { calls.push('open ' + (JSON.parse(opts).filter ?? '-')); queueMicrotask(() => host.onPlayer!({ t: 'ready', g: generation })); },
+      playerOpen: (generation: number, _url: string, opts: string) => { opened = JSON.parse(opts); calls.push('open ' + (JSON.parse(opts).filter ?? '-')); queueMicrotask(() => host.onPlayer!({ t: 'ready', g: generation })); },
       playerStop: () => {}, playerRect: () => {}, playerFilter: (f: string) => calls.push('filter ' + f),
     } as unknown as NativeBridge;
     const adapter = new AndroidPlayerAdapter(bridge, { video_layout: () => JSON.stringify({ rect: { x: 0, y: 0, w: 1, h: 1 } }) } as unknown as VideoRules);
@@ -56,6 +71,18 @@ describe('filtro de imagem', () => {
     expect(adapter.setVideoFilter('normal')).toBe(true);
     expect(adapter.setVideoFilter('normal', true)).toBe(false);
     expect(calls).toEqual(['open -', 'open sepia', 'filter dim', 'filter normal']);
+    calls.length = 0;
+    await adapter.open('http://example.invalid/a.ts', { live: true, bufferMs: 1000, startPaused: true });
+    expect(opened).toMatchObject({ startPaused: true });
+  });
+
+  it('reabrir para trocar o filtro mantém o vídeo pausado', () => {
+    const adapter = { name: 'android', on: () => {}, setAspect: () => {}, position: () => 4000, videoFilters: () => ['normal', 'dim'], setVideoFilter: () => true } as unknown as PlayerAdapter;
+    const playback = new PlaybackController({ adapter, core: { raw: {} } } as unknown as PlaybackDeps);
+    const open = vi.fn();
+    Object.assign(playback, { open, lastOpen: { id: 'f', live: false }, state: 'paused', live: false, clearOfflineWait: () => {} });
+    playback.setVideoFilter('dim');
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ startMs: 4000, startPaused: true }));
   });
 
   it('não reabre o fluxo durante a gravação e desliga sozinho avisando', () => {
@@ -76,7 +103,11 @@ describe('filtro de imagem', () => {
     expect(playback.setVideoFilter('dim')).toBe(true);
     expect(saved).toBe('dim');
     events.filterOff(false);
-    expect(saved).toBe('normal');
+    // desliga só nesta sessão: a escolha do perfil continua gravada
+    expect(saved).toBe('dim');
+    expect(playback.videoFilter).toBe('normal');
     expect(failed).toHaveBeenCalledTimes(1);
+    expect(playback.setVideoFilter('dim')).toBe(true);
+    expect(playback.videoFilter).toBe('dim');
   });
 });

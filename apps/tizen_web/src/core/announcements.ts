@@ -10,9 +10,10 @@ export const DEFAULT_ANNOUNCEMENTS_URL = 'https://gustavohpinheiro.github.io/Tar
 export const MAX_ANNOUNCEMENTS_BYTES = 64 * 1024;
 export const ANNOUNCEMENTS_TIMEOUT_MS = 5000;
 const INTERVAL_SEC = 86400;
-const MAX_ITEMS = 50;
+// os mesmos limites do painel
+const MAX_ITEMS = 20;
 const MAX_TITLE = 120;
-const MAX_BODY = 2000;
+const MAX_BODY = 1000;
 const MAX_SEEN = 200;
 const STORE_KEY = 'announcements';
 

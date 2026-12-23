@@ -130,6 +130,14 @@ export type SyncOutcome =
     }
   | { kind: 'device_removed' };
 
+/**
+ * Chave de texto para uma falha ao sincronizar uma TV já conectada: credencial recusada ali costuma ser senha trocada
+ * em outro aparelho, não erro de digitação.
+ */
+export function syncErrorKey(error: unknown): string | null {
+  return error instanceof Error && error.message === 'account.invalid_cred' ? 'account.password_changed' : null;
+}
+
 /** TV que acabou de entrar e não tem nada próprio: o que chegar não sobrescreve nada dela. */
 export function isFreshTv(lastSyncedVersion: number, sourceCount: number, profileCount: number): boolean {
   return lastSyncedVersion === 0 && sourceCount === 0 && profileCount <= 1;
@@ -292,6 +300,8 @@ export function markAccountDirty(raw: EngineApi, store: StoreLike, dirty = true)
   }
   const s = loadLocalSession(store);
   if (!s || !s.account_id || !s.device_id) return;
+  // versões anteriores copiavam o contador local para `max_seen_clock`: com ajuste já pendente, esse valor não serve
+  if (dirty && s.dirty && (s.max_seen_clock || 0) >= (s.logical_clock || 0)) s.max_seen_clock = 0;
   s.dirty = dirty;
   if (dirty) {
     s.logical_clock = Math.max(1, (s.logical_clock || 0) + 1);
@@ -526,6 +536,7 @@ export async function createTvAccount(
     recovery_id: created.recovery_id,
     recovery_token: created.recovery_token,
   });
+  raw.account_session_commit?.(pin);
   const normUser = raw.account_normalize_username ? raw.account_normalize_username(username) : username.trim().toLowerCase();
   const dekB64 = created.dek_b64 || '';
   const secretsJson = nativeVault(raw) ? '{}' : JSON.stringify(cleanSecretsForDrawer(store));
@@ -634,6 +645,7 @@ export async function finishTvSignInDevice(
   await putAccountRemote(relayUrl, unlocked.account_id, unlocked.write_token, bound.envelope, {
     expected_version: unlocked.remoteVersion,
   });
+  raw.account_session_commit?.(pin);
   if (!nativeVault(raw)) {
     saveLocalSession(
       store,
@@ -739,7 +751,7 @@ export async function syncTvAccountNow(
   // copiavam o contador para `max_seen_clock`; com ajuste pendente, um valor igual a ele não serve.
   // Uma TV que nunca sincronizou este aparelho não tem o que proteger e nunca grava por cima sem a pessoa confirmar.
   const neverSynced = !s.last_synced_version;
-  const seen = s.dirty && s.max_seen_clock === s.logical_clock ? 0 : s.max_seen_clock || 0;
+  const seen = s.dirty && (s.max_seen_clock || 0) >= (s.logical_clock || 0) ? 0 : s.max_seen_clock || 0;
   const lastSeen = neverSynced ? 0 : Math.max(seen, s.dirty ? 0 : s.logical_clock || 0);
   if (remoteDrawer.logicalClock < lastSeen) {
     throw new Error('account.rollback');
@@ -1034,7 +1046,15 @@ export async function recoverTvAccountByCode(
       remember
     );
   } else {
-    updateStoredMeta(raw, store, { username_display: normUser, max_seen_clock: 0, dirty: true, last_synced_version: 0 }, pin);
+    raw.account_session_commit?.(pin);
+    updateStoredMeta(raw, store, {
+      account_id: rewrapped.new_account_id,
+      write_token: rewrapped.new_write_token,
+      username_display: normUser,
+      max_seen_clock: 0,
+      dirty: true,
+      last_synced_version: 0,
+    }, pin);
   }
   return {
     account_id: rewrapped.new_account_id,
@@ -1061,7 +1081,16 @@ export async function renameTvAccountDevice(
     raw.account_tv_bind_device(JSON.stringify(remote.envelope), s.dek_b64, s.device_id, trimmed, now, pin)
   ) as { envelope: AccountEnvelopeDoc; device_name: string };
   await putAccountRemote(relayUrl, s.account_id, s.write_token, bound.envelope, { expected_version: remote.version });
-  updateStoredMeta(raw, store, { device_name: bound.device_name, dirty: true }, pin);
+  raw.account_session_commit?.(pin);
+  // o nome novo precisa subir: conta como um ajuste, sem perder o que já se viu do servidor (mesma limpeza de
+  // `markAccountDirty` para a sessão antiga já pendente)
+  const pending = s.dirty && (s.max_seen_clock || 0) >= (s.logical_clock || 0);
+  updateStoredMeta(raw, store, {
+    device_name: bound.device_name,
+    dirty: true,
+    logical_clock: Math.max(1, (s.logical_clock || 0) + 1),
+    max_seen_clock: pending ? 0 : s.max_seen_clock || 0,
+  }, pin);
   return bound.device_name;
 }
 
@@ -1089,6 +1118,7 @@ export async function registerTvAsNewDevice(
     await putAccountRemote(relayUrl, s.account_id, s.write_token, next.envelope, { expected_version: remote.version });
     return next;
   });
+  raw.account_session_commit?.(pin);
   updateStoredMeta(raw, store, {
     device_id: bound.device_id,
     device_name: bound.device_name,

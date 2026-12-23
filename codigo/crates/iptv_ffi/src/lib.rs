@@ -83,6 +83,8 @@ impl AccountSessionVault {
         let dirty = v.get("dirty").and_then(|x| x.as_bool()).unwrap_or(false);
         // só o que veio do servidor: com ajuste pendente, o contador local ainda não foi visto por ninguém
         let max_seen_clock = v.get("max_seen_clock").and_then(|x| x.as_u64()).unwrap_or(if dirty { 0 } else { logical_clock });
+        // versões anteriores copiavam o contador local para cá: com ajuste pendente, esse valor não serve
+        let max_seen_clock = if dirty && max_seen_clock >= logical_clock { 0 } else { max_seen_clock };
         Ok(Self {
             account_id: gs("account_id"),
             write_token: gs("write_token"),
@@ -140,6 +142,12 @@ type RecentLiveUndo = (i64, String, usize, bool, Option<iptv_core::model::Channe
 type ChannelBindingsMap = Arc<HashMap<String, iptv_store::ChannelBinding>>;
 type SourceBindingsCache = Arc<Mutex<HashMap<String, (i64, ChannelBindingsMap)>>>;
 
+/// Mudança de conta à espera da confirmação do servidor: o cofre só a recebe em `account_session_commit`.
+enum PendingAccount {
+    Created(AccountSessionVault),
+    Device { id: String, name: String },
+}
+
 /// Núcleo do aplicativo exposto ao Android.
 #[derive(uniffi::Object)]
 pub struct Engine {
@@ -152,6 +160,7 @@ pub struct Engine {
         access_revision: AtomicU64,
     access_listener: Mutex<Option<Arc<dyn AccessListener>>>,
     access_gate: Mutex<()>,
+    pending_account: Mutex<Option<PendingAccount>>,
     /// Perfil (id + 1) desbloqueado pelo PIN no casco web fino (`unlock`); 0 = nenhum. Trocar de perfil bloqueia de novo.
     web_unlocked: AtomicU64,
     /// Revisão do progresso de retomada (muda a cada gravação/limpeza de `progress`).
@@ -657,6 +666,7 @@ impl Engine {
             access_listener: Mutex::new(None),
             access_revision: AtomicU64::new(0),
             access_gate: Mutex::new(()),
+            pending_account: Mutex::new(None),
             web_unlocked: AtomicU64::new(0),
             progress_revision: AtomicU64::new(0),
             web_versions: Arc::default(),
@@ -3759,6 +3769,12 @@ impl Engine {
                 v.device_name = trimmed.to_string();
             }
         }
+        if let Some(s) = patch.get("account_id").and_then(|x| x.as_str()) {
+            v.account_id = s.to_string();
+        }
+        if let Some(s) = patch.get("write_token").and_then(|x| x.as_str()) {
+            v.write_token = s.to_string();
+        }
         if let Some(s) = patch.get("device_id").and_then(|x| x.as_str()) {
             v.device_id = s.trim().to_string();
         }
@@ -3791,6 +3807,9 @@ impl Engine {
         if v.account_id.is_empty() || v.device_id.is_empty() {
             return Ok(());
         }
+        if dirty && v.dirty && v.max_seen_clock >= v.logical_clock {
+            v.max_seen_clock = 0;
+        }
         v.dirty = dirty;
         if dirty {
             v.logical_clock = v.logical_clock.saturating_add(1).max(1);
@@ -3798,9 +3817,26 @@ impl Engine {
         self.save_account_vault(&v)
     }
 
+    /// O servidor aceitou a gravação: a conta criada ou o aparelho vinculado entram no cofre.
+    pub(crate) fn account_session_commit(&self, pin: &str) -> Res<()> {
+        self.authorize_main_profile_pin(pin)?;
+        match lock(&self.pending_account).take() {
+            Some(PendingAccount::Created(v)) => self.save_account_vault(&v),
+            Some(PendingAccount::Device { id, name }) => {
+                let mut v = self.load_account_vault()?.ok_or_else(|| FfiError::Invalid { detail: "conta não conectada".into() })?;
+                v.device_id = id;
+                v.device_name = name;
+                v.logical_clock = v.logical_clock.max(1);
+                self.save_account_vault(&v)
+            }
+            None => Ok(()),
+        }
+    }
+
     pub(crate) fn account_session_clear(&self, pin: &str) -> Res<bool> {
         self.authorize_main_profile_pin(pin)?;
         self.clear_deletion_ledger()?;
+        *lock(&self.pending_account) = None;
         self.rt
             .secrets()
             .delete(Self::ACCOUNT_SESSION_KEY)
@@ -3839,7 +3875,7 @@ impl Engine {
         };
         let envelope = account::create_account_envelope(&auth, &rec, &dek, &index).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
         let dek_b64 = account::encode_dek_b64(&dek);
-        self.save_account_vault(&AccountSessionVault {
+        *lock(&self.pending_account) = Some(PendingAccount::Created(AccountSessionVault {
             account_id: auth.account_id.clone(),
             write_token: (*auth.write_token).to_string(),
             dek_b64: (*dek_b64).to_string(),
@@ -3851,7 +3887,7 @@ impl Engine {
             last_synced_version: 0,
             dirty: false,
             last_sync_at: now_secs,
-        })?;
+        }));
         Ok(serde_json::json!({
             "account_id": auth.account_id,
             "write_token": &*auth.write_token,
@@ -3938,7 +3974,7 @@ impl Engine {
         pin: &str,
     ) -> Res<String> {
         self.authorize_main_profile_pin(pin)?;
-        let mut v = self.load_account_vault()?.ok_or_else(|| FfiError::Invalid { detail: "conta não conectada".into() })?;
+        let v = self.load_account_vault()?.ok_or_else(|| FfiError::Invalid { detail: "conta não conectada".into() })?;
         let dek = account::decode_dek_b64(&v.dek_b64).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
         let env: account::AccountEnvelope = serde_json::from_str(envelope_json).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
         let mut index = account::open_index(&dek, &env.index).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
@@ -3966,12 +4002,7 @@ impl Engine {
             });
         }
         let next_env = account::update_envelope_index(&env, &dek, &index).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
-        v.device_id = effective_id.clone();
-        v.device_name = clean_name.to_string();
-        if v.logical_clock == 0 {
-            v.logical_clock = 1;
-        }
-        self.save_account_vault(&v)?;
+        *lock(&self.pending_account) = Some(PendingAccount::Device { id: effective_id.clone(), name: clean_name.to_string() });
         Ok(serde_json::json!({
             "envelope": next_env,
             "index": index,
@@ -4382,17 +4413,14 @@ impl Engine {
         pin: &str,
     ) -> Res<String> {
         self.authorize_main_profile_pin(pin)?;
-        let mut v = self.load_account_vault()?.ok_or_else(|| FfiError::Invalid { detail: "conta não conectada".into() })?;
+        // nada é gravado aqui: o cofre só muda depois que o servidor confirma (`account_session_update`)
+        let v = self.load_account_vault()?.ok_or_else(|| FfiError::Invalid { detail: "conta não conectada".into() })?;
         let dek = account::decode_dek_b64(&v.dek_b64).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
         let env: account::AccountEnvelope = serde_json::from_str(envelope_json).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
-        let norm_user = account::normalize_username(new_username).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        account::normalize_username(new_username).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
         account::require_strong_password(new_password, Some(new_username)).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
         let new_auth = account::derive_account_keys(new_username, new_password).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
         let next_env = account::rewrap_envelope_password(&env, &dek, &new_auth).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
-        v.account_id = new_auth.account_id.clone();
-        v.write_token = (*new_auth.write_token).to_string();
-        v.username_display = norm_user;
-        self.save_account_vault(&v)?;
         Ok(serde_json::json!({
             "new_account_id": new_auth.account_id,
             "new_write_token": &*new_auth.write_token,
@@ -4851,6 +4879,71 @@ mod account_vault_tests {
             self.0.lock().unwrap().remove(&key);
             true
         }
+    }
+
+    #[test]
+    fn sessao_antiga_mais_um_ajuste_nao_fica_presa_na_versao_antiga() {
+        let dir = tempfile::tempdir().unwrap();
+        let eng = super::Engine::new(dir.path().to_string_lossy().into_owned(), std::sync::Arc::new(Secrets::default()), "Teste".into()).unwrap();
+        // gravada pela versão anterior: o contador local (15) copiado como visto no servidor (que está em 10)
+        let old = r#"{"account_id":"a","write_token":"t","device_id":"D","dek_b64":"k","logical_clock":15,"max_seen_clock":15,"last_synced_version":3,"dirty":true}"#;
+        eng.save_account_vault(&AccountSessionVault::from_json_str(old).unwrap()).unwrap();
+        eng.account_session_mark_dirty(true).unwrap();
+        let v = eng.load_account_vault().unwrap().unwrap();
+        assert_eq!((v.logical_clock, v.max_seen_clock), (16, 0));
+    }
+
+    #[test]
+    fn troca_de_senha_so_grava_o_cofre_depois_da_confirmacao() {
+        let dir = tempfile::tempdir().unwrap();
+        let eng = super::Engine::new(dir.path().to_string_lossy().into_owned(), std::sync::Arc::new(Secrets::default()), "Teste".into()).unwrap();
+        let created: serde_json::Value =
+            serde_json::from_str(&eng.account_tv_create_json("ana", "casa verde lago frio", "Sala", 1, "").unwrap()).unwrap();
+        eng.account_session_commit("").unwrap();
+        let before = eng.load_account_vault().unwrap().unwrap();
+        let next: serde_json::Value = serde_json::from_str(
+            &eng.account_tv_rewrap_password_json(&created["envelope"].to_string(), "ana", "nuvem barco folha vento", "").unwrap(),
+        )
+        .unwrap();
+        // o servidor ainda não confirmou (ou recusou): o cofre continua na conta antiga
+        let kept = eng.load_account_vault().unwrap().unwrap();
+        assert_eq!((&kept.account_id, &kept.write_token), (&before.account_id, &before.write_token));
+        assert_ne!(next["new_account_id"], before.account_id.as_str());
+        let patch = serde_json::json!({"account_id": next["new_account_id"], "write_token": next["new_write_token"]});
+        eng.account_session_update_json(&patch.to_string(), "").unwrap();
+        assert_eq!(next["new_account_id"], eng.load_account_vault().unwrap().unwrap().account_id.as_str());
+    }
+
+    #[test]
+    fn conta_e_aparelho_so_entram_no_cofre_depois_da_confirmacao() {
+        let dir = tempfile::tempdir().unwrap();
+        let eng = super::Engine::new(dir.path().to_string_lossy().into_owned(), std::sync::Arc::new(Secrets::default()), "Teste".into()).unwrap();
+        let created: serde_json::Value =
+            serde_json::from_str(&eng.account_tv_create_json("ana", "casa verde lago frio", "Sala", 1, "").unwrap()).unwrap();
+        assert!(!eng.account_has_session());
+        assert!(eng.load_account_vault().unwrap().is_none());
+        eng.account_session_commit("").unwrap();
+        assert!(eng.account_has_session());
+        let first = eng.load_account_vault().unwrap().unwrap().device_id;
+        eng.account_tv_bind_device_json(&created["envelope"].to_string(), "", "Quarto", 2, "").unwrap();
+        // o servidor não confirmou: o aparelho do cofre continua o mesmo
+        assert_eq!(eng.load_account_vault().unwrap().unwrap().device_id, first);
+        eng.account_session_commit("").unwrap();
+        let v = eng.load_account_vault().unwrap().unwrap();
+        assert_eq!(v.device_name, "Quarto");
+        assert_ne!(v.device_id, first);
+    }
+
+    #[test]
+    fn renomear_nao_desliga_a_protecao_contra_versao_antiga() {
+        let dir = tempfile::tempdir().unwrap();
+        let eng = super::Engine::new(dir.path().to_string_lossy().into_owned(), std::sync::Arc::new(Secrets::default()), "Teste".into()).unwrap();
+        let synced = r#"{"account_id":"a","write_token":"t","device_id":"D","dek_b64":"k","logical_clock":10,"max_seen_clock":10,"last_synced_version":3}"#;
+        eng.save_account_vault(&AccountSessionVault::from_json_str(synced).unwrap()).unwrap();
+        // o que a TV grava ao renomear: relógio e visto explícitos
+        eng.account_session_update_json(r#"{"device_name":"Sala","dirty":true,"logical_clock":11,"max_seen_clock":10}"#, "").unwrap();
+        let v = eng.load_account_vault().unwrap().unwrap();
+        assert_eq!((v.logical_clock, v.max_seen_clock, v.dirty), (11, 10, true));
     }
 
     #[test]

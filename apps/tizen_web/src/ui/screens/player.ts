@@ -400,8 +400,8 @@ export class PlayerScreen implements Screen {
     for (const b of this.buttons) b.el.style.display = b.kind === 'both' || (live ? b.kind === 'live' : b.kind === 'vod') ? '' : 'none';
     if (isLocal) {
       this.buttons.find(b => b.el.dataset.nextEpisode === '1')?.el && ((this.buttons.find(b => b.el.dataset.nextEpisode === '1')!).el.style.display = 'none');
-          this.btnSkip.style.display = 'none';
-        this.btnCast.style.display = 'none';
+      this.btnSkip.style.display = 'none';
+      this.btnCast.style.display = 'none';
     }
     this.btnRetry.style.display = st === 'error' ? '' : 'none';
     const recEnabled = !isLocal && !!this.ctx.recorder?.isRecordingEnabled();

@@ -7,7 +7,8 @@ import type { LogicalKey } from '../input/keys';
 
 const STORE = 'tarsio.relay.tv.v1';
 const TTL = 90 * 86400000;
-type Pair = { room: string; secret: string; revoke: string; created: number; received?: Record<string, number> };
+/** `provisional`: QR das boas-vindas sem nada recebido ainda; se o app fechar assim, o par é descartado na próxima abertura. */
+type Pair = { room: string; secret: string; revoke: string; created: number; provisional?: boolean; received?: Record<string, number> };
 
 export function allowRelayMessage(child: boolean, screen: string, modalOpen: boolean, type: unknown): boolean {
   return !child || (type !== 'source' && type !== 'text' && type !== 'account' && screen !== 'settings' && !modalOpen);
@@ -86,6 +87,8 @@ export class TvRelay {
   private keyGuard = new RelayKeyGuard();
   private token = '';
   private ready: (() => void) | null = null;
+  /** Reconectando só para revogar o par que sobrou da abertura anterior. */
+  private discarding = false;
   readonly enabled: boolean;
   constructor(private readonly base: string, private readonly receive: (message: unknown) => void) {
     this.enabled = isRelayConfigured(base);
@@ -95,14 +98,22 @@ export class TvRelay {
       if (p && p.created && /^tv\.[A-Za-z0-9_-]{43}$/.test(p.revoke) && Date.now() - p.created < TTL && /^[A-Za-z0-9_-]{22,128}$/.test(p.room) && unbase64url(p.secret).length === 32) this.pair = p;
       else localStorage.removeItem(STORE);
     } catch { localStorage.removeItem(STORE); }
+    this.discarding = !!this.pair?.provisional;
     if (this.pair) { this.channel = this.makeChannel(this.pair); void this.prepare(this.pair); }
     document.addEventListener('visibilitychange', () => { if (document.hidden) this.disconnect(); else this.connect(); });
   }
-  get paired(): boolean { return !!this.pair; }
-  async create(): Promise<string> {
+  get paired(): boolean { return !!this.pair && !this.discarding; }
+  get provisional(): boolean { return !!this.pair?.provisional; }
+  /** A lista ou a conta chegou pelo celular: o par fica. */
+  confirm(): void {
+    if (!this.pair?.provisional) return;
+    delete this.pair.provisional;
+    localStorage.setItem(STORE, JSON.stringify(this.pair));
+  }
+  async create(options: { provisional?: boolean } = {}): Promise<string> {
     this.revoke();
     const seed = randomBytes(32), room = base64url(randomBytes(24));
-    this.pair = { room, secret: base64url(await derivePairSecret(seed)), revoke: 'tv.' + base64url(randomBytes(32)), created: Date.now() };
+    this.pair = { room, secret: base64url(await derivePairSecret(seed)), revoke: 'tv.' + base64url(randomBytes(32)), created: Date.now(), ...(options.provisional ? { provisional: true } : {}) };
     localStorage.setItem(STORE, JSON.stringify(this.pair));
     this.channel = this.makeChannel(this.pair);
     const registered = new Promise<void>((resolve, reject) => {
@@ -116,7 +127,7 @@ export class TvRelay {
   revoke(): void {
     // Closing the old room and rotating its random identifier fences old peers.
     if (this.socket?.readyState === WebSocket.OPEN && this.pair) this.socket.send('revoke:' + this.pair.revoke);
-    this.disconnect(); this.keyGuard.reset(); this.pair = null; this.channel = null; this.token = ''; localStorage.removeItem(STORE);
+    this.disconnect(); this.keyGuard.reset(); this.discarding = false; this.pair = null; this.channel = null; this.token = ''; localStorage.removeItem(STORE);
   }
   /** Resposta cifrada à página do celular (confirmação de texto/fonte). Só com a sala pareada e o socket aberto. */
   reply(message: unknown): void {
@@ -158,7 +169,7 @@ export class TvRelay {
     if (generation !== this.generation || this.pair !== pair || this.socket) return;
     const ws = this.socket = new WebSocket(url.toString(), [this.token, revokeHash]); ws.binaryType = 'arraybuffer';
     let lastPong = Date.now();
-    ws.onopen = () => { this.delay = 1000; this.ready?.(); this.ping = setInterval(() => { if (ws.readyState === WebSocket.OPEN) { if (Date.now() - lastPong > 70000) ws.close(); else ws.send('ping'); } }, 30000); };
+    ws.onopen = () => { if (this.discarding) { this.revoke(); return; } this.delay = 1000; this.ready?.(); this.ping = setInterval(() => { if (ws.readyState === WebSocket.OPEN) { if (Date.now() - lastPong > 70000) ws.close(); else ws.send('ping'); } }, 30000); };
     ws.onmessage = e => {
       if (e.data === 'pong') { lastPong = Date.now(); return; }
       if (!(e.data instanceof ArrayBuffer)) return;

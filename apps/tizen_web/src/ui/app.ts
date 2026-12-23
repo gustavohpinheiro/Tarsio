@@ -2308,7 +2308,7 @@ export class App implements Ctx {
       const acc = relayAccount(m);
       if (!acc) { ack('account', false, 'invalid'); return; }
       const helper = this.screen instanceof SettingsScreen ? this.screen : new SettingsScreen(this);
-      await helper.receivePhoneAccount(acc, (ok, reason) => ack('account', ok, reason));
+      await helper.receivePhoneAccount(acc, (ok, reason) => { if (ok) this.relay?.confirm(); ack('account', ok, reason); });
       return;
     }
     if (m.type !== 'source') return;
@@ -2329,6 +2329,7 @@ export class App implements Ctx {
       const state = JSON.parse(this.core.raw.profiles()) as { active: string; profiles: { id: string; child: boolean }[] };
       if (state.profiles.some(p => p.id === state.active && !p.child)) this.exec.execute(fx);
     } catch (e) { this.toast(String(e instanceof Error ? e.message : e)); ack('source', false, 'rejected'); return; }
+    this.relay?.confirm();
     this.refresh();
     ack('source', true);
   }

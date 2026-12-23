@@ -33,6 +33,7 @@ import {
   createTvAccount,
   evaluateAccountPassword,
   finishTvSignInDevice,
+  syncErrorKey,
   registerTvAsNewDevice,
   isFreshTv,
   isNativeAccountVault,
@@ -894,7 +895,7 @@ export class SettingsScreen extends MainScreen {
               tr('set.player_clock'),
               clockModes.map((value) => ({ label: tr('set.player_clock_' + value), value, selected: value === clockMode })),
               (value) => {
-                this.ctx.savePrefs({ playerClock: value });
+                this.ctx.savePrefs({ playerClock: value, playerClockChosen: true });
                 this.refresh();
               },
             );
@@ -2749,7 +2750,8 @@ export class SettingsScreen extends MainScreen {
         },
       });
     } catch (e) {
-      this.ctx.toast(this.accountErrorText(e));
+      const key = syncErrorKey(e);
+      this.ctx.toast(key ? tr(key) : this.accountErrorText(e), key ? 12_000 : undefined);
     }
   }
 

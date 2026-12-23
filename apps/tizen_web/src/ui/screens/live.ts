@@ -11,7 +11,7 @@ import { usesSystemKeyboard } from '../../core/platform';
 import { focusForTyping } from '../../input/dictation';
 import { ScopedSearch } from '../../core/catsearch';
 import type { CategoryInfo, EpgChannelCandidate, Item, NowNext } from '../../types';
-import { epgErrorText, fmtClock, tr } from '../strings';
+import { hasKey, epgErrorText, fmtClock, tr } from '../strings';
 import type { Ctx } from '../ctx';
 import { clear, h } from '../dom';
 import type { ModalBase } from '../modal';
@@ -360,8 +360,8 @@ export class LiveScreen extends MainScreen {
 
     const binding = this.ctx.epg.channelBinding(it.id);
     if (binding) {
-      const rule = binding.rule || binding.method || 'normalized';
-      const ruleLabel = tr('epg.rule_' + rule);
+      const rule = binding.manual ? 'manual' : binding.rule || binding.method || 'name';
+      const ruleLabel = tr(hasKey('epg.rule_' + rule) ? 'epg.rule_' + rule : 'epg.rule_other');
       const srcLabel = binding.source_name ? ` · ${binding.source_name}` : '';
       this.epgBox.appendChild(
         h('div', { class: 'muted epg-bind-meta', text: `${tr('epg.bind_current', binding.epg_display_name || binding.epg_id, ruleLabel)}${srcLabel}` }),

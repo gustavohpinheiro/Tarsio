@@ -12,6 +12,7 @@ import {
   evaluateAccountPassword,
   finishTvSignInDevice,
   isFreshTv,
+  syncErrorKey,
   registerTvAsNewDevice,
   hasAccountSession,
   markAccountDirty,
@@ -645,6 +646,113 @@ describe('TV preparada pelo painel', () => {
     expect(await favoritesAfter({})).toBe(1);
     expect(await favoritesAfter({ favorites: [] })).toBe(1);
     expect(await favoritesAfter({ favorites_cleared: true })).toBe(0);
+  });
+
+  it('sessão antiga, mais um ajuste: sincroniza sem ficar presa em versão antiga', async () => {
+    const t = await prepare();
+    const { tv, store } = await join(t.deviceId);
+    const first = await syncTvAccountNow(tv, store, RELAY, '{}', '');
+    if (first.kind !== 'confirm_apply') throw new Error(first.kind);
+    applyConfirmedDrawer(tv, store, first.blobB64, first.remoteVersion, first.remoteClock, '');
+    const read = () => JSON.parse(store.load<Secrets>('secrets', {})[ACCOUNT_SESSION_SECRET_KEY]);
+    const server = read().logical_clock as number;
+    // a versão publicada deixava o contador local (servidor + 5) também como visto no servidor
+    const secrets = store.load<Secrets>('secrets', {});
+    secrets[ACCOUNT_SESSION_SECRET_KEY] = JSON.stringify({ ...read(), dirty: true, logical_clock: server + 5, max_seen_clock: server + 5 });
+    store.save('secrets', secrets);
+    markAccountDirty(tv, store);
+    expect(read()).toMatchObject({ logical_clock: server + 6, max_seen_clock: 0 });
+    expect((await syncTvAccountNow(tv, store, RELAY, '{}', '')).kind).toBe('pushed');
+  });
+
+  it('no cofre nativo a conta nova só é gravada depois que o servidor confirma a troca', async () => {
+    const vault = { account_id: 'a'.repeat(32), write_token: 'tbk.antigo', device_id: 'D' };
+    const updates: Record<string, unknown>[] = [];
+    const native = {
+      account_has_session: () => true,
+      account_session_auth: () => JSON.stringify(vault),
+      account_session_update: (patch: string) => updates.push(JSON.parse(patch)),
+      account_tv_rewrap_password: () => JSON.stringify({ new_account_id: 'b'.repeat(32), new_write_token: 'tbk.novo', envelope: {} }),
+    } as unknown as EngineApi;
+    let status = 500;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url.endsWith('/rotate')
+      ? new Response('{}', { status })
+      : new Response(JSON.stringify({ envelope: '{}', version: 1 }), { status: 200 })));
+    const store = new Store(new MemoryKV());
+    await expect(changeTvAccountPassword(native, store, RELAY, 'ana', 'nuvem barco folha vento', '')).rejects.toThrow();
+    expect(updates).toEqual([]);
+    status = 200;
+    await changeTvAccountPassword(native, store, RELAY, 'ana', 'nuvem barco folha vento', '');
+    expect(updates).toEqual([{ account_id: 'b'.repeat(32), write_token: 'tbk.novo', username_display: 'ana' }]);
+  });
+
+  /** TV em dia no aparelho preparado, com a gaveta dela já enviada. */
+  async function synced() {
+    const t = await prepare();
+    const { tv, store } = await join(t.deviceId);
+    const first = await syncTvAccountNow(tv, store, RELAY, '{}', '');
+    if (first.kind !== 'confirm_apply') throw new Error(first.kind);
+    applyConfirmedDrawer(tv, store, first.blobB64, first.remoteVersion, first.remoteClock, '');
+    const read = () => JSON.parse(store.load<Secrets>('secrets', {})[ACCOUNT_SESSION_SECRET_KEY]);
+    return { t, tv, store, read, key: `${t.created.account_id}:${t.deviceId}` };
+  }
+
+  it('renomear não desliga a proteção: uma versão antiga continua sendo recusada', async () => {
+    const { t, tv, store, read, key } = await synced();
+    const clock = read().logical_clock as number;
+    await renameTvAccountDevice(tv, store, RELAY, 'Sala nova', '');
+    expect(read()).toMatchObject({ logical_clock: clock + 1, max_seen_clock: clock, dirty: true });
+    t.publish(t.srv.drawers.get(key)!.version + 1, clock - 1);
+    await expect(syncTvAccountNow(tv, store, RELAY, '{}', '')).rejects.toThrow('account.rollback');
+  });
+
+  it('sessão antiga pendente: renomear e sincronizar funciona', async () => {
+    const { tv, store, read } = await synced();
+    const server = read().logical_clock as number;
+    const secrets = store.load<Secrets>('secrets', {});
+    secrets[ACCOUNT_SESSION_SECRET_KEY] = JSON.stringify({ ...read(), dirty: true, logical_clock: server + 5, max_seen_clock: server + 5 });
+    store.save('secrets', secrets);
+    await renameTvAccountDevice(tv, store, RELAY, 'Sala nova', '');
+    expect(read()).toMatchObject({ logical_clock: server + 6, max_seen_clock: 0 });
+    expect((await syncTvAccountNow(tv, store, RELAY, '{}', '')).kind).toBe('pushed');
+  });
+
+  it('cofre nativo: renomear grava relógio e visto explícitos, e só confirma depois do servidor', async () => {
+    const vault = { account_id: 'a'.repeat(32), write_token: 't', device_id: 'D', logical_clock: 10, max_seen_clock: 10, dirty: false };
+    const calls: unknown[] = [];
+    const native = {
+      account_has_session: () => true,
+      account_session_auth: () => JSON.stringify(vault),
+      account_session_update: (patch: string) => calls.push(JSON.parse(patch)),
+      account_session_commit: () => calls.push('commit'),
+      account_tv_bind_device: () => JSON.stringify({ envelope: {}, device_name: 'Sala' }),
+    } as unknown as EngineApi;
+    let status = 500;
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => init?.method === 'PUT'
+      ? new Response('{"version":2}', { status })
+      : new Response(JSON.stringify({ envelope: '{}', version: 1 }), { status: 200 })));
+    const store = new Store(new MemoryKV());
+    await expect(renameTvAccountDevice(native, store, RELAY, 'Sala', '')).rejects.toThrow();
+    expect(calls).toEqual([]);
+    status = 200;
+    await renameTvAccountDevice(native, store, RELAY, 'Sala', '');
+    expect(calls).toEqual(['commit', { device_name: 'Sala', dirty: true, logical_clock: 11, max_seen_clock: 10 }]);
+    // o cofre renomeado recusa uma gaveta mais antiga que a já vista
+    Object.assign(vault, { logical_clock: 11, dirty: true, last_synced_version: 3 });
+    Object.assign(native, { account_tv_seal_drawer: () => '{}', account_tv_preview_drawer: () => '{}', account_resolve_conflict: () => 'push_local' });
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url.endsWith('/D')
+      ? new Response(new Uint8Array([1]), { status: 200, headers: { 'X-Drawer-Version': '4', 'X-Drawer-Clock': '9' } })
+      : new Response(JSON.stringify({ envelope: '{}', version: 1, drawers: [{ drawer_id: 'D' }] }), { status: 200 })));
+    await expect(syncTvAccountNow(native, store, RELAY, '{}', '')).rejects.toThrow('account.rollback');
+  });
+
+  it('TV conectada com credencial recusada sugere que a senha mudou', async () => {
+    const { tv, store } = await synced();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 401 })));
+    const error = await syncTvAccountNow(tv, store, RELAY, '{}', '').catch((e: unknown) => e);
+    expect(syncErrorKey(error)).toBe('account.password_changed');
+    expect(tr(syncErrorKey(error)!)).toBe('A senha da conta pode ter mudado. Saia da conta e entre de novo; suas listas continuam na TV.');
+    expect(syncErrorKey(new Error('account.network'))).toBeNull();
   });
 
   it('quem nunca sincronizou pode recusar o conteúdo e entrar como aparelho novo, sem tocar no preparado', async () => {

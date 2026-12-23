@@ -28,6 +28,9 @@ export class OnboardingScreen implements Screen {
   private step = '';
   private phone: PhonePhase = 'idle';
   private qr = '';
+  /** A pessoa ainda quer o celular; `false` = o `create()` que terminar depois é descartado. */
+  private wanted = false;
+  private pending: Promise<void> | null = null;
   /** Primeira abertura: sem nenhuma fonte ao entrar. A lista que chegar conclui o assistente. */
   private readonly empty: boolean;
   private finished = false;
@@ -45,6 +48,8 @@ export class OnboardingScreen implements Screen {
     const snap = this.ctx.snap();
     if (this.empty && !this.finished && snap.sources?.length && snap.onboarding.step !== 'language') {
       this.finished = true;
+      // a lista chegou pelo celular com o formulário de digitação aberto: ele não tem mais o que fazer
+      if (this.cameFromPhone()) this.ctx.modal?.closeAll();
       // confirma na própria tela; concluir leva à Início, que mostra o carregamento
       setTimeout(() => this.ctx.dispatch({ type: 'onboarding_skip' }), CONFIRM_MS);
     }
@@ -58,22 +63,49 @@ export class OnboardingScreen implements Screen {
     } catch { return true; }
   }
 
+  /** O celular cria a fonte com um id próprio ('r…'); digitada na TV começa com 's'. */
+  private cameFromPhone(): boolean {
+    return this.phone !== 'idle' && !!this.ctx.snap().sources?.some(s => /^r/.test(s.id));
+  }
+
   /** A sala de pareamento só é criada aqui, quando a pessoa escolhe o celular. */
   private startPhone(): void {
     const relay = this.ctx.relay;
     if (!relay?.enabled || this.phone === 'creating' || this.phone === 'waiting' || this.child()) return;
+    this.wanted = true;
     this.phone = 'creating';
+    this.idx = 0;
     this.draw();
-    void relay.create().then(url => QRCode.toDataURL(url, { width: 400, margin: 4 })).then(src => {
+    // uma criação em andamento é aproveitada: outra por cima faria a primeira derrubar a segunda ao expirar
+    if (this.pending) return;
+    this.pending = relay.create({ provisional: true }).then(url => QRCode.toDataURL(url, { width: 560, margin: 4 })).then(src => {
+      this.pending = null;
+      if (!this.wanted) { relay.revoke(); return; }
       if (this.child()) { relay.revoke(); throw new Error('Profile changed'); }
       this.qr = src;
       this.phone = 'waiting';
+      this.idx = 0;
       this.draw();
     }).catch(() => {
+      this.pending = null;
+      if (!this.wanted) return;
       this.phone = 'failed';
       this.idx = 0;
       this.draw();
     });
+  }
+
+  /** Desistiu do celular: a sala não fica aberta. */
+  private closePhone(): void {
+    this.wanted = false;
+    if (this.phone === 'waiting') this.ctx.relay?.revoke();
+    this.phone = 'idle';
+    this.idx = 0;
+  }
+
+  /** Saiu das boas-vindas sem nada vindo do celular (digitou, demonstração, pulou): revoga. Com lista ou conta, o par fica. */
+  onHide(): void {
+    if (this.ctx.relay?.provisional !== false) this.closePhone();
   }
 
   private firstRun(): boolean {
@@ -104,11 +136,14 @@ export class OnboardingScreen implements Screen {
       : null;
     if (this.firstRun()) {
       const child = this.child();
-      if (this.ctx.relay?.enabled && !child && this.phone !== 'waiting') {
-        a.push({ label: tr(this.phone === 'failed' ? 'first.retry' : 'first.phone'), run: () => this.startPhone(), primary: true });
+      if (this.ctx.relay?.enabled && !child) {
+        // com o QR aberto, o primeiro botão o fecha: o foco não passa para "Digitar na TV" como se fosse o principal
+        if (this.phone === 'waiting' || this.phone === 'creating') a.push({ label: tr('first.close_qr'), run: () => { this.closePhone(); this.draw(); } });
+        else a.push({ label: tr(this.phone === 'failed' ? 'first.retry' : 'first.phone'), run: () => this.startPhone(), primary: true });
       }
       a.push({ label: tr('first.type'), run: this.openAddSource, primary: !a.length });
-      if (this.openAccount && !child && accountRelayBase(this.ctx.relayUrl)) a.push({ label: tr('first.account'), run: this.openAccount });
+      const openAccount = this.openAccount;
+      if (openAccount && !child && accountRelayBase(this.ctx.relayUrl)) a.push({ label: tr('first.account'), run: () => { this.closePhone(); this.draw(); openAccount(); } });
       if (demo) a.push({ ...demo, small: true });
       a.push({ label: tr('set.language'), run: () => this.ctx.dispatch({ type: snap.onboarding.step === 'welcome' ? 'onboarding_next' : 'onboarding_back' }), small: true });
       a.push({ label: t('onboarding.skip'), run: () => this.ctx.dispatch({ type: 'onboarding_skip' }), small: true });
@@ -143,8 +178,7 @@ export class OnboardingScreen implements Screen {
       b.addEventListener('click', () => acts[i].run());
     });
     if (this.finished) {
-      // o celular cria a fonte com um id próprio ('r…'); digitada na TV começa com 's'
-      const received = this.phone !== 'idle' && !!snap.sources?.some(s => /^r/.test(s.id));
+      const received = this.cameFromPhone();
       this.el.appendChild(h('div', { class: 'center-box first-done' },
         h('h1', { text: tr(received ? 'first.received' : 'first.added') }),
         loadingIndicator(tr('first.loading'))));
@@ -179,13 +213,13 @@ export class OnboardingScreen implements Screen {
       : null;
     return h('div', { class: 'first-run' },
       h('div', { class: 'first-main' },
-        h('div', { class: 'first-logo', html: LOGO_SVG }),
-        h('h1', { text: snap.onboarding.title }),
+        h('div', { class: 'first-head' }, panel ? h('div', { class: 'first-logo', html: LOGO_SVG }) : null, h('h1', { text: snap.onboarding.title })),
         h('ol', { class: 'onboarding-steps' }, ...steps.map((key, i) => h('li', { text: `${i + 1}. ${tr(key)}` }))),
         h('div', { class: 'first-actions' }, ...btns.filter((_, i) => !acts[i].small)),
         h('div', { class: 'first-more' }, ...btns.filter((_, i) => acts[i].small)),
         h('div', { class: 'disclaimer', text: tr('onb.disclaimer') })),
-      panel);
+      // sem o QR, o mascote ocupa o lado direito
+      panel ?? h('div', { class: 'first-mascot', html: LOGO_SVG }));
   }
 
   onKey(k: LogicalKey): boolean {

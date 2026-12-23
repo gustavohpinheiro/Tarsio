@@ -24,21 +24,34 @@ const WARMUP_MS = 5000;
 const WINDOW_MS = 10_000;
 const MAX_DROPPED = 48;
 
-/** Com filtro ligado, muitos quadros perdidos em pouco tempo indicam que o aparelho não dá conta. */
+/**
+ * Com filtro ligado, muitos quadros perdidos em pouco tempo indicam que o aparelho não dá conta. O que ele já perdia
+ * sem filtro (mesmo vídeo) não conta contra o filtro.
+ */
 export class DropGuard {
   private startedAt: number | null = null;
-  private base: { at: number; dropped: number } | null = null;
+  private base: { at: number; dropped: number; filtered: boolean } | null = null;
+  /** Quadros perdidos por janela antes de ligar o filtro. */
+  private baseline = 0;
 
+  /** Reabertura ou troca de filtro: recomeça a medir, mantendo o que se sabe do vídeo sem filtro. */
   reset(): void { this.startedAt = null; this.base = null; }
 
+  /** Outro vídeo. */
+  forget(): void { this.reset(); this.baseline = 0; }
+
   /** `dropped` é o contador acumulado do decodificador. `true` = desligar o filtro. */
-  check(dropped: number, nowMs: number): boolean {
+  check(dropped: number, nowMs: number, filtered = true): boolean {
     if (this.startedAt === null) this.startedAt = nowMs;
     if (nowMs - this.startedAt < WARMUP_MS) return false;
-    if (!this.base || dropped < this.base.dropped || nowMs - this.base.at >= WINDOW_MS) {
-      this.base = { at: nowMs, dropped };
+    const base = this.base;
+    if (!base || base.filtered !== filtered || dropped < base.dropped || nowMs - base.at >= WINDOW_MS) {
+      if (base && !filtered && !base.filtered && dropped >= base.dropped) {
+        this.baseline = (dropped - base.dropped) * WINDOW_MS / (nowMs - base.at);
+      }
+      this.base = { at: nowMs, dropped, filtered };
       return false;
     }
-    return dropped - this.base.dropped > MAX_DROPPED;
+    return filtered && dropped - base.dropped > MAX_DROPPED + this.baseline;
   }
 }

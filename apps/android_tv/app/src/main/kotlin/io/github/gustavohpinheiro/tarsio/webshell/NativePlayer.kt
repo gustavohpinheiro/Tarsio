@@ -287,7 +287,7 @@ class NativePlayer(
             p.setMediaItem(MediaItem.fromUri(url))
             val start = o.optLong("startMs", 0)
             if (start > 0) p.seekTo(start)
-            p.playWhenReady = true
+            p.playWhenReady = !o.optBoolean("startPaused", false)
             p.prepare()
             player = p
             state("loading")

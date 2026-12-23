@@ -30,6 +30,13 @@ describe('avisos', () => {
     expect(announcementText(items[0].body, 'es')).toBe('<b>text</b>');
   });
 
+  it('aplica os mesmos limites do painel', () => {
+    const many = Array.from({ length: 25 }, (_, i) => entry({ id: 'n' + i }));
+    expect(parseAnnouncements(file(many))).toHaveLength(20);
+    expect(parseAnnouncements(file([entry({ body: { en: 'x'.repeat(1000) } })]))).toHaveLength(1);
+    expect(parseAnnouncements(file([entry({ body: { en: 'x'.repeat(1001) } })]))).toHaveLength(0);
+  });
+
   it('respeita plataforma, versão e datas', () => {
     const items = parseAnnouncements(file([entry(), entry({ id: 'future', starts_at: '2027-02-01T00:00:00Z' }), entry({ id: 'past', expires_at: '2026-12-31T00:00:00Z' }),
       entry({ id: 'android', platforms: ['android'] }), entry({ id: 'newer', min_version: '0.2' }), entry({ id: 'older', max_version: '0.0.9' })]))!;

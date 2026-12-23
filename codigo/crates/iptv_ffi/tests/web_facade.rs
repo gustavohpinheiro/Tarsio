@@ -2856,6 +2856,9 @@ fn fachada_web_conta_tarsio_guarda_chaves_no_cofre_e_exige_pin() {
     let rec_code = created["recovery_code"].as_str().unwrap().to_string();
     let device_id = created["device_id"].as_str().unwrap().to_string();
     let env_json = created["envelope"].to_string();
+    // antes de o servidor confirmar, nada foi para o cofre
+    assert_eq!(call(&src_engine, "account_has_session", "[]"), "b0");
+    assert_eq!(call(&src_engine, "account_session_commit", r#"[""]"#), "u");
     assert_eq!(call(&src_engine, "account_has_session", "[]"), "b1");
     assert!(iptv_ffi::SecretStore::get(&*vault1, "account:session".to_string()).is_some());
 
@@ -2879,6 +2882,7 @@ fn fachada_web_conta_tarsio_guarda_chaves_no_cofre_e_exige_pin() {
     assert!(bind_reply.starts_with('s'), "{bind_reply}");
     let bound: Value = serde_json::from_str(&bind_reply[1..]).unwrap();
     let env2_json = bound["envelope"].to_string();
+    assert_eq!(call(&dst_engine, "account_session_commit", r#"[""]"#), "u");
     assert_eq!(bound["index"]["devices"].as_array().unwrap().len(), 2);
 
     let prev_reply = call(&dst_engine, "account_tv_preview_drawer", &serde_json::json!(["", device_id, blob_b64, ""]).to_string());
@@ -2961,6 +2965,7 @@ fn fachada_web_conta_tarsio_e_monotonica_para_infantil_e_rotaciona_recuperacao()
     let device_id = created["device_id"].as_str().unwrap().to_string();
     let old_code = created["recovery_code"].as_str().unwrap().to_string();
     let env_json = created["envelope"].to_string();
+    assert_eq!(call(&src_engine, "account_session_commit", r#"[""]"#), "u");
 
     // Rotação de código de recuperação na TV
     let rot_reply = call(&src_engine, "account_tv_rotate_recovery", &serde_json::json!([env_json, "", ""]).to_string());
