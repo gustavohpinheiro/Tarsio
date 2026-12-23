@@ -22,6 +22,9 @@ struct Log {
     paths: Vec<String>,
     /// Most connections open at the moment a request arrived, itself included.
     concurrent: usize,
+    /// Most bodies being sent at the same time.
+    transfers: usize,
+    sending: usize,
     sockets: Vec<TcpStream>,
 }
 
@@ -40,7 +43,79 @@ fn still_open(socket: &TcpStream) -> bool {
     open
 }
 
+/// One request of a connection: its path, the start of its `Range` and whether it asks to close
+/// afterwards; `None` = the client left.
+fn read_request(reader: &mut BufReader<TcpStream>) -> Option<(String, Option<usize>, bool)> {
+    let (mut path, mut offset, mut close) = (String::new(), None, false);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        if line.len() <= 2 {
+            return Some((path, offset, close));
+        }
+        if let Some(rest) = line.strip_prefix("GET ") {
+            path = rest.split(' ').next().unwrap_or("").to_string();
+        }
+        close |= line.to_ascii_lowercase().starts_with("connection: close");
+        if let Some(rest) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+            offset = rest.split('-').next().and_then(|n| n.parse::<usize>().ok());
+        }
+    }
+}
+
+/// Answers one request; `false` when the connection is gone. `done` runs before the last bytes go out:
+/// from then on the client may rightfully ask for something else.
+fn answer(socket: &mut TcpStream, body: Option<&[u8]>, offset: Option<usize>, slow: bool, done: impl FnOnce()) -> bool {
+    let Some(body) = body else {
+        done();
+        return socket.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").is_ok();
+    };
+    if let Some(location) = body.strip_prefix(b"REDIRECT ") {
+        let location = String::from_utf8_lossy(location);
+        done();
+        let head = format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n");
+        return socket.write_all(head.as_bytes()).is_ok();
+    }
+    let from = offset.unwrap_or(0).min(body.len());
+    let status = if offset.is_some() { "206 Partial Content" } else { "200 OK" };
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {from}-{}/{}\r\n\r\n",
+        body.len() - from,
+        body.len().saturating_sub(1),
+        body.len()
+    );
+    if socket.write_all(head.as_bytes()).is_err() {
+        return false;
+    }
+    let mut done = Some(done);
+    let mut pieces = body[from..].chunks(4096).peekable();
+    while let Some(piece) = pieces.next() {
+        if slow {
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        if pieces.peek().is_none() {
+            if let Some(done) = done.take() {
+                done();
+            }
+        }
+        if socket.write_all(piece).is_err() {
+            if let Some(done) = done.take() {
+                done();
+            }
+            return false;
+        }
+    }
+    if let Some(done) = done.take() {
+                done();
+            }
+    true
+}
+
 /// `files` by path; `slow` sends the body in pieces, so that a transfer is still running later.
+/// Connections are kept alive, as a provider keeps them, unless the request asks to close.
 fn serve(files: Vec<(&'static str, Vec<u8>)>, slow: bool) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
     let base = format!("http://{}", listener.local_addr().expect("address"));
@@ -52,48 +127,28 @@ fn serve(files: Vec<(&'static str, Vec<u8>)>, slow: bool) -> Server {
             let (files, log) = (Arc::clone(&files), Arc::clone(&shared));
             std::thread::spawn(move || {
                 let mut reader = BufReader::new(socket.try_clone().expect("clone"));
-                let (mut path, mut offset) = (String::new(), None);
-                let mut line = String::new();
-                while reader.read_line(&mut line).unwrap_or(0) > 2 {
-                    if let Some(rest) = line.strip_prefix("GET ") {
-                        path = rest.split(' ').next().unwrap_or("").to_string();
-                    }
-                    if let Some(rest) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
-                        offset = rest.split('-').next().and_then(|n| n.parse::<usize>().ok());
-                    }
-                    line.clear();
-                }
-                {
-                    let mut log = lock(&log);
-                    log.sockets.retain(still_open);
-                    let open = log.sockets.len() + 1;
-                    log.concurrent = log.concurrent.max(open);
-                    log.sockets.push(socket.try_clone().expect("clone"));
-                    log.paths.push(path.clone());
-                }
                 let mut socket = socket;
-                let Some((_, body)) = files.iter().find(|(name, _)| *name == path) else {
-                    let _ = socket.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                    return;
-                };
-                let from = offset.unwrap_or(0).min(body.len());
-                let status = if offset.is_some() { "206 Partial Content" } else { "200 OK" };
-                let head = format!(
-                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\n\
-                     Content-Range: bytes {from}-{}/{}\r\nConnection: close\r\n\r\n",
-                    body.len() - from,
-                    body.len().saturating_sub(1),
-                    body.len()
-                );
-                if socket.write_all(head.as_bytes()).is_err() {
-                    return;
-                }
-                for piece in body[from..].chunks(4096) {
-                    if socket.write_all(piece).is_err() {
-                        return;
+                let mut first = true;
+                while let Some((path, offset, close)) = read_request(&mut reader) {
+                    {
+                        let mut log = lock(&log);
+                        log.sockets.retain(still_open);
+                        if first {
+                            log.sockets.push(socket.try_clone().expect("clone"));
+                            first = false;
+                        }
+                        log.concurrent = log.concurrent.max(log.sockets.len());
+                        log.sending += 1;
+                        log.transfers = log.transfers.max(log.sending);
+                        log.paths.push(path.clone());
                     }
-                    if slow {
-                        std::thread::sleep(Duration::from_millis(60));
+                    let body = files.iter().find(|(name, _)| *name == path).map(|(_, body)| body.as_slice());
+                    let alive = answer(&mut socket, body, offset, slow, || lock(&log).sending -= 1);
+                    if close {
+                        let _ = socket.shutdown(std::net::Shutdown::Both);
+                    }
+                    if !alive || close {
+                        break;
                     }
                 }
             });
@@ -364,5 +419,131 @@ fn a_window_of_its_own_has_keys_and_the_stage_window_has_none() {
     for name in ["osc", "input-default-bindings", "input-vo-keyboard"] {
         assert_eq!(value(&own, name), ["yes"], "{name}");
         assert_eq!(value(&options(Some(1)), name), ["no"], "{name}");
+    }
+}
+
+const SEGMENTS: [&str; 4] = ["/s0.ts", "/s1.ts", "/s2.ts", "/s3.ts"];
+
+fn media_playlist(names: &[&str], live: bool) -> Vec<u8> {
+    let mut list = "#EXTM3U\n#EXT-X-TARGETDURATION:8\n#EXT-X-MEDIA-SEQUENCE:0\n".to_string();
+    for name in names {
+        list.push_str(&format!("#EXT-X-DISCONTINUITY\n#EXTINF:8,\n{name}\n"));
+    }
+    if !live {
+        list.push_str("#EXT-X-ENDLIST\n");
+    }
+    list.into_bytes()
+}
+
+fn segments(extra: Vec<(&'static str, Vec<u8>)>) -> Vec<(&'static str, Vec<u8>)> {
+    let mut files: Vec<(&'static str, Vec<u8>)> = SEGMENTS.iter().map(|name| (*name, CLIP.to_vec())).collect();
+    files.extend(extra);
+    files
+}
+
+macro_rules! dash_file {
+    ($name:literal) => {
+        (concat!("/", $name), include_bytes!(concat!("../../tests/fixtures/dash/", $name)).to_vec())
+    };
+}
+
+/// A small DASH presentation as `ffmpeg -f dash` writes it; `audio` keeps the separate audio.
+fn dash(audio: bool) -> Vec<(&'static str, Vec<u8>)> {
+    let mut manifest = include_str!("../../tests/fixtures/dash/manifest.mpd").to_string();
+    if !audio {
+        let start = manifest.find("<AdaptationSet id=\"1\"").expect("audio set");
+        let end = start + manifest[start..].find("</AdaptationSet>").expect("end") + "</AdaptationSet>".len();
+        manifest.replace_range(start..end, "");
+    }
+    vec![
+        ("/manifest.mpd", manifest.into_bytes()),
+        dash_file!("init-stream0.m4s"),
+        dash_file!("chunk-stream0-00001.m4s"),
+        dash_file!("chunk-stream0-00002.m4s"),
+        dash_file!("chunk-stream0-00003.m4s"),
+        dash_file!("chunk-stream0-00004.m4s"),
+        dash_file!("init-stream1.m4s"),
+        dash_file!("chunk-stream1-00001.m4s"),
+        dash_file!("chunk-stream1-00002.m4s"),
+        dash_file!("chunk-stream1-00003.m4s"),
+        dash_file!("chunk-stream1-00004.m4s"),
+        dash_file!("chunk-stream1-00005.m4s"),
+    ]
+}
+
+/// Plays `path` of a slow server with the application player until `requests` requests arrived;
+/// returns the most connections open and the most transfers running at once.
+fn connections(path: &str, files: Vec<(&'static str, Vec<u8>)>, live: bool, requests: usize) -> (usize, usize) {
+    let server = serve(files, true);
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/{path}", server.base), live);
+    let started = Instant::now();
+    while lock(&server.log).paths.len() < requests && started.elapsed() < Duration::from_secs(40) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // the last transfer, and whatever might run beside it
+    std::thread::sleep(Duration::from_secs(3));
+    player.shutdown();
+    let log = lock(&server.log);
+    eprintln!("{path} live={live}: {} open, {} sending, {:?}", log.concurrent, log.transfers, log.paths);
+    assert!(log.paths.len() >= requests, "{:?} {:?}", log.paths, lock(&events));
+    (log.concurrent, log.transfers)
+}
+
+#[test]
+fn an_hls_stream_is_fetched_one_segment_at_a_time() {
+    let _turn = alone();
+    for live in [false, true] {
+        let files = segments(vec![("/a.m3u8", media_playlist(&SEGMENTS, live))]);
+        // playlist and at least three segments
+        assert_eq!(connections("a.m3u8", files.clone(), live, 4), (1, 1), "live={live}");
+
+        // the control: with the whitelist alone, mpv's defaults overlap requests
+        let server = serve(files, true);
+        let url = format!("{}/a.m3u8", server.base);
+        let mut settings = options(None);
+        settings.extend(SILENT.map(|(name, value)| (name, value.to_string())));
+        let mpv = Mpv::open(&mpv::library_candidates(&libmpv()), &settings).expect("libmpv");
+        for (name, value) in stream_settings(&url, live) {
+            mpv.set(name, &value);
+        }
+        mpv.set("demuxer-lavf-o", &whitelist_option(&url));
+        mpv.command(&["loadfile", &url, "replace"]).expect("loadfile");
+        let started = Instant::now();
+        while lock(&server.log).concurrent < 2 && started.elapsed() < Duration::from_secs(20) {
+            mpv.wait(0.05);
+        }
+        assert!(lock(&server.log).concurrent >= 2, "live={live}: the control shows no overlap");
+    }
+}
+
+#[test]
+fn a_dash_stream_with_one_representation_is_fetched_one_segment_at_a_time() {
+    let _turn = alone();
+    // manifest, initialization and four segments
+    assert_eq!(connections("manifest.mpd", dash(false), false, 6), (1, 1));
+}
+
+#[test]
+fn dash_with_separate_audio_is_fetched_one_segment_at_a_time() {
+    let _turn = alone();
+    assert_eq!(connections("manifest.mpd", dash(true), false, 8), (1, 1));
+}
+
+/// A known limit of HLS, measured so that it does not grow unnoticed: FFmpeg reads a separate
+/// audio rendition beside the video, and probes every variant of a master playlist when it opens it.
+#[test]
+fn hls_renditions_and_variants_use_at_most_two_transfers() {
+    let _turn = alone();
+    let two_variants = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\na.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2000\nb.m3u8\n";
+    let separate_audio = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"x\",DEFAULT=YES,URI=\"b.m3u8\"\n\
+                          #EXT-X-STREAM-INF:BANDWIDTH=1000,AUDIO=\"a\"\na.m3u8\n";
+    for master in [two_variants, separate_audio] {
+        let files = segments(vec![
+            ("/a.m3u8", media_playlist(&SEGMENTS, false)),
+            ("/b.m3u8", media_playlist(&SEGMENTS, false)),
+            ("/master.m3u8", master.as_bytes().to_vec()),
+        ]);
+        assert!(connections("master.m3u8", files, false, 7).1 <= 2);
     }
 }

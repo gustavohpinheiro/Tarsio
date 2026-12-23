@@ -95,7 +95,9 @@ pub fn stream_settings(url: &str, live: bool) -> [(&'static str, String); 3] {
     // libcurl backend of the Windows build ignores `seekable`, so live streams use FFmpeg's own.
     let stream = if live { format!("{whitelist},seekable=0") } else { whitelist.clone() };
     [
-        ("demuxer-lavf-o", whitelist),
+        // one request at a time: the HLS demuxer would fetch the next segment alongside the current one
+        // (mpv turns `http_multiple` on with libcurl) or keep a second connection for its playlist
+        ("demuxer-lavf-o", format!("{whitelist},http_multiple=0,http_persistent=0")),
         ("stream-lavf-o", stream),
         ("curl-enabled", if live { "no" } else { "yes" }.to_string()),
     ]
