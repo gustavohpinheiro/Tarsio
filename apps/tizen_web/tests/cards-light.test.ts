@@ -31,4 +31,14 @@ describe('fillCard', () => {
     // só o ícone: o título já está na legenda do cartão
     expect(placeholder[0].children.map((child: any) => child.props.class)).toEqual(['cover-ph-icon']);
   });
+  it('só nos pôsteres os olhos do társio espiam na capa padrão', () => {
+    const classOf = (opts: { imgH: number; logo?: boolean }) => {
+      const card = { textContent: '', children: [] as any[], classList: { add() {}, toggle() {} }, appendChild(child: any) { this.children.push(child); } };
+      fillCard(card as unknown as HTMLElement, { id: '1', name: 'Item', logo: opts.logo }, { w: 152, imgH: opts.imgH });
+      return card.children[0].children[0].props.class;
+    };
+    expect(classOf({ imgH: 228 })).toBe('cover-ph peek');
+    expect(classOf({ imgH: 228, logo: true })).toBe('cover-ph');
+    expect(classOf({ imgH: 90 })).toBe('cover-ph');
+  });
 });

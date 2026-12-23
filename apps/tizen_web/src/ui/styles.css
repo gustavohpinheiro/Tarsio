@@ -2792,6 +2792,9 @@ body.theme-light .rec-row.focus {
 }
 .cover-ph-icon { font-size: 52px; line-height: 0; color: var(--muted); }
 .logo-box .cover-ph-icon, .detail-ep-thumbbox .cover-ph-icon, .rec-thumb .cover-ph-icon { font-size: 30px; }
+.cover-ph.peek::after { content: ''; position: absolute; left: 14%; right: 14%; bottom: 0; height: 36%; background: url('../assets/brand/cover-peek.svg') center bottom / contain no-repeat; }
+.cover-ph.peek .cover-ph-icon { position: absolute; top: 12px; left: 12px; font-size: 32px; }
+.pcard.watched .cover-ph.peek .cover-ph-icon { display: none; }
 /* o destaque sem arte é só o texto sobre a superfície */
 .hero-bg > .cover-ph { display: none; }
 .hero-bg:not(.has-art)::after { display: none; }
