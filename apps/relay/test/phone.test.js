@@ -570,3 +570,34 @@ it('frees the buttons when the file cannot be read or the link drops while readi
   await pending;
   expect(ctx.element('status').textContent).toContain('Disconnected');
 });
+
+it('keeps the next key after a long press that ended without a click', async () => {
+  const ctx = await load();
+  const vibrate = vi.fn();
+  navigator.vibrate = vibrate;
+  await open(ctx);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const [up, ok] = ctx.keys;
+  up.pointerdown();
+  vi.advanceTimersByTime(400);
+  up.pointercancel();
+  ok.click({ detail: 1 });
+  expect(vibrate).toHaveBeenCalledTimes(2);
+  up.click({ detail: 0 });
+  expect(vibrate).toHaveBeenCalledTimes(3);
+});
+
+it('stops repeating a held arrow with room left in the minute for other commands', async () => {
+  const ctx = await load();
+  const vibrate = vi.fn();
+  navigator.vibrate = vibrate;
+  await open(ctx);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const [up, ok] = ctx.keys;
+  up.pointerdown();
+  vi.advanceTimersByTime(400 + 600 * 120);
+  expect(vibrate).toHaveBeenCalledTimes(80);
+  ok.click({ detail: 1 });
+  expect(vibrate).toHaveBeenCalledTimes(81);
+  expect(ctx.element('status').textContent).toBe('Connected to the TV');
+});

@@ -310,17 +310,20 @@ function send(message, key = false, job = null) {
   return true;
 }
 // Holding an arrow repeats it, slowly enough to stay within the per-minute budget.
-const ARROWS = new Set(['up', 'down', 'left', 'right']), REPEAT_DELAY_MS = 400, REPEAT_EVERY_MS = 600;
-let hold, repeated = false;
+// Repetition stops short of the limit so OK, text and playlists still go through in the same minute.
+const ARROWS = new Set(['up', 'down', 'left', 'right']), REPEAT_DELAY_MS = 400, REPEAT_EVERY_MS = 600, REPEAT_LIMIT = 80;
+let hold;
 function stopHold() { clearTimeout(hold); }
 function pressKey(key) { navigator.vibrate?.(10); send({ type: 'key', key }, true); }
 document.querySelectorAll('[data-key]').forEach(el => {
   const key = el.dataset.key;
+  // Per button: a long press that ends without a click must not swallow another key's tap.
+  let repeated = false;
   // The click that ends a long press was already sent by the repetition; keyboard clicks have no detail.
   el.addEventListener('click', event => { if (repeated && event?.detail !== 0) { repeated = false; return; } pressKey(key); });
   if (!ARROWS.has(key)) return;
   const again = () => {
-    if (!ws || ws.readyState !== WebSocket.OPEN || budget() + queued >= LIMIT) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN || budget() + queued >= REPEAT_LIMIT) return;
     repeated = true; pressKey(key); hold = setTimeout(again, REPEAT_EVERY_MS);
   };
   el.addEventListener('pointerdown', () => { stopHold(); repeated = false; hold = setTimeout(again, REPEAT_DELAY_MS); });
