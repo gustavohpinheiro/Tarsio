@@ -26,6 +26,7 @@ import { t } from '../i18n';
 import { confirmFor, errorText, go, invalid, offerUndo, reloadAfterConflict, rerender, run, state } from '../state';
 import { button, emptyState, field, h, icon, segmented, selectField } from '../ui';
 import { mascotUrl, noTv, pageHead, selectedTv, tvPicker } from './common';
+import { canEdit, editedSource, editForm, leaveEdit, openEdit } from './edit-list';
 
 function draftFor(session: PanelSession, dev: AccountDevice): DrawerPayload {
   const current = session.drawers[dev.id]?.payload;
@@ -91,17 +92,20 @@ function hostOf(url: string): string {
 function sourceRow(wasm: WasmCore, session: PanelSession, dev: AccountDevice, source: ExportedSource): HTMLElement {
   const badge = source.kind === 'xtream' ? 'Xtream' : source.kind === 'm3u_file' ? t('list.kind_file') : 'M3U';
   const remove = button('', () => {
-    void confirmFor(session, {
-      title: t('list.delete_title', source.name),
-      body: t(hasSynced(dev) ? 'list.delete_body' : 'list.delete_body_new'),
-      confirm: t('common.delete'),
-      danger: true,
-    }).then((ok) => {
+    void (async () => {
+      // um rascunho aberto é perguntado antes; o da própria lista fecha com ela
+      if (!(await leaveEdit(session))) return;
+      const ok = await confirmFor(session, {
+        title: t('list.delete_title', source.name),
+        body: t(hasSynced(dev) ? 'list.delete_body' : 'list.delete_body_new'),
+        confirm: t('common.delete'),
+        danger: true,
+      });
       if (!ok) return;
       const draft = draftFor(session, dev);
       removeFromDrawer(draft, 'source', source.id, hasSynced(dev), serverNow(session, dev));
       commit(wasm, session, draft, t('list.deleted'));
-    });
+    })();
   }, { kind: 'ghost', icon: 'trash', ariaLabel: t('list.delete_label', source.name), id: `del-${source.id}` });
   return h(
     'li',
@@ -110,8 +114,12 @@ function sourceRow(wasm: WasmCore, session: PanelSession, dev: AccountDevice, so
       'div',
       { class: 'row-main' },
       h('strong', { text: source.name }),
-      h('span', { class: 'row-sub' }, h('span', { class: 'ell', text: `${badge} · ${hostOf(source.url)}` }))
+      h('span', { class: 'row-sub' }, h('span', { class: 'ell', text: `${badge} · ${hostOf(source.url)}` })),
+      canEdit(source) ? null : h('span', { class: 'muted small', text: t('list.file_note') })
     ),
+    canEdit(source)
+      ? button(t('common.edit'), () => void openEdit(session, dev, source), { kind: 'ghost', ariaLabel: t('list.edit_title', source.name), id: `edit-${source.id}` })
+      : null,
     remove
   );
 }
@@ -221,6 +229,7 @@ export function listsView(wasm: WasmCore, session: PanelSession): HTMLElement {
   const payload = session.drawers[dev.id]?.payload;
   const pending = pendingDeletions(payload, 'source');
   const sources = (payload?.config.sources || []).filter((s) => !pending.some((m) => isMarked(m, 'source', s)));
+  const editing = editedSource(dev, sources);
   return h(
     'div',
     null,
@@ -239,7 +248,7 @@ export function listsView(wasm: WasmCore, session: PanelSession): HTMLElement {
               : emptyState(mascotUrl, t('list.empty_title'), t('list.empty')),
             pendingList(wasm, session, dev, pending)
           ),
-          addSourceForm(wasm, session, dev)
+          editing ? editForm(wasm, session, dev, editing) : addSourceForm(wasm, session, dev)
         )
   );
 }
