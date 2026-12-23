@@ -15,7 +15,7 @@ import {
 import { t } from '../i18n';
 import { forgetSession, rememberSession } from '../remember';
 import { clearFieldErrors, go, invalid, rerender, run, setBanner, state, type AuthTab } from '../state';
-import { button, field, h, segmented } from '../ui';
+import { busyLabel, button, field, h, segmented } from '../ui';
 import { announcements, banner, brand, languagePicker, mascotUrl } from './common';
 
 export function strengthMeter(wasm: WasmCore, pwInput: HTMLInputElement, userInput: HTMLInputElement | null): HTMLElement {
@@ -149,7 +149,11 @@ function authForm(wasm: WasmCore, relayUrl: string): HTMLElement {
     tab !== 'signin' ? strengthMeter(wasm, pw.input, user.input) : null,
     pw2?.el,
     remember,
-    h('button', { type: 'submit', id: 'auth-submit', class: 'btn primary wide', disabled: !relayUrl, text: t(`auth.${tab}`) }),
+    h(
+      'button',
+      { type: 'submit', id: 'auth-submit', class: 'btn primary wide', disabled: !relayUrl },
+      ...(state.busy ? busyLabel(state.busy) : [t(`auth.${tab}`)])
+    ),
     link
   );
   form.addEventListener('submit', (event) => {
@@ -218,6 +222,11 @@ export function recoveryView(): HTMLElement {
     void run(t('common.loading'), (alive) => enter(session, remember, alive));
   }, { kind: 'primary', id: 'rec-continue', disabled: !ack.checked });
   done.className = 'btn primary wide';
+  if (state.busy) {
+    done.disabled = true;
+    done.innerHTML = '';
+    for (const part of busyLabel(state.busy)) done.appendChild(part);
+  }
   ack.addEventListener('change', () => {
     state.form['rec.ack'] = ack.checked ? '1' : '';
     done.disabled = !ack.checked;

@@ -107,3 +107,16 @@ describe('Sincronização da TV', () => {
     expect(syncedAgo(1000, 1000 + 3 * 3600)).toBe('Synced 3 hours ago');
   });
 });
+
+describe('Entrando', () => {
+  it('shows progress inside the button, with no floating pill over it', async () => {
+    const ctx = await open();
+    state.session = null;
+    state.busy = t('auth.working_signin');
+    await render();
+    const submit = ctx.root.findAll((e) => e.attrs.id === 'auth-submit')[0];
+    expect(submit.findAll((e) => e.textContent === t('auth.working_signin'))).toHaveLength(1);
+    expect(ctx.root.findAll((e) => e.className === 'working')).toHaveLength(0);
+    state.busy = null;
+  });
+});

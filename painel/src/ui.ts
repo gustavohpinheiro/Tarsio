@@ -56,6 +56,11 @@ export function icon(name: IconName): HTMLElement {
   return span;
 }
 
+/** O andamento dentro do botão que o pediu. */
+export function busyLabel(text: string): HTMLElement[] {
+  return [h('span', { class: 'spinner', 'aria-hidden': 'true' }), h('span', { text })];
+}
+
 export function button(
   label: string,
   onClick: () => void,

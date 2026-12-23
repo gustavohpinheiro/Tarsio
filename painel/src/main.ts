@@ -143,7 +143,8 @@ function draw(root: HTMLElement, wasm: WasmCore): void {
   const focused = document.activeElement?.id;
   root.innerHTML = '';
   root.appendChild(view(wasm));
-  if (state.busy) {
+  // Antes de entrar, o andamento aparece dentro do próprio botão.
+  if (state.busy && state.session) {
     root.appendChild(h('div', { class: 'working' }, h('span', { class: 'spinner', 'aria-hidden': 'true' }), h('span', { text: state.busy })));
   }
   announce(state.busy || state.banner?.text || '');
