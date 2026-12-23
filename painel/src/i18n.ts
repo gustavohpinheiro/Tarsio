@@ -95,7 +95,7 @@ export const TEXTS: Record<string, [string, string, string]> = {
   'tv.counts_profiles': ['{0} perfis', '{0} profiles', '{0} perfiles'],
   'tv.steps_title': ['Na TV, faça assim:', 'On the TV:', 'En la TV:'],
   'tv.step1': ['Instale e abra o Tarsio.', 'Install and open Tarsio.', 'Instala y abre Tarsio.'],
-  'tv.step2': ['Vá em Configurações > Conta Tarsio > Criar ou entrar pelo celular e entre nesta conta.', 'Go to Settings > Tarsio Account > Create or sign in with phone and sign in to this account.', 'Ve a Ajustes > Cuenta Tarsio > Crear o entrar desde el móvil y entra en esta cuenta.'],
+  'tv.step2': ['Na primeira tela, escolha Entrar na Conta Tarsio. Se a TV já tem lista, vá em Configurações > Conta Tarsio. Entre nesta conta.', 'On the first screen, choose Sign in to Tarsio Account. If the TV already has a playlist, go to Settings > Tarsio Account. Sign in to this account.', 'En la primera pantalla, elige Entrar en la Cuenta Tarsio. Si la TV ya tiene una lista, ve a Ajustes > Cuenta Tarsio. Entra en esta cuenta.'],
   'tv.step3': ['Na lista de aparelhos, escolha "{0}" e confirme.', 'In the device list, choose "{0}" and confirm.', 'En la lista de dispositivos, elige "{0}" y confirma.'],
   'tv.manage_lists': ['Listas', 'Playlists', 'Listas'],
   'tv.manage_profiles': ['Perfis', 'Profiles', 'Perfiles'],
