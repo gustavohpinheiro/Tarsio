@@ -1451,16 +1451,15 @@ export class SettingsScreen extends MainScreen {
       const r = applyEdit(rec, v, isThinShell() ? stored : this.ctx.store.load<Secrets>('secrets', {}));
       if ('error' in r) return tr(r.error);
       const ref = r.next.secret_ref;
-      if (isThinShell()) {
-        // só a senha nova fica na página, e apenas até a ação levá-la ao cofre
-        if (ref && v.pass) this.ctx.store.save('secrets', { ...this.ctx.store.load<Secrets>('secrets', {}), [ref]: v.pass });
-      } else if (ref && r.secrets[ref] !== undefined) this.ctx.store.save('secrets', r.secrets);
+      // no casco fino só a senha nova fica na página, e apenas até a ação levá-la ao cofre
+      const pass = isThinShell() ? v.pass || undefined : ref ? r.secrets[ref] : undefined;
       const save = (): void => {
         const old = (this.ctx.prefs().altServers ?? {})[id];
         // trocou de servidor ou usuário sem mexer no alternativo: ele era da conta anterior
         const stale = !!old && altOwner(rec) !== altOwner(r.next) && r.alt === normalizeAltServer(old);
         const alt = stale ? null : r.alt;
-        this.commitSource(r.next, undefined, () => { if (alt !== undefined) this.setAlt(id, alt, r.next); });
+        this.commitSource(r.next, undefined, () => { if (alt !== undefined) this.setAlt(id, alt, r.next); },
+          ref && pass !== undefined ? { [ref]: pass } : undefined);
         this.ctx.toast(tr(stale ? 'set.alt_removed' : 'set.source_saved'));
       };
       const hidden = !!(rec as SourceRecord & { url_redacted?: boolean }).url_redacted;
@@ -1545,8 +1544,10 @@ export class SettingsScreen extends MainScreen {
     return found && { ...found, secret_ref: found.kind === 'xtream' ? 'src:' + id : null };
   }
 
-  private commitSource(src: SourceRecord, content?: string, after?: () => void): void {
+  private commitSource(src: SourceRecord, content?: string, after?: () => void, password?: Secrets): void {
     void withLoading(tr('loading.add_source'), () => {
+      // junto com a lista nova: uma atualização em curso nunca manda a senha nova ao servidor antigo
+      if (password) this.ctx.store.save('secrets', { ...this.ctx.store.load<Secrets>('secrets', {}), ...password });
       if (isThinShell()) {
         const secrets = this.ctx.store.load<Secrets>('secrets', {});
         const thin = thinSourceAction(src, secrets, content);

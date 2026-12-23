@@ -115,13 +115,18 @@ function raceAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 /** One list update. Its network phase can be stopped so that a video gets the only connection to the provider. */
 interface ListDownload {
   stop: AbortController;
+  id: string;
+  /** `revisions` of the list when this update began. */
+  revision: number;
+  /** Password read when this update began: a later one belongs to the edited list. */
+  pass?: string;
   /** Nothing else will be requested: whatever is left is local work and is not interrupted. */
   done: boolean;
   worker?: WorkerRpc;
   /** Settles when the Worker that downloads this list has let go. */
   released?: Promise<void>;
 }
-const newDownload = (): ListDownload => ({ stop: new AbortController(), done: false });
+const newDownload = (id: string, revision = 0): ListDownload => ({ stop: new AbortController(), id, revision, done: false });
 /** How long the video waits for a Worker to confirm it stopped downloading before the Worker is terminated. */
 const WORKER_STOP_MS = 1000;
 
@@ -131,6 +136,8 @@ export class SourceLoader {
   /** Versão de cada chave de blob gravada na sessão (a migração não sobrescreve dados novos). */
   private gen = new Map<string, number>();
   private removed = new Map<string, number>();
+  /** How many times each list was edited while being updated. */
+  private revisions = new Map<string, number>();
   private parsedGeneration = new Map<string, number>();
   private pendingParsed = new Set<string>();
   private parsedWrites = new Map<string, Promise<boolean>>();
@@ -190,6 +197,19 @@ export class SourceLoader {
       workers.push(Promise.race([released, deadline]).then(() => clearTimeout(timer)));
     }
     return workers.length ? Promise.all(workers).then(() => undefined) : undefined;
+  }
+
+  /**
+   * The list was edited while it updates: its requests stop now and nothing of it is published any more.
+   * The update ends with `source_changed` (or `maintenance_deferred`).
+   */
+  supersede(sourceId: string): void {
+    this.revisions.set(sourceId, (this.revisions.get(sourceId) ?? 0) + 1);
+    for (const download of this.downloads) if (download.id === sourceId) download.stop.abort();
+  }
+
+  private superseded(download: ListDownload): boolean {
+    return (this.revisions.get(download.id) ?? 0) !== download.revision;
   }
 
   /** Compara em lotes pequenos e cede o navegador antes de continuar. */
@@ -1188,8 +1208,11 @@ export class SourceLoader {
     return /^https?:\/\//i.test(s.url) ? applyAltServer(s.url, this.alt(s)) : null;
   }
 
-  private account(s: SourceRecord): { base: string; user: string; pass: string } {
-    const pass = s.secret_ref ? (this.secrets()[s.secret_ref] ?? '') : '';
+  private passwordOf(s: SourceRecord): string {
+    return s.secret_ref ? (this.secrets()[s.secret_ref] ?? '') : '';
+  }
+
+  private account(s: SourceRecord, pass = this.passwordOf(s)): { base: string; user: string; pass: string } {
     return { base: applyAltServer(s.url.replace(/\/+$/, ''), this.alt(s)), user: s.username ?? '', pass };
   }
 
@@ -1211,7 +1234,7 @@ export class SourceLoader {
     finally { download.worker = undefined; download.released = undefined; this.backgroundPreparing.delete(source.id); release(); }
   }
 
-  private async prepareInWorker(source: SourceRecord, manual: boolean, checkCurrent: () => void, download: ListDownload = newDownload()): Promise<{ live: number; vod: number; series: number } | null> {
+  private async prepareInWorker(source: SourceRecord, manual: boolean, checkCurrent: () => void, download: ListDownload = newDownload(source.id)): Promise<{ live: number; vod: number; series: number } | null> {
     await this.waitUntilIdle(undefined, download);
     const pendingWrite = this.pendingParsed.delete(source.id);
     await this.parsedWrites.get(source.id);
@@ -1380,7 +1403,7 @@ export class SourceLoader {
     } catch (error) {
       cancel.abort();
       if (earlyAdoption) await earlyAdoption;
-      if (earlyPublished && this.d.sourceExists?.(source.id) !== false) {
+      if (earlyPublished && this.d.sourceExists?.(source.id) !== false && !this.superseded(download)) {
         this.earlyRecoveryNeeded.add(source.id);
         const recovery = this.retryEarlyCatalog(source);
         void recovery.then(() => resolveEpisodes?.(), retryError => rejectEpisodes?.(retryError));
@@ -1480,13 +1503,15 @@ export class SourceLoader {
 
   /** Tenta o alternativo; se falhar (e não foi cancelamento/remoção), tenta o principal depois, nunca em paralelo. */
   private async refreshWithFallback(source: SourceRecord, manual: boolean): Promise<{ live: number; vod: number; series: number }> {
-    const download = newDownload();
+    const download = newDownload(source.id, this.revisions.get(source.id) ?? 0);
+    download.pass = this.passwordOf(source);
     // A file chosen by the user is read from storage: there is no connection to stop.
     download.done = source.kind === 'm3u_file';
     this.downloads.add(download);
     try {
       try { return await this.refreshCatalog(source, manual, download); }
       catch (e) {
+        if (this.superseded(download)) throw new Error('source_changed');
         const stop = this.d.isCancelled?.() || (e instanceof Error && (e.message === 'source_removed' || e.message === 'maintenance_deferred' || e.name === 'AbortError'));
         if (stop || !this.alt(source) || this.altBypass.has(source.id)) throw e;
         this.altBypass.add(source.id);
@@ -1505,6 +1530,7 @@ export class SourceLoader {
     const checkCurrent = () => {
       this.checkCancelled();
       if ((this.removed.get(source.id) ?? 0) !== generation || this.d.sourceExists?.(source.id) === false) throw new Error('source_removed');
+      if (this.superseded(download)) throw new Error('source_changed');
     };
     checkCurrent();
     this.records.set(source.id, source);
@@ -1737,6 +1763,11 @@ export class SourceLoader {
       }
       for (const key of pendingNews) void this.d.blobs.delete(key);
       this.d.core.raw.abort_source_staging?.();
+      // Edited meanwhile: not a failure either, the new record is fetched next.
+      if (this.superseded(download)) {
+        this.status({ phase: 'idle', sourceId: id, message: source.name });
+        throw new Error('source_changed');
+      }
       // Stopped for a video: nothing failed, the whole update runs again later.
       const interrupted = !(e instanceof Error && e.message === 'source_removed')
         && ((download.stop.signal.aborted && !download.done) || (e instanceof Error && e.message === 'maintenance_deferred'));
@@ -1773,12 +1804,12 @@ export class SourceLoader {
     return count;
   }
 
-  private async refreshXtream(s: SourceRecord, ua?: string, manual = true, checkCurrent: () => void = () => undefined, download: ListDownload = newDownload()) {
+  private async refreshXtream(s: SourceRecord, ua?: string, manual = true, checkCurrent: () => void = () => undefined, download: ListDownload = newDownload(s.id)) {
     const idle = () => this.waitUntilIdle(undefined, download);
     const signal = this.d.cancelSignal?.() ?? download.stop.signal;
+    const acc = this.account(s, download.pass);
     await idle();
     checkCurrent();
-    const acc = this.account(s);
     const url = (action: string | null, extra: Record<string, string> = {}) =>
       this.d.core.xtreamUrl(acc.base, acc.user, acc.pass, action, extra);
     this.status({ phase: 'download', sourceId: s.id, message: s.name });
