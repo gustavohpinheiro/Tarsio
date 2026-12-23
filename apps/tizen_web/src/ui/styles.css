@@ -2901,3 +2901,6 @@ body:not(.pointer) .detail .btns .btn-back { display: none; }
 .field-warn { color: var(--warn); font-size: 22px; margin-top: 6px; }
 .field-warn:empty { display: none; }
 .form-advanced { margin: 6px 0; }
+
+/* destaque sem arte: os olhos do társio espiam na borda direita */
+.hero-bg:not(.has-art)::before { content: ''; position: absolute; right: 0; bottom: 0; width: 200px; height: 200px; background: url('../assets/brand/cover-peek.svg') right bottom / contain no-repeat; }
