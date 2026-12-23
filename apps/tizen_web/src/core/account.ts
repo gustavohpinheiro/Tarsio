@@ -999,7 +999,15 @@ export async function renameTvAccountDevice(
     raw.account_tv_bind_device(JSON.stringify(remote.envelope), s.dek_b64, s.device_id, trimmed, now, pin)
   ) as { envelope: AccountEnvelopeDoc; device_name: string };
   await putAccountRemote(relayUrl, s.account_id, s.write_token, bound.envelope, { expected_version: remote.version });
-  updateStoredMeta(raw, store, { device_name: bound.device_name, dirty: true }, pin);
+  // o nome novo precisa subir: conta como um ajuste, sem perder o que já se viu do servidor (mesma limpeza de
+  // `markAccountDirty` para a sessão antiga já pendente)
+  const pending = s.dirty && (s.max_seen_clock || 0) >= (s.logical_clock || 0);
+  updateStoredMeta(raw, store, {
+    device_name: bound.device_name,
+    dirty: true,
+    logical_clock: Math.max(1, (s.logical_clock || 0) + 1),
+    max_seen_clock: pending ? 0 : s.max_seen_clock || 0,
+  }, pin);
   return bound.device_name;
 }
 

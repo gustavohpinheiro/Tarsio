@@ -537,6 +537,37 @@ describe('TV preparada pelo painel', () => {
     expect(updates).toEqual([{ account_id: 'b'.repeat(32), write_token: 'tbk.novo', username_display: 'ana' }]);
   });
 
+  /** TV em dia no aparelho preparado, com a gaveta dela já enviada. */
+  async function synced() {
+    const t = await prepare();
+    const { tv, store } = await join(t.deviceId);
+    const first = await syncTvAccountNow(tv, store, RELAY, '{}', '');
+    if (first.kind !== 'confirm_apply') throw new Error(first.kind);
+    applyConfirmedDrawer(tv, store, first.blobB64, first.remoteVersion, first.remoteClock, '');
+    const read = () => JSON.parse(store.load<Secrets>('secrets', {})[ACCOUNT_SESSION_SECRET_KEY]);
+    return { t, tv, store, read, key: `${t.created.account_id}:${t.deviceId}` };
+  }
+
+  it('renomear não desliga a proteção: uma versão antiga continua sendo recusada', async () => {
+    const { t, tv, store, read, key } = await synced();
+    const clock = read().logical_clock as number;
+    await renameTvAccountDevice(tv, store, RELAY, 'Sala nova', '');
+    expect(read()).toMatchObject({ logical_clock: clock + 1, max_seen_clock: clock, dirty: true });
+    t.publish(t.srv.drawers.get(key)!.version + 1, clock - 1);
+    await expect(syncTvAccountNow(tv, store, RELAY, '{}', '')).rejects.toThrow('account.rollback');
+  });
+
+  it('sessão antiga pendente: renomear e sincronizar funciona', async () => {
+    const { tv, store, read } = await synced();
+    const server = read().logical_clock as number;
+    const secrets = store.load<Secrets>('secrets', {});
+    secrets[ACCOUNT_SESSION_SECRET_KEY] = JSON.stringify({ ...read(), dirty: true, logical_clock: server + 5, max_seen_clock: server + 5 });
+    store.save('secrets', secrets);
+    await renameTvAccountDevice(tv, store, RELAY, 'Sala nova', '');
+    expect(read()).toMatchObject({ logical_clock: server + 6, max_seen_clock: 0 });
+    expect((await syncTvAccountNow(tv, store, RELAY, '{}', '')).kind).toBe('pushed');
+  });
+
   it('quem nunca sincronizou pode recusar o conteúdo e entrar como aparelho novo, sem tocar no preparado', async () => {
     const t = await prepare();
     const { tv, store } = await join(t.deviceId);

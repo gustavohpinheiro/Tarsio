@@ -4670,6 +4670,18 @@ mod account_vault_tests {
     }
 
     #[test]
+    fn renomear_nao_desliga_a_protecao_contra_versao_antiga() {
+        let dir = tempfile::tempdir().unwrap();
+        let eng = super::Engine::new(dir.path().to_string_lossy().into_owned(), std::sync::Arc::new(Secrets::default()), "Teste".into()).unwrap();
+        let synced = r#"{"account_id":"a","write_token":"t","device_id":"D","dek_b64":"k","logical_clock":10,"max_seen_clock":10,"last_synced_version":3}"#;
+        eng.save_account_vault(&AccountSessionVault::from_json_str(synced).unwrap()).unwrap();
+        // o que a TV grava ao renomear: relógio e visto explícitos
+        eng.account_session_update_json(r#"{"device_name":"Sala","dirty":true,"logical_clock":11,"max_seen_clock":10}"#, "").unwrap();
+        let v = eng.load_account_vault().unwrap().unwrap();
+        assert_eq!((v.logical_clock, v.max_seen_clock, v.dirty), (11, 10, true));
+    }
+
+    #[test]
     fn gaveta_sem_informacao_nao_apaga_favoritos() {
         use iptv_core::account;
         let dir = tempfile::tempdir().unwrap();
