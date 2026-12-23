@@ -137,7 +137,7 @@ it('does not lose pending text queued on a new connection when an older task fin
   await vi.waitFor(() => expect(ctx.sockets[1].sent.length).toBe(1));
   const tv = await ctx.tv();
   expect(await tv.decrypt(ctx.sockets[1].sent[0])).toEqual({ type: 'text', text: 'new' });
-  expect(ctx.element('status').textContent).toBe('Connected');
+  expect(ctx.element('status').textContent).toBe('Connected to the TV');
 });
 
 it('drops keys beyond the per-minute budget instead of queueing stale commands', async () => {
@@ -305,7 +305,7 @@ it('says it does not know whether the TV got it when the connection drops before
   await vi.waitFor(() => expect(ctx.sockets.length).toBe(2));
   ctx.sockets[1].readyState = 1;
   ctx.sockets[1].onopen();
-  expect(ctx.element('status').textContent).toBe('Connected');
+  expect(ctx.element('status').textContent).toBe('Connected to the TV');
   expect(ctx.element('help').textContent).toContain('check on the TV');
 });
 
@@ -465,6 +465,15 @@ it('tells how to get past a refusal and returns to the connected card after six 
   for (const frame of await tv.encrypt({ type: 'ack', of: 'source', ok: false, reason: 'blocked' })) ctx.sockets[0].onmessage({ data: frame });
   await vi.waitFor(() => expect(ctx.element('status').textContent).toContain('adult profile'));
   vi.advanceTimersByTime(6000);
-  expect(ctx.element('status').textContent).toBe('Connected');
+  expect(ctx.element('status').textContent).toBe('Connected to the TV');
   expect(ctx.element('help').textContent).toContain('adult profile');
+});
+
+it('uses the menu names shown by the TV to explain pairing', () => {
+  const script = readFileSync(new URL('../public/phone.js', import.meta.url), 'utf8');
+  const tv = readFileSync(new URL('../../tizen_web/src/ui/strings.ts', import.meta.url), 'utf8');
+  for (const key of ['relay.title', 'relay.pair']) {
+    const [, pt, en, es] = tv.match(new RegExp(`'${key.replace('.', '\\.')}': \\['([^']+)', '([^']+)', '([^']+)'\\]`));
+    for (const name of [pt, en, es]) expect(script).toContain(name);
+  }
 });
