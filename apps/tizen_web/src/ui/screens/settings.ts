@@ -219,11 +219,11 @@ export class SettingsScreen extends MainScreen {
     void withLoading(tr('relay.loading'), () => relay.create()).then(url => {
       const state = JSON.parse(this.ctx.core.raw.profiles()) as { active: string; profiles: { id: string; child: boolean }[] };
       if (!state.profiles.some(p => p.id === state.active && !p.child)) { relay.revoke(); throw new Error('Profile changed'); }
-      return QRCode.toDataURL(url, { width: 340, margin: 4 });
+      return QRCode.toDataURL(url, { width: 480, margin: 4 });
     }).then(src => {
       const state = JSON.parse(this.ctx.core.raw.profiles()) as { active: string; profiles: { id: string; child: boolean }[] };
       if (!state.profiles.some(p => p.id === state.active && !p.child)) { relay.revoke(); return; }
-      const img = h('img', { attrs: { src, alt: tr('relay.scan') } });
+      const img = h('img', { class: 'pair-qr', attrs: { src, alt: tr('relay.scan') } });
       const el = h('div', { class: 'modal' }, h('h2', { text: tr('relay.scan') }), img);
       this.ctx.modal.show({ el, onKey: key => { if (key === 'back' || key === 'ok') { this.ctx.modal.closeTop(); this.refresh(); } return true; } });
     }).catch(() => this.ctx.toast(tr('relay.failed'))).finally(() => { this.pairing = false; });
