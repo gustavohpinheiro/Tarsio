@@ -23,6 +23,21 @@ fn failure(status: u16) -> Answer {
     Answer { status, content_type: "text/plain".into(), body: Vec::new() }
 }
 
+/// What the page reads through the proxy: pictures, playlists, guides, subtitles and JSON.
+const ALLOWED_TYPES: &[&str] = &[
+    "image/png", "image/jpeg", "image/webp", "image/gif", "image/avif", "image/bmp", "image/x-icon",
+    "image/vnd.microsoft.icon", "application/json", "text/plain", "text/xml", "application/xml", "text/vtt",
+    "application/x-subrip", "audio/x-mpegurl", "application/x-mpegurl", "application/vnd.apple.mpegurl",
+    "application/gzip", "application/x-gzip", "application/octet-stream",
+];
+
+/// The type announced to the page: one of the list, otherwise opaque bytes, so that remote content
+/// (HTML, scripts, SVG) can never run on the app origin.
+pub fn safe_type(remote: &str) -> &'static str {
+    let essence = remote.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    ALLOWED_TYPES.iter().find(|t| **t == essence).copied().unwrap_or("application/octet-stream")
+}
+
 /// The `url` and `ua` parameters of the request; only http and https are fetched.
 pub fn parameters(query: &str) -> Option<(String, Option<String>)> {
     let mut target = None;
@@ -76,13 +91,7 @@ impl Proxy {
         if read.is_err() || body.len() as u64 > MAX_BYTES {
             return failure(502);
         }
-        // the page only ever shows these bytes: never let remote content run in the app origin
-        let lower = content_type.to_ascii_lowercase();
-        let content_type = if lower.contains("html") || lower.contains("javascript") || lower.contains("svg") {
-            "application/octet-stream".into()
-        } else {
-            content_type
-        };
+        let content_type = safe_type(&content_type).to_string();
         Answer { status, content_type, body }
     }
 }
@@ -90,6 +99,15 @@ impl Proxy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_listed_types_keep_their_name() {
+        assert_eq!(safe_type("IMAGE/PNG"), "image/png");
+        assert_eq!(safe_type("application/json; charset=utf-8"), "application/json");
+        for other in ["text/html", "image/svg+xml", "application/javascript", "application/wasm", "text/css", ""] {
+            assert_eq!(safe_type(other), "application/octet-stream", "{other}");
+        }
+    }
 
     #[test]
     fn only_web_addresses_are_fetched() {
