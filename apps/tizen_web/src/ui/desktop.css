@@ -71,7 +71,7 @@ html.desktop .brand-words strong { font-size: 15px; font-weight: 600; letter-spa
 html.desktop .brand-words small { display: none; }
 html.desktop .menu-item,
 html.desktop .screen.compact-menu:not(.menu-open) .menu-item { height: 36px; justify-content: flex-start; padding: 0 12px; font-size: 14px; white-space: nowrap; border-radius: 8px; }
-html.desktop .screen.compact-menu:not(.menu-open) .menu-item span { display: inline; }
+html.desktop .screen.compact-menu:not(.menu-open) .menu-item span:not(.anonymous-badge) { display: inline; }
 html.desktop .menu-item svg { width: 18px; height: 18px; flex: 0 0 18px; }
 html.desktop .menu-item > * + * { margin-left: 12px; }
 html.desktop .menu > .menu-settings { margin-top: auto; }
@@ -94,6 +94,7 @@ html.desktop .row > * + * { margin-left: 8px; }
 html.desktop .row .num { width: 36px; flex-basis: 36px; font-size: 12px; }
 html.desktop .row .sub { font-size: 12px; }
 html.desktop .row .badge { font-size: 12px; }
+html.desktop .row .num:empty { display: none; }
 html.desktop .logo-box, html.desktop .row .logo { width: 36px; height: 36px; border-radius: 6px; }
 html.desktop .row.cat-row { font-size: 13px; }
 
@@ -218,7 +219,8 @@ html.desktop .modal h2 { font-size: 18px; }
 html.desktop .modal .hint, html.desktop .modal .warn, html.desktop .note { font-size: 12px; }
 html.desktop .field input, html.desktop .field select, html.desktop .epg-pick-input { height: 36px; font-size: 14px; }
 html.desktop .field label { font-size: 12px; margin-bottom: 4px; }
-html.desktop .field { margin: 8px 0; }
+html.desktop .field, html.desktop .field.focus { margin: 8px 0; border: 0; outline: 0; }
+html.desktop .field input, html.desktop .field select, html.desktop .epg-pick-input { border-width: 1px; }
 html.desktop .choose-list { max-height: 60vh; overflow: auto; }
 html.desktop .news-body { font-size: 14px; }
 html.desktop .numpad { grid-template-columns: repeat(3, 72px); }
@@ -235,9 +237,11 @@ html.desktop .wishlist-ch, html.desktop .wishlist-dot, html.desktop .wishlist-bt
 /* ---------- detalhe ---------- */
 html.desktop .detail-screen { padding-top: var(--title-h); }
 html.desktop .detail-screen .content { padding-top: 8px; }
+html.desktop .detail .btn.focusable { margin-bottom: 8px; }
 html.desktop .detail > * + * { margin-left: 24px; }
 html.desktop .detail .cover { width: clamp(200px, 22vw, 320px); height: clamp(300px, 33vw, 480px); }
-html.desktop .detail .info { padding: 20px 24px; border-radius: 12px; max-width: 880px; }
+html.desktop .detail .info { padding: 8px 0; background: none; border: 0; max-width: 880px; overflow: auto; }
+html.desktop .detail .info::before { content: none; }
 html.desktop .detail .meta { font-size: 13px; }
 html.desktop .detail .plot { font-size: 14px; max-height: none; margin: 12px 0 16px -10px; max-width: 70ch; }
 html.desktop .detail-badges .q-pill { font-size: 11px; padding: 2px 8px; }

@@ -280,7 +280,7 @@ export class HomeScreen extends MainScreen {
       const d = defs[ri];
       const view = new HRail<RailItem>({
         cardW: desktop ? DESKTOP_CARD_W : CARD_W,
-        cardH: desktop ? DESKTOP_CARD_W * 1.5 + 56 : CARD_H,
+        cardH: desktop ? DESKTOP_CARD_W * 1.5 + 44 : CARD_H,
         gap: desktop ? DESKTOP_GAP : GAP,
         viewportW: RAIL_W,
         render: (el, it) => {
