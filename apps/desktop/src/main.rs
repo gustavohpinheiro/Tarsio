@@ -310,20 +310,36 @@ fn playlist_argument(arguments: impl Iterator<Item = PathBuf>, folder: &Path) ->
     arguments.filter(|p| is_playlist(p)).map(|p| folder.join(p)).find(|p| p.is_file())
 }
 
-fn read_playlist(path: &Path) -> Result<Vec<u8>, String> {
+fn read_playlist(path: &Path, too_large: &str) -> Result<Vec<u8>, String> {
     let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
     if size > MAX_PLAYLIST_BYTES {
-        return Err("file too large".into());
+        return Err(too_large.into());
     }
     std::fs::read(path).map_err(|e| e.to_string())
+}
+
+fn warn(app: &AppHandle, message: String) {
+    app.dialog().message(message).title("Tarsio").kind(MessageDialogKind::Warning).show(|_| {});
+}
+
+/// Adding a list is a sensitive action, as in the page: not while a profile waits for its PIN.
+fn may_import(app: &AppHandle, shell: &Shell) -> bool {
+    let allowed = shell.engine.web_call("sensitive_allowed".into(), "[]".into()) == "b1";
+    if !allowed {
+        warn(app, texts(language(app)).locked.into());
+    }
+    allowed
 }
 
 /// Imports a playlist file chosen or dropped by the user and makes it the active source.
 fn import_playlist(app: AppHandle, path: PathBuf) {
     tauri::async_runtime::spawn_blocking(move || {
         let Some(shell) = app.try_state::<Shell>() else { return };
+        if !may_import(&app, &shell) {
+            return;
+        }
         let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("M3U").to_string();
-        let imported = read_playlist(&path)
+        let imported = read_playlist(&path, texts(language(&app)).too_large)
             .and_then(|bytes| shell.engine.add_source_m3u_bytes(name, bytes).map_err(|e| e.to_string()));
         match imported {
             Ok(id) => {
@@ -346,6 +362,9 @@ fn import_playlist(app: AppHandle, path: PathBuf) {
 }
 
 fn choose_playlist(app: &AppHandle) {
+    if app.try_state::<Shell>().is_none_or(|shell| !may_import(app, &shell)) {
+        return;
+    }
     let t = texts(language(app));
     let handle = app.clone();
     let mut dialog = app.dialog().file().add_filter(t.playlist_files, &["m3u", "m3u8"]);
@@ -690,8 +709,10 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
         }
         WindowEvent::Moved(_) => remember_geometry(window, &shell),
         WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
-            if let Some(path) = paths.iter().find(|p| is_playlist(p)) {
-                import_playlist(app.clone(), path.clone());
+            match paths.iter().find(|p| is_playlist(p)) {
+                Some(path) => import_playlist(app.clone(), path.clone()),
+                None if !paths.is_empty() => warn(app, texts(language(app)).not_a_playlist.into()),
+                None => {}
             }
         }
         WindowEvent::CloseRequested { api, .. } => {
