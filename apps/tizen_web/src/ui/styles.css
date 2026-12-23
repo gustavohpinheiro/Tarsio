@@ -1520,7 +1520,7 @@ body.theme-light {
   --accent-dim: #006780;
   --danger: #b91c1c;
   --warn: #92400e;
-  --focus-ring: #00a9db;
+  --focus-ring: #006780;
 }
 body.theme-light .field.focus input,
 body.theme-light .field.focus select,
@@ -2930,3 +2930,8 @@ body:not(.pointer) .detail .btns .btn-back { display: none; }
 /* leitura à distância: pelo menos 22px para informação e 24px para ação */
 .hero-action { font-size: 24px; }
 .topic-top, .mini-guide-row .mg-epg, .mini-guide-hint, .osd .hints, .modal .hint { font-size: 22px; }
+
+::placeholder { color: #8fa3bd; opacity: 1; }
+body.theme-light ::placeholder { color: #5b6f88; }
+body.theme-light:not(.anonymous) .primary.focus { background: #004a5c; border-color: #00c2ff; color: #fff; }
+.row .num, .mini-guide-row .mg-num { color: var(--muted); }
