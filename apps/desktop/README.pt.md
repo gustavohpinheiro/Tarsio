@@ -51,14 +51,17 @@ O workflow `Desktop packages` (manual, `.github/workflows/desktop.yml`) gera tod
 
 ## Como usar
 
-Abra uma lista pelo menu (`Ctrl+O`), arrastando um arquivo `.m3u`/`.m3u8` para a janela ou pela tela de fontes do app.
+Abra uma lista com `Ctrl+O`, arrastando um arquivo `.m3u`/`.m3u8` para a janela, pela tela de fontes do app ou pela
+tela de primeiro uso. A janela desenha a própria barra de título (sem menu; o macOS mantém o menu mínimo do sistema).
 
 | Tecla | Ação |
 | --- | --- |
-| setas, Enter, Backspace | mover, escolher, voltar (a interface é a da TV; o mouse também funciona) |
+| setas, Enter, Backspace | mover, escolher, voltar (Alt+Esquerda e o botão voltar do mouse também voltam) |
 | Espaço | tocar / pausar |
 | F, F11, duplo clique | tela cheia |
 | Esc | sair da tela cheia; fora dela, voltar |
+| Tab, Shift+Tab | passar entre os controles |
+| Ctrl+Q | fechar |
 | M, `+`, `-` | mudo e volume, durante a reprodução |
 | `[`, `]` | velocidade, em filmes e séries |
 

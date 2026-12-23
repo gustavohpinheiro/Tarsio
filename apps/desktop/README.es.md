@@ -52,15 +52,18 @@ nada.
 
 ## Uso
 
-Abra una lista desde el menú (`Ctrl+O`), arrastrando un archivo `.m3u`/`.m3u8` a la ventana o desde la pantalla de
-fuentes de la app.
+Abra una lista con `Ctrl+O`, arrastrando un archivo `.m3u`/`.m3u8` a la ventana, desde la pantalla de fuentes de la
+app o desde la pantalla de primer uso. La ventana dibuja su propia barra de título (sin menú; macOS mantiene el menú
+mínimo del sistema).
 
 | Tecla | Acción |
 | --- | --- |
-| flechas, Enter, Backspace | mover, elegir, volver (la interfaz es la de la TV; el ratón también funciona) |
+| flechas, Enter, Backspace | mover, elegir, volver (Alt+Izquierda y el botón atrás del ratón también vuelven) |
 | Espacio | reproducir / pausar |
 | F, F11, doble clic | pantalla completa |
 | Esc | salir de pantalla completa; fuera de ella, volver |
+| Tab, Shift+Tab | pasar entre los controles |
+| Ctrl+Q | salir |
 | M, `+`, `-` | silencio y volumen, durante la reproducción |
 | `[`, `]` | velocidad, en películas y series |
 

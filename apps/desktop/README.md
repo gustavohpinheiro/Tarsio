@@ -52,15 +52,17 @@ publishes nothing.
 
 ## Using it
 
-Open a playlist from the menu (`Ctrl+O`), by dragging an `.m3u`/`.m3u8` file onto the window, or from the app's
-own source screen.
+Open a playlist with `Ctrl+O`, by dragging an `.m3u`/`.m3u8` file onto the window, or from the app's own source
+screen and first-run screen. The window draws its own title bar (no menu bar; macOS keeps the minimal system menu).
 
 | Key | Action |
 | --- | --- |
-| arrows, Enter, Backspace | move, choose, go back (the interface is the TV one; the mouse works too) |
+| arrows, Enter, Backspace | move, choose, go back (Alt+Left and the mouse back button also go back) |
 | Space | play / pause |
 | F, F11, double click | full screen |
 | Esc | leave full screen, otherwise go back |
+| Tab, Shift+Tab | move between controls |
+| Ctrl+Q | quit |
 | M, `+`, `-` | mute and volume, while playing |
 | `[`, `]` | speed, for movies and series |
 
