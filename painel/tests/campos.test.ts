@@ -79,3 +79,21 @@ describe('Erros de preenchimento', () => {
     expect(ctx.root.findAll((e) => e.textContent === t('profile.need_name'))).toHaveLength(1);
   });
 });
+
+describe('Atualizar que falha', () => {
+  it('says what stays saved and offers to try again', async () => {
+    const ctx = await open();
+    state.page = 'tvs';
+    await render();
+    const relay = globalThis.fetch;
+    vi.stubGlobal('fetch', async () => new Response('{}', { status: 500 }));
+    const click = (id: string) => ctx.root.findAll((e) => e.attrs.id === id)[0].click();
+    click('refresh');
+    await new Promise((r) => setTimeout(r, 60));
+    expect(state.banner?.text).toBe(t('tv.refresh_failed'));
+    vi.stubGlobal('fetch', relay);
+    click('banner-action');
+    await new Promise((r) => setTimeout(r, 200));
+    expect(state.banner?.text).toBe(t('common.updated'));
+  });
+});

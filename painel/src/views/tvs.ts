@@ -15,7 +15,7 @@ import {
   type WasmCore,
 } from '../api';
 import { t } from '../i18n';
-import { formatDate, go, invalid, rerender, run, setBanner, state } from '../state';
+import { errorText, formatDate, go, invalid, rerender, run, setBanner, state } from '../state';
 import { button, confirmDialog, emptyState, field, h, technicalDetails } from '../ui';
 import { mascotUrl, pageHead, selectedTv } from './common';
 
@@ -151,12 +151,24 @@ export function tvsView(wasm: WasmCore, session: PanelSession): HTMLElement {
     document.getElementById('f-tv-name')?.focus?.();
   };
   const devices = session.index.devices;
-  const refresh = button(t('common.refresh'), () => {
-    void run(t('common.loading'), async () => {
-      await refreshPanelSession(wasm, session);
+  const reload = (): void => {
+    void run(t('common.loading'), async (alive) => {
+      try {
+        await refreshPanelSession(wasm, session);
+      } catch (e) {
+        if (!alive()) return;
+        const known = errorText(e);
+        state.banner = {
+          kind: 'err',
+          text: known === t('err.generic') ? t('tv.refresh_failed') : known,
+          action: { label: t('common.retry'), run: reload },
+        };
+        return;
+      }
       return t('common.updated');
     });
-  }, { icon: 'refresh', id: 'refresh' });
+  };
+  const refresh = button(t('common.refresh'), reload, { icon: 'refresh', id: 'refresh' });
   // Com o formulário aberto, a ação principal é a dele.
   const add = button(t('tv.add'), startAdding, { kind: state.addingTv ? undefined : 'primary', icon: 'plus', id: 'add-tv' });
   return h(

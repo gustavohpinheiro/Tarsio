@@ -6,7 +6,7 @@ import { announcementText } from '../announcements';
 import type { AccountDevice } from '../api';
 import { chooseLang, getLang, t, type Lang } from '../i18n';
 import { rerender, state } from '../state';
-import { emptyState, h, icon, segmented } from '../ui';
+import { button, emptyState, h, icon, segmented } from '../ui';
 
 export { mascotUrl };
 
@@ -63,11 +63,13 @@ export function banner(): HTMLElement | null {
     state.banner = null;
     rerender();
   });
+  const { kind, text, action } = state.banner;
   return h(
     'div',
-    { class: `banner ${state.banner.kind}` },
-    icon(state.banner.kind === 'ok' ? 'check' : 'alert'),
-    h('span', { class: 'banner-text', text: state.banner.text }),
+    { class: `banner ${kind}` },
+    icon(kind === 'ok' ? 'check' : 'alert'),
+    h('span', { class: 'banner-text', text }),
+    action ? button(action.label, action.run, { id: 'banner-action' }) : null,
     close
   );
 }

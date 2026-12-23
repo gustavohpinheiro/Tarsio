@@ -14,6 +14,7 @@ export type Page = 'tvs' | 'lists' | 'profiles' | 'transfer' | 'account' | 'hist
 export interface Banner {
   kind: 'ok' | 'err';
   text: string;
+  action?: { label: string; run: () => void };
 }
 
 export const state: {
