@@ -36,7 +36,7 @@ Linux, `libwebkit2gtk-4.1-dev librsvg2-dev libdbus-1-dev libxdo-dev patchelf` pa
 cd apps/tizen_web && npm ci && npm run wasm && npm run build    # a interface (defina VITE_RELAY_URL do seu servidor)
 cd ../desktop && npm ci
 npm run libmpv                  # Windows: baixa o libmpv fixado para vendor/ (SHA-256 conferido)
-cargo test                      # inclui testes com o libmpv de verdade
+cargo test                      # no Windows, inclui testes com o libmpv de verdade
 npm test                        # o script injetado, os arquivos de bloqueio, o workflow
 # macOS: python3 scripts/macos_libmpv.py fetch "$PWD/vendor/macos" e acrescente --config vendor/tauri.frameworks.json
 npm run build                   # instalador NSIS, .deb e AppImage, ou .dmg

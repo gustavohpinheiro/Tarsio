@@ -36,7 +36,7 @@ para ejecutar.
 cd apps/tizen_web && npm ci && npm run wasm && npm run build    # la interfaz (defina VITE_RELAY_URL de su servidor)
 cd ../desktop && npm ci
 npm run libmpv                  # Windows: descarga el libmpv fijado en vendor/ (SHA-256 comprobado)
-cargo test                      # incluye pruebas con el libmpv real
+cargo test                      # en Windows, incluye pruebas con el libmpv real
 npm test                        # el script inyectado, los archivos de bloqueo, el workflow
 # macOS: python3 scripts/macos_libmpv.py fetch "$PWD/vendor/macos" y añada --config vendor/tauri.frameworks.json
 npm run build                   # instalador NSIS, .deb y AppImage, o .dmg

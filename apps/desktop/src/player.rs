@@ -539,7 +539,8 @@ impl EventLoop {
     }
 }
 
-#[cfg(test)]
+// against the real libmpv: exercised on Windows only so far
+#[cfg(all(test, windows))]
 mod engine_tests;
 
 #[cfg(test)]
