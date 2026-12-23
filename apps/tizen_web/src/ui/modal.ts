@@ -17,6 +17,10 @@ export interface FormField {
   type?: 'text' | 'password' | 'number' | 'url' | 'select';
   options?: { value: string; label: string }[];
   required?: boolean;
+  /** Fica atrás de "Opções avançadas" (aberto de saída quando já preenchido). */
+  advanced?: boolean;
+  /** Aviso sob o campo, conforme o que está digitado. */
+  warn?: (value: string) => string | undefined;
 }
 
 export interface ModalBase {
@@ -223,19 +227,45 @@ export class ModalHost {
         input = inp;
       }
       inputs.push(input);
-      wraps.push(h('div', { class: 'field' }, h('label', { text: f.label + (f.required ? ' *' : '') }), input));
+      const wrap = h('div', { class: 'field' }, h('label', { text: f.label + (f.required ? ' *' : '') }), input);
+      const warn = f.warn;
+      if (warn) {
+        const line = h('div', { class: 'field-warn', text: warn(f.value ?? '') ?? '' });
+        input.addEventListener('input', () => { line.textContent = warn(input.value) ?? ''; });
+        wrap.appendChild(line);
+      }
+      wraps.push(wrap);
     }
     const submitBtn = h('span', { class: 'btn primary focusable', text: submitLabel });
     const cancelBtn = h('span', { class: 'btn focusable', text: tr('common.cancel') });
     const msg = h('div', { class: 'warn' });
-    const total = fields.length + 2; // campos + enviar + cancelar
     let idx = Math.max(0, fields.findIndex((f) => f.key === initialKey));
+    // posições do foco: os campos, enviar (n), cancelar (n + 1) e o botão das opções avançadas (n + 2)
+    const toggleAt = fields.length + 2;
+    const hasAdvanced = fields.some((f) => f.advanced);
+    let expanded = fields.some((f) => f.advanced && (!!f.value || f.key === initialKey));
+    const toggleBtn = h('span', { class: 'btn focusable form-advanced' });
+    const paintAdvanced = () => {
+      toggleBtn.textContent = tr(expanded ? 'form.advanced_hide' : 'form.advanced');
+      wraps.forEach((w, i) => { if (fields[i].advanced) w.style.display = expanded ? '' : 'none'; });
+    };
+    const basic = fields.map((_, i) => i).filter((i) => !fields[i].advanced);
+    const extra = fields.map((_, i) => i).filter((i) => fields[i].advanced);
+    const order = () => basic.concat(hasAdvanced ? [toggleAt] : [], expanded ? extra : [], [fields.length, fields.length + 1]);
+    const step = (by: number) => {
+      const list = order();
+      idx = list[Math.max(0, Math.min(list.length - 1, list.indexOf(idx) + by))];
+    };
+    const toggle = () => { expanded = !expanded; paintAdvanced(); };
     let editing = false;
     const paint = () => {
       wraps.forEach((w, i) => w.classList.toggle('focus', i === idx));
       submitBtn.classList.toggle('focus', idx === fields.length);
       cancelBtn.classList.toggle('focus', idx === fields.length + 1);
+      toggleBtn.classList.toggle('focus', idx === toggleAt);
     };
+    toggleBtn.addEventListener('mouseenter', () => { if (!editing) { idx = toggleAt; paint(); } });
+    toggleBtn.addEventListener('click', () => { idx = toggleAt; toggle(); paint(); });
     const stopEditing = () => {
       if (editing) {
         (inputs[idx] as HTMLElement).blur();
@@ -294,11 +324,14 @@ export class ModalHost {
       { class: 'modal' },
       h('h2', { text: title }),
       note ? h('div', { class: 'muted', text: note }) : null,
-      ...wraps,
+      ...basic.map((i) => wraps[i]),
+      hasAdvanced ? toggleBtn : null,
+      ...extra.map((i) => wraps[i]),
       msg,
       h('div', { class: 'btns', style: { marginTop: '18px' } }, submitBtn, cancelBtn),
       h('div', { class: 'hint', text: tr('form.hint') }),
     );
+    paintAdvanced();
     paint();
     const modal: ModalBase = {
       el,
@@ -314,12 +347,15 @@ export class ModalHost {
             stopEditing();
           } else return false; // demais teclas vão ao <input>
         }
-        if (k === 'up') idx = Math.max(0, idx - 1);
-        else if (k === 'down') idx = Math.min(total - 1, idx + 1);
+        if (k === 'up') step(-1);
+        else if (k === 'down') step(1);
         else if (k === 'left' && idx === fields.length + 1) idx -= 1;
         else if (k === 'right' && idx === fields.length) idx += 1;
         else if (k === 'ok') {
-          if (idx < fields.length) {
+          if (idx === toggleAt) {
+            toggle();
+            paint();
+          } else if (idx < fields.length) {
             const input = inputs[idx];
             if (input instanceof HTMLSelectElement) {
               const opts = Array.prototype.slice.call(input.options) as HTMLOptionElement[];

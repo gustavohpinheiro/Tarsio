@@ -2894,3 +2894,8 @@ body:not(.pointer) .detail .btns .btn-back { display: none; }
 /* linha aberta (categoria, canal na prévia): fundo e peso, sem borda */
 .row.current:not(.focus) { background: var(--raised); }
 .row.current .name { font-weight: 600; }
+/* formulário: a borda de foco é só a do campo */
+.field.focus, body.theme-light .field.focus { border-color: transparent; }
+.field-warn { color: var(--warn); font-size: 22px; margin-top: 6px; }
+.field-warn:empty { display: none; }
+.form-advanced { margin: 6px 0; }

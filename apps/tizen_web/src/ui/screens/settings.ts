@@ -60,6 +60,7 @@ import { isAndroidShell } from '../../core/net';
 import { exportPlayerPrefs, importPlayerPrefs, randomSalt, readBlobArrayBuffer, REFRESH_ON_OPEN, type Secrets } from '../../core/storage';
 import { fmtBytes, RECORDING_LIMIT_OPTIONS_MB } from '../../core/recorder';
 import type { Ctx } from '../ctx';
+import type { FormField } from '../modal';
 import { EQ_PRESETS, GAIN_STEPS, NORMALIZATIONS, type AudioPrefs } from '../../core/audio';
 import type { ModalBase } from '../modal';
 import { clear, h, ICONS } from '../dom';
@@ -127,6 +128,20 @@ const moreHint = (): HTMLElement => h('div', { class: 'settings-more', html: ICO
 
 function newId(): string {
   return 's' + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36);
+}
+
+/** Intervalo de atualização como escolha (OK troca a opção). */
+function refreshField(value: number): FormField {
+  const hours = [REFRESH_ON_OPEN, 6, 12, 24, 48, 0];
+  if (hours.indexOf(value) < 0) hours.push(value);
+  return {
+    key: 'hours', label: tr('form.refresh'), type: 'select', value: String(value),
+    options: hours.map((h) => ({ value: String(h), label: h === 0 ? tr('set.refresh_manual') : h === REFRESH_ON_OPEN ? tr('set.refresh_on_open') : tr('set.refresh_every', h) })),
+  };
+}
+
+function cleartextWarning(url: string): string | undefined {
+  return isHttp(url) ? tr('form.cleartext') : undefined;
 }
 
 function isHttp(url: string): boolean {
@@ -1411,7 +1426,9 @@ export class SettingsScreen extends MainScreen {
       ? (rec.secret_ref ? { [rec.secret_ref]: '*' } : {})
       : this.ctx.store.load<Secrets>('secrets', {});
     const hasPass = !!(rec.secret_ref && stored[rec.secret_ref]);
-    const fields = editFields(rec, hasPass, (this.ctx.prefs().altServers ?? {})[id]).map((f) => ({ key: f.key, label: tr(f.labelKey), type: f.type, value: f.value, required: f.required }));
+    const fields: FormField[] = editFields(rec, hasPass, (this.ctx.prefs().altServers ?? {})[id]).map((f) => f.key === 'hours'
+      ? refreshField(Number(f.value))
+      : { key: f.key, label: tr(f.labelKey), type: f.type, value: f.value, required: f.required, advanced: f.key === 'ua' || f.key === 'alt', warn: f.key === 'url' ? cleartextWarning : undefined });
     this.ctx.modal.form(`${tr('set.edit_source')} — ${rec.name}`, fields, tr('common.save'), (v) => {
       const r = applyEdit(rec, v, isThinShell() ? stored : this.ctx.store.load<Secrets>('secrets', {}));
       if ('error' in r) return tr(r.error);
@@ -1520,10 +1537,10 @@ export class SettingsScreen extends MainScreen {
       tr('set.add_m3u_url'),
       [
         { key: 'name', label: tr('form.name'), required: true },
-        { key: 'url', label: tr('form.url'), type: 'url', required: true },
-        { key: 'ua', label: tr('form.ua') },
-        { key: 'hours', label: tr('form.refresh'), type: 'number', value: String(REFRESH_ON_OPEN) },
-        { key: 'alt', label: tr('form.alt') },
+        { key: 'url', label: tr('form.url'), type: 'url', required: true, warn: cleartextWarning },
+        refreshField(REFRESH_ON_OPEN),
+        { key: 'ua', label: tr('form.ua'), advanced: true },
+        { key: 'alt', label: tr('form.alt'), advanced: true },
       ],
       tr('form.submit'),
       (v) => {
@@ -1544,7 +1561,6 @@ export class SettingsScreen extends MainScreen {
           refresh_hours: Number(v.hours),
         });
       },
-      isHttp('http://') ? tr('form.cleartext') : undefined,
     );
   }
 
@@ -1587,11 +1603,11 @@ export class SettingsScreen extends MainScreen {
       tr('set.add_xtream'),
       [
         { key: 'name', label: tr('form.name'), required: true },
-        { key: 'server', label: tr('form.server'), type: 'url', required: true },
+        { key: 'server', label: tr('form.server'), type: 'url', required: true, warn: cleartextWarning },
         { key: 'user', label: tr('form.user'), required: true },
         { key: 'pass', label: tr('form.pass'), type: 'password', required: true },
-        { key: 'hours', label: tr('form.refresh'), type: 'number', value: String(REFRESH_ON_OPEN) },
-        { key: 'alt', label: tr('form.alt') },
+        refreshField(REFRESH_ON_OPEN),
+        { key: 'alt', label: tr('form.alt'), advanced: true },
       ],
       tr('form.submit'),
       (v) => {
