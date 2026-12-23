@@ -84,7 +84,7 @@ export const TEXTS: Record<string, [string, string, string]> = {
   'tv.empty_title': ['Nenhuma TV ainda', 'No TVs yet', 'Aún no hay TVs'],
   'tv.empty': ['Adicione uma TV para preparar as listas, ou entre com esta conta no app da TV.', 'Add a TV to prepare its playlists, or sign in with this account on the TV app.', 'Añade una TV para preparar sus listas, o entra con esta cuenta en la app de la TV.'],
   'tv.waiting': ['Aguardando a TV', 'Waiting for the TV', 'Esperando la TV'],
-  'tv.linked': ['Conectada', 'Connected', 'Conectada'],
+  'tv.synced': ['Sincronizada {0}', 'Synced {0}', 'Sincronizada {0}'],
   'tv.updated': ['Atualizada em {0}', 'Updated {0}', 'Actualizada el {0}'],
   'tv.not_linked': ['Ainda não foi ligada a uma TV', 'Not linked to a TV yet', 'Aún no está vinculada a una TV'],
   'tv.counts_lists_one': ['1 lista', '1 playlist', '1 lista'],

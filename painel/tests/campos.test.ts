@@ -10,6 +10,7 @@ import { setLang, t } from '../src/i18n';
 import { render, setWasmForTest, state } from '../src/main';
 import { clearFieldErrors, resetSession, type Page } from '../src/state';
 import { MockEl } from './fake-dom';
+import { syncedAgo } from '../src/views/tvs';
 import { makeRelayBackend } from './relay-backend';
 
 const { Engine } = createRequire(import.meta.url)('./wasm-node/iptv_wasm.js');
@@ -95,5 +96,14 @@ describe('Atualizar que falha', () => {
     click('banner-action');
     await new Promise((r) => setTimeout(r, 200));
     expect(state.banner?.text).toBe(t('common.updated'));
+  });
+});
+
+describe('Sincronização da TV', () => {
+  it('says how long ago the TV last synced, in the panel language', () => {
+    setLang('pt');
+    expect(syncedAgo(1000, 1000 + 2 * 86400 + 60)).toBe('Sincronizada há 2 dias');
+    setLang('en');
+    expect(syncedAgo(1000, 1000 + 3 * 3600)).toBe('Synced 3 hours ago');
   });
 });

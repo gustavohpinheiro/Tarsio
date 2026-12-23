@@ -14,10 +14,21 @@ import {
   type PanelSession,
   type WasmCore,
 } from '../api';
-import { t } from '../i18n';
+import { getLang, t } from '../i18n';
 import { errorText, formatDate, go, invalid, rerender, run, setBanner, state } from '../state';
 import { button, confirmDialog, emptyState, field, h, technicalDetails } from '../ui';
 import { mascotUrl, pageHead, selectedTv } from './common';
+
+/** Sincronização até há este tempo conta como recente (ponto verde). */
+const RECENT_SYNC_SECONDS = 3600;
+
+/** "Sincronizada há 2 dias", no idioma do painel. */
+export function syncedAgo(at: number, now = Math.floor(Date.now() / 1000)): string {
+  const seconds = Math.max(0, now - at);
+  const [value, unit]: [number, Intl.RelativeTimeFormatUnit] =
+    seconds < 60 ? [0, 'second'] : seconds < 3600 ? [seconds / 60, 'minute'] : seconds < 86400 ? [seconds / 3600, 'hour'] : [seconds / 86400, 'day'];
+  return t('tv.synced', new Intl.RelativeTimeFormat(getLang(), { numeric: seconds < 60 ? 'auto' : 'always' }).format(-Math.floor(value), unit));
+}
 
 const count = (n: number, key: string): string => (n === 1 ? t(`${key}_one`) : t(key, n));
 
@@ -70,7 +81,10 @@ function tvCard(wasm: WasmCore, session: PanelSession, dev: AccountDevice): HTML
     h(
       'div',
       { class: 'tv-info' },
-      h('div', { class: 'tv-title' }, h('h2', { text: dev.name }), h('span', { class: waiting ? 'status wait' : 'status', text: waiting ? t('tv.waiting') : t('tv.linked') })),
+      h('div', { class: 'tv-title' }, h('h2', { text: dev.name }), h('span', {
+        class: waiting ? 'status wait' : Date.now() / 1000 - dev.last_sync_at <= RECENT_SYNC_SECONDS ? 'status' : 'status old',
+        text: waiting ? t('tv.waiting') : syncedAgo(dev.last_sync_at),
+      })),
       h('p', { text: unreadable ? t('tv.unreadable') : `${count(lists, 'tv.counts_lists')} · ${count(profiles, 'tv.counts_profiles')}` }),
       h('p', { class: 'muted small', text: waiting ? t('tv.not_linked') : t('tv.updated', formatDate(updated)) })
     ),
