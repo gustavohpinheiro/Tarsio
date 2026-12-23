@@ -692,7 +692,7 @@ export class DetailScreen implements Screen {
       render: (el, it) => {
         el.style.width = '226px'; el.style.height = '408px';
         if (!it) { el.textContent = ''; return; }
-        fillCard(el, cardOfItem(it, this.ctx.resume), { w: 226, imgH: 336 });
+        fillCard(el, cardOfItem(it, this.ctx.resume), { w: 226, imgH: 328 });
       },
       onHover: i => grid.setFocus(i, false),
       onPick: i => { grid.setFocus(i, false); this.openActorItem(i); },

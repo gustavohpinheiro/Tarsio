@@ -1122,7 +1122,7 @@ body.pointer .poster:hover .card-x {
   transition: transform 0.18s ease;
 }
 .rail-block {
-  height: 374px;
+  height: 382px;
   box-sizing: border-box;
 }
 .rail-title {
@@ -1155,7 +1155,7 @@ body.pointer .poster:hover .card-x {
 .skel-card {
   flex: none;
   width: 152px;
-  height: 292px;
+  height: 308px;
   border-radius: var(--radius);
   background: var(--panel);
   animation: skpulse 1.4s ease-in-out infinite;
@@ -2875,8 +2875,6 @@ body.theme-light .setting.focus { border-color: var(--focus-ring); }
 .detail .info { padding: 0; background: transparent; border: 0; box-shadow: none; }
 .btn svg { width: 26px; height: 26px; flex: none; }
 body.pointer .osd .hints { display: none; }
-/* nas fileiras o título usa as duas linhas da legenda quando não há subtítulo */
-.hrail-track .pc-cap.wrap { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; padding-top: 6px; line-height: 1.15; max-height: 56px; }
 /* a prévia é sempre preta: o texto dela não segue o tema claro */
 body.theme-light .preview .ph { color: #b0bac5; }
 /* no modo anônimo o selo toma o lugar do nome do perfil: os dois não cabem no menu */
@@ -2907,8 +2905,9 @@ body:not(.pointer) .detail .btns .btn-back { display: none; }
 .hero-bg:not(.has-art)::before { content: ''; position: absolute; right: 0; bottom: 0; width: 200px; height: 200px; background: url('../assets/brand/cover-peek.svg') right bottom / contain no-repeat; }
 
 /* grade: título em até duas linhas com o ano embaixo, sem mudar a altura do cartão */
-.poster.pcard .pc-cap, .hrail-track .pcard .pc-cap { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; padding-top: 4px; font-size: 20px; line-height: 23px; max-height: 50px; }
-.poster.pcard .pc-sub, .hrail-track .pcard .pc-sub { line-height: 22px; }
+/* a última linha do título precisa de altura para as hastes das letras, e o ano de um respiro */
+.poster.pcard .pc-cap, .hrail-track .pcard .pc-cap { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; padding-top: 2px; font-size: 20px; line-height: 24px; max-height: 48px; }
+.poster.pcard .pc-sub, .hrail-track .pcard .pc-sub { margin-top: 2px; line-height: 22px; }
 
 /* nas fileiras e grades os olhos do társio são só assinatura; no detalhe ficam inteiros */
 .pcard .cover-ph.peek::after { opacity: .45; }
@@ -2947,9 +2946,6 @@ body.theme-light:not(.anonymous) .primary.focus { background: #004a5c; border-co
 
 .modal .modal-body { margin: 0 0 22px; font-size: 26px; line-height: 1.45; color: var(--muted); }
 .settings-column { border-radius: 12px; }
-
-/* legenda justa nas fileiras e grades: duas linhas de título e o ano cabem dentro do cartão */
-.poster.pcard .pc-cap, .hrail-track .pcard .pc-cap { padding-top: 2px; line-height: 21px; max-height: 42px; }
 
 /* logos ficam sobre a superfície da paleta, não sobre preto */
 .pc-img.logo, body.theme-light .pc-img.logo { background: var(--raised); }

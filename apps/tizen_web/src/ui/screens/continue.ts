@@ -46,7 +46,7 @@ export class ContinueScreen extends MainScreen {
         }
         const item = resolveContinueItem(this.ctx.core, e);
         const card = cardOfContinue(e, item, this.ctx.resume);
-        fillCard(el, card, { w: CELL_W - 24, imgH: 336 });
+        fillCard(el, card, { w: CELL_W - 24, imgH: 328 });
         el.appendChild(h('span', { class: card.toggle ? 'card-x card-x-paired' : 'card-x', text: '✕', attrs: { title: tr('cont.remove') } }));
         if (item) {
           el.appendChild(h('span', { class: card.toggle ? 'card-i card-i-paired' : 'card-i', text: 'i', attrs: { title: tr('cont.details') } }));

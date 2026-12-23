@@ -47,7 +47,7 @@ export class FavoritesScreen extends MainScreen {
           el.textContent = '';
           return;
         }
-        fillCard(el, cardOfItem(it, this.ctx.resume), { w: CELL_W - 24, imgH: 336 });
+        fillCard(el, cardOfItem(it, this.ctx.resume), { w: CELL_W - 24, imgH: 328 });
         if (this.selecting) el.appendChild(h('span', { class: 'badge', text: this.selected.has(it.id) ? '✓' : '○' }));
       },
       onHover: (i) => {

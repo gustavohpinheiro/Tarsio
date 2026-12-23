@@ -109,7 +109,7 @@ export class SearchScreen extends MainScreen {
           el.textContent = '';
           return;
         }
-        fillCard(el, searchCard(it, cardOfItem(it, this.ctx.resume)), { w: CELL_W - 24, imgH: 336 });
+        fillCard(el, searchCard(it, cardOfItem(it, this.ctx.resume)), { w: CELL_W - 24, imgH: 328 });
       },
       onHover: (i) => {
         this.enterContent();
