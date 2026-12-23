@@ -223,6 +223,11 @@ fn is_playlist(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("m3u") || e.eq_ignore_ascii_case("m3u8"))
 }
 
+/// The first playlist file among command line arguments given in `folder`.
+fn playlist_argument(arguments: impl Iterator<Item = PathBuf>, folder: &Path) -> Option<PathBuf> {
+    arguments.filter(|p| is_playlist(p)).map(|p| folder.join(p)).find(|p| p.is_file())
+}
+
 fn read_playlist(path: &Path) -> Result<Vec<u8>, String> {
     let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
     if size > MAX_PLAYLIST_BYTES {
@@ -518,7 +523,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             .show(|_| {});
     }
     // "open with" or a path on the command line
-    if let Some(path) = std::env::args_os().skip(1).map(PathBuf::from).find(|p| is_playlist(p) && p.is_file()) {
+    let arguments = std::env::args_os().skip(1).map(PathBuf::from);
+    if let Some(path) = playlist_argument(arguments, Path::new("")) {
         import_playlist(handle, path);
     }
     Ok(())
@@ -556,12 +562,13 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
 fn main() {
     let result = tauri::Builder::default()
         // one instance: two would share the database and could open two streams
-        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, folder| {
             if let Some(window) = app.get_webview_window(WINDOW) {
                 let _ = window.unminimize();
                 let _ = window.set_focus();
             }
-            if let Some(path) = args.iter().skip(1).map(PathBuf::from).find(|p| is_playlist(p) && p.is_file()) {
+            // relative to the folder the second instance was started in
+            if let Some(path) = playlist_argument(args.iter().skip(1).map(PathBuf::from), Path::new(&folder)) {
                 import_playlist(app.clone(), path);
             }
         }))
@@ -603,6 +610,17 @@ mod tests {
         assert_eq!(remember_size(&last, read), Some((800, 600)));
         assert_eq!(remember_size(&last, || Some((0, 0))), Some((800, 600)));
         assert_eq!(remember_size(&Mutex::new((0, 0)), || None), None);
+    }
+
+    #[test]
+    fn a_relative_playlist_argument_is_found_in_the_folder_it_was_given_in() {
+        let folder = std::env::temp_dir().join(format!("tarsio-args-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("folder");
+        std::fs::write(folder.join("list.m3u"), "#EXTM3U").expect("file");
+        let arguments = || ["--flag", "missing.m3u", "list.m3u"].map(PathBuf::from).into_iter();
+        assert_eq!(playlist_argument(arguments(), &folder), Some(folder.join("list.m3u")));
+        assert_eq!(playlist_argument(arguments(), Path::new("")), None);
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]
