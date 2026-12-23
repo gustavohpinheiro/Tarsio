@@ -1199,15 +1199,18 @@ export class App implements Ctx {
     this.refresh();
   }
 
-  go(route: Route): void {
+  private settingsSection?: string;
+
+  go(route: Route, section?: string): void {
     if (route === 'settings' && !this.core.raw.sensitive_allowed()) {
       this.modal.pin(tr('set.pin_unlock'), pin => {
         const ok = this.unlockPin(pin);
         if (!ok) return tr('set.pin_wrong');
-        this.go(route);
+        this.go(route, section);
       }, 4, 8);
       return;
     }
+    this.settingsSection = section;
     const generation = ++this.navigationGeneration;
     this.detailPending = false;
     this.navigationOverlay?.remove();
@@ -2219,7 +2222,8 @@ export class App implements Ctx {
         s = new SearchScreen(this);
         break;
       case 'settings':
-        s = new SettingsScreen(this);
+        s = new SettingsScreen(this, this.settingsSection);
+        this.settingsSection = undefined;
         break;
       case 'player':
         s = this.playerScreen ?? (this.playerScreen = new PlayerScreen(this));

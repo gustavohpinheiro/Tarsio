@@ -2924,3 +2924,5 @@ body:not(.pointer) .detail .btns .btn-back { display: none; }
 .guide-row.vcell.focus { background: var(--panel); }
 
 .note.note-title { color: var(--text); font-size: 24px; font-weight: 600; }
+
+.empty-state > .btn { margin-top: 24px; }

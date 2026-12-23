@@ -295,7 +295,7 @@ export class SettingsScreen extends MainScreen {
   private recStorages: import('../../types').RecordingStorageRoot[] = [];
   private recSummaryText = '';
 
-  constructor(ctx: Ctx, section?: SectionId) {
+  constructor(ctx: Ctx, section?: string) {
     super(ctx, 'settings');
     if (section) this.secIdx = Math.max(0, SECTIONS.findIndex((s) => s.id === section));
     const list = this.list;
@@ -327,6 +327,11 @@ export class SettingsScreen extends MainScreen {
     this.content.appendChild(h('h1', { text: tr('nav.settings') }));
     this.content.appendChild(h('div', { class: 'cols settings-cols' }, h('div', { class: 'settings-column', style: { width: '420px' } }, list, h('div', { class: 'settings-track' }, this.sectionThumb), moreHint()), h('div', { class: 'settings-column', style: { flex: '1', minWidth: '0' } }, this.panel, h('div', { class: 'settings-track' }, this.rowThumb), moreHint())));
     this.buildRows();
+    // quem chegou por um atalho já quer mexer na seção, não escolhê-la
+    if (section && this.rows.some((r) => r.run)) {
+      this.area = 'rows';
+      this.rowIdx = entryRow(this.rows);
+    }
     this.paint();
   }
 
