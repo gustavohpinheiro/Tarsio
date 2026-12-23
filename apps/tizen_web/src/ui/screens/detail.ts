@@ -333,7 +333,7 @@ export class DetailScreen implements Screen {
   private makeBtnEl(b: DetailButton): HTMLElement {
     const el = b.iconOnly
       // só o ícone: o nome aparece sob o botão em foco, fora do fluxo, sem mover os vizinhos
-      ? h('span', { class: 'btn focusable icon-only' + (b.on ? ' on' : ''), attrs: { role: 'button', 'aria-label': b.label, 'aria-pressed': String(!!b.on) } },
+      ? h('span', { class: 'btn focusable icon-only' + (b.on ? ' on' : ''), attrs: { role: 'button', 'aria-label': b.label.replace('✓ ', ''), 'aria-pressed': String(!!b.on) } },
         h('span', { class: 'btn-tip', text: b.label }))
       : h('span', { class: 'btn focusable' + (b.primary ? ' primary' : ''), text: b.label });
     if (b.icon) el.insertBefore(h('span', { html: ICONS[b.icon], attrs: { 'aria-hidden': 'true' } }), el.firstChild);
