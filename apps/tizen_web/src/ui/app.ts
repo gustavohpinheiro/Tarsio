@@ -75,7 +75,7 @@ import { Announcements, ANNOUNCEMENTS_TIMEOUT_MS, DEFAULT_ANNOUNCEMENTS_URL, MAX
 import { showAnnouncement } from './announcement-modal';
 import { isVideoFilter } from '../core/video-filter';
 import { TvRelay, allowRelayMessage, relayAccount, relayKey, relayText } from '../core/relay';
-import { markAccountDirty } from '../core/account';
+import { bindAccountDeletions, markAccountDirty } from '../core/account';
 import { base64url, randomBytes } from '../../../relay/public/protocol.js';
 import type { Secrets } from '../core/storage';
 
@@ -617,6 +617,8 @@ export class App implements Ctx {
     // curtidas do formato antigo (sem data) passam a envelhecer a partir de agora
     if (!thin && this.userWritable && core.raw.stamp_undated_votes?.(this.nowSec())) this.persistUser();
     this.migrateAudio(thin);
+    // sem conta conectada o núcleo não registra exclusões
+    bindAccountDeletions(core.raw, this.store);
     const activeProfile = (JSON.parse(core.raw.profiles()) as { active: string }).active;
     this.resume.setProfile(activeProfile);
     if (!thin) this.seedCacheHistory(activeProfile);

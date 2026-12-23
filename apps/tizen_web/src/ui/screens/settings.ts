@@ -2386,7 +2386,9 @@ export class SettingsScreen extends MainScreen {
             });
             this.refresh();
             await this.showRecoveryCodeMandatoryModal(created.recovery_code);
-            this.ctx.toast(tr('account.created_ok'));
+            // grava a identidade dos perfis que acabou de subir
+            this.ctx.withSuppressedAccountDirty?.(() => this.ctx.persistUser());
+            this.ctx.toast(tr(created.session_saved ? 'account.created_ok' : 'account.not_saved'));
           } catch (e) {
             this.ctx.toast(this.accountErrorText(e));
           }
@@ -2613,6 +2615,8 @@ export class SettingsScreen extends MainScreen {
         this.refresh();
         return;
       }
+      // o núcleo pode ter dado identidade a perfis ao montar a gaveta
+      this.ctx.withSuppressedAccountDirty?.(() => this.ctx.persistUser());
       if (outcome.kind === 'in_sync') {
         this.ctx.toast(tr('account.in_sync'));
         this.refresh();
@@ -2649,9 +2653,11 @@ export class SettingsScreen extends MainScreen {
         if (d.has_pin) text = tr('account.del_pin', text);
         return text;
       };
-      const apply = (choice: DeletionChoice = removable.length > 0 ? 'delete' : 'defer'): void => {
+      const apply = async (choice: DeletionChoice = removable.length > 0 ? 'delete' : 'defer'): Promise<void> => {
         this.ctx.modal.closeTop();
         try {
+          // como na exclusão manual, a gravação em andamento de um perfil que sai é encerrada antes
+          if (choice === 'delete' && removable.some((d) => d.kind === 'profile')) await this.ctx.recorder?.stopForProfileRemoval();
           const applied = applyConfirmedDrawer(
             this.ctx.core.raw,
             this.ctx.store,
@@ -2660,7 +2666,8 @@ export class SettingsScreen extends MainScreen {
             outcome.remoteClock,
             pin,
             choice,
-            this.isPlaying()
+            this.isPlaying(),
+            removable
           );
           if (applied.secrets && Object.keys(applied.secrets).length > 0) {
             const cur = this.ctx.store.load<Secrets>('secrets', {});
@@ -2686,12 +2693,12 @@ export class SettingsScreen extends MainScreen {
           this.ctx.toast(this.accountErrorText(e));
         }
       };
-      yesBtn.addEventListener('click', () => apply());
+      yesBtn.addEventListener('click', () => void apply());
       noBtn.addEventListener('click', () => this.ctx.modal.closeTop());
       const buttons = [yesBtn, noBtn];
       if (removable.length > 0) {
         const keepBtn = h('span', { class: 'btn focusable', text: tr('account.del_keep') });
-        keepBtn.addEventListener('click', () => apply('keep'));
+        keepBtn.addEventListener('click', () => void apply('keep'));
         buttons.push(keepBtn);
       }
       // Quem nunca sincronizou pode recusar de vez, sem ouvir a mesma pergunta a cada sincronização.
@@ -2854,7 +2861,9 @@ export class SettingsScreen extends MainScreen {
             ack(true);
             this.ctx.refresh();
             await this.showRecoveryCodeMandatoryModal(created.recovery_code);
-            this.ctx.toast(tr('account.created_ok'));
+            // grava a identidade dos perfis que acabou de subir
+            this.ctx.withSuppressedAccountDirty?.(() => this.ctx.persistUser());
+            this.ctx.toast(tr(created.session_saved ? 'account.created_ok' : 'account.not_saved'));
           } catch (e) {
             const msg = e instanceof Error ? e.message : String(e);
             ack(false, msg === 'account.invalid_cred' ? 'invalid_cred' : 'rejected');

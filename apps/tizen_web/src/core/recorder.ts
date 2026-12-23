@@ -1007,11 +1007,14 @@ export class RecordingController {
     if (this.active) await this.stopRecording('stopped', 'access_changed');
   }
 
-  async cleanupProfileFiles(profileId: string, onRemoveCore: () => void): Promise<boolean> {
+  /** Antes de apagar um perfil (aqui ou pela conta): encerra a gravação em andamento. */
+  async stopForProfileRemoval(): Promise<void> {
     this.accessEpoch++;
-    if (this.active) {
-      await this.stopRecording('stopped', 'profile_removed');
-    }
+    if (this.active) await this.stopRecording('stopped', 'profile_removed');
+  }
+
+  async cleanupProfileFiles(profileId: string, onRemoveCore: () => void): Promise<boolean> {
+    await this.stopForProfileRemoval();
     const rawPaths = this.d.core.raw.recording_paths_for_profile?.(profileId);
     const paths = rawPaths ? (JSON.parse(rawPaths) as string[]) : [];
     for (const p of paths) {

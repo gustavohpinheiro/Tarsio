@@ -394,18 +394,31 @@ describe('TV preparada pelo painel', () => {
 
   const settingsOf = (effects: unknown[]) => (effects as { type: string; settings?: any }[]).filter(e => e.type === 'persist_settings').pop()!.settings;
 
+  it('cofre que falha ao criar a conta ainda entrega o código de recuperação e avisa', async () => {
+    const srv = makeFakeRelayServer();
+    vi.stubGlobal('fetch', srv.fetchMock);
+    const tv = makeEngine() as any;
+    let tries = 0;
+    tv.account_session_commit = () => { tries++; throw new Error('cofre'); };
+    const created = await createTvAccount(tv, new Store(new MemoryKV()), RELAY, 'ana', PASSWORD, 'Sala', '{}', '');
+    expect(tries).toBe(2);
+    expect(created.session_saved).toBe(false);
+    expect(created.recovery_code.length).toBeGreaterThan(20);
+  });
+
   describe('exclusões pedidas pelo painel e feitas na TV', () => {
     type Drawer = {
       logical_clock: number;
       config: { sources: { id: string; name: string }[] };
       profiles: { id: string; name: string; child: boolean }[];
-      deletions?: { kind: string; id: string; name: string; at: number; item?: unknown }[];
+      deletions?: { kind: string; id: string; gid?: string; name: string; at: number; waiting?: boolean; item?: unknown }[];
     };
 
     /** TV que já recebeu a lista preparada, e o painel mexendo na gaveta dela pelo servidor. */
     async function synced() {
       const t = await prepare();
       const { tv, store, unlocked } = await join(t.deviceId);
+      tv.account_deletions_bind(t.deviceId);
       const key = `${t.created.account_id}:${t.deviceId}`;
       const sync = () => syncTvAccountNow(tv, store, RELAY, '{}', '');
       const first = await sync();
@@ -426,12 +439,14 @@ describe('TV preparada pelo painel', () => {
         const list = kind === 'source' ? d.config.sources : d.profiles;
         const item = list.find((i) => i.id === id)!;
         list.splice(list.indexOf(item), 1);
-        d.deletions = [...(d.deletions || []), { kind, id, name: item.name, at: Math.floor(Date.now() / 1000), item }];
+        const gid = (item as { gid?: string }).gid;
+        d.deletions = [...(d.deletions || []), { kind, id, gid, name: item.name, at: Math.floor(Date.now() / 1000), waiting: true, item }];
       });
       const apply = async (choice?: 'delete' | 'keep' | 'defer', playing = false) => {
         const outcome = await sync();
         if (outcome.kind !== 'confirm_apply') throw new Error(outcome.kind);
-        const applied = applyConfirmedDrawer(tv, store, outcome.blobB64, outcome.remoteVersion, outcome.remoteClock, '', choice, playing);
+        const applied = applyConfirmedDrawer(tv, store, outcome.blobB64, outcome.remoteVersion, outcome.remoteClock, '', choice, playing,
+          outcome.summary.deletions);
         return { outcome, applied };
       };
       const sourceIds = () => (JSON.parse(tv.sources_json()) as { id: string }[]).map((s) => s.id);
@@ -439,7 +454,7 @@ describe('TV preparada pelo painel', () => {
       // grava o estado da TV na conta, como na primeira sincronização de um aparelho novo
       markAccountDirty(tv, store);
       expect((await sync()).kind).toBe('pushed');
-      return { t, tv, store, sync, apply, remote, panelSaves, panelDeletes, sourceIds, profileNames };
+      return { t, tv, store, unlocked, sync, apply, remote, panelSaves, panelDeletes, sourceIds, profileNames };
     }
 
     it('só apaga depois do OK e confirma para a conta', async () => {
@@ -500,6 +515,54 @@ describe('TV preparada pelo painel', () => {
       expect(s.remote().deletions).toMatchObject([{ kind: 'source', id: 'p1', name: 'Canais' }]);
     });
 
+    it('sair, apagar e entrar de novo não esvazia a conta', async () => {
+      const s = await synced();
+      signOutTvAccount(s.tv, s.store, '');
+      s.tv.dispatch(JSON.stringify({ type: 'remove_source', id: 'p1' }));
+      const unlocked = await unlockTvAccountPassword(s.tv, RELAY, 'ana', PASSWORD, '');
+      await finishTvSignInDevice(s.tv, s.store, RELAY, unlocked, s.t.deviceId, 'Quarto', '');
+      const { applied } = await s.apply();
+      expect(applied.publish).toBe(false);
+      expect(s.sourceIds()).toEqual(['p1']);
+      expect(s.remote().config.sources.map((x) => x.id)).toEqual(['p1']);
+    });
+
+    it('trocar de conta com um pedido pendente esquece o pedido', async () => {
+      const s = await synced();
+      s.panelDeletes('source', 'p1');
+      await s.apply('delete', true);
+      signOutTvAccount(s.tv, s.store, '');
+      await createTvAccount(s.tv, s.store, RELAY, 'bia', 'nuvem barco folha vento', 'Sala', '{}', '');
+      expect((await syncTvAccountNow(s.tv, s.store, RELAY, '{}', '')).kind).toBe('in_sync');
+      expect(s.sourceIds()).toEqual(['p1']);
+    });
+
+    it('relógio da TV muito adiantado não descarta o pedido', async () => {
+      const s = await synced();
+      s.panelDeletes('source', 'p1');
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 200 * 86400_000 });
+      try {
+        const { outcome } = await s.apply('delete');
+        expect(outcome.summary.deletions).toMatchObject([{ id: 'p1' }]);
+        expect(s.sourceIds()).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('a demonstração recriada com o mesmo id não é apagada pela marca antiga', async () => {
+      const s = await synced();
+      s.panelDeletes('source', 'p1');
+      const stale = s.remote();
+      await s.apply('delete');
+      expect((await s.sync()).kind).toBe('pushed');
+      s.tv.dispatch(JSON.stringify({ type: 'add_source', source: { id: 'p1', name: 'Canais', kind: 'm3u_url', url: 'https://tv.invalid/a.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: 24 } }));
+      s.panelSaves(() => {}, stale);
+      const outcome = await s.sync();
+      if (outcome.kind === 'confirm_apply') expect(outcome.summary.deletions).toEqual([]);
+      expect(s.sourceIds()).toEqual(['p1']);
+    });
+
     it('perfil: exige o PIN principal, destaca o infantil e nunca apaga o principal nem o ativo', async () => {
       const s = await synced();
       s.tv.add_profile('kid', 'Kid');
@@ -518,7 +581,8 @@ describe('TV preparada pelo painel', () => {
 
       s.tv.set_pin('1111', 'x');
       s.tv.set_profile_pin('default', '1111', '2222', false);
-      const run = (pin: string) => applyConfirmedDrawer(s.tv, s.store, outcome.blobB64, outcome.remoteVersion, outcome.remoteClock, pin, 'delete');
+      const run = (pin: string) => applyConfirmedDrawer(s.tv, s.store, outcome.blobB64, outcome.remoteVersion, outcome.remoteClock, pin, 'delete', false,
+        outcome.summary.deletions);
       expect(() => run('')).toThrow();
       expect(s.profileNames()).toContain('Kid');
       expect(run('2222').deletedProfiles).toEqual(['kid']);

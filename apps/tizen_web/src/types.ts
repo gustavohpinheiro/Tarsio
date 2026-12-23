@@ -797,6 +797,7 @@ export interface EngineApi {
   account_tv_preview_drawer?(dekB64: string, drawerId: string, blobB64: string, pin?: string): string;
   account_tv_apply_drawer?(dekB64: string, drawerId: string, blobB64: string, pin?: string, deletions?: string): string;
   account_deletions_published?(): void;
+  account_deletions_bind?(owner: string): void;
   account_tv_rewrap_password?(envelopeJson: string, dekB64: string, newUsername: string, newPassword: string, pin?: string): string;
   account_tv_rotate_recovery?(envelopeJson: string, dekB64: string, pin?: string): string;
   t(key: string): string;

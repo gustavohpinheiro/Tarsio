@@ -3820,17 +3820,21 @@ impl Engine {
     /// O servidor aceitou a gravação: a conta criada ou o aparelho vinculado entram no cofre.
     pub(crate) fn account_session_commit(&self, pin: &str) -> Res<()> {
         self.authorize_main_profile_pin(pin)?;
-        match lock(&self.pending_account).take() {
-            Some(PendingAccount::Created(v)) => self.save_account_vault(&v),
+        // a pendência só sai depois de gravada: se o cofre falhar, dá para repetir
+        let mut pending = lock(&self.pending_account);
+        match pending.as_ref() {
+            Some(PendingAccount::Created(v)) => self.save_account_vault(v)?,
             Some(PendingAccount::Device { id, name }) => {
                 let mut v = self.load_account_vault()?.ok_or_else(|| FfiError::Invalid { detail: "conta não conectada".into() })?;
-                v.device_id = id;
-                v.device_name = name;
+                v.device_id = id.clone();
+                v.device_name = name.clone();
                 v.logical_clock = v.logical_clock.max(1);
-                self.save_account_vault(&v)
+                self.save_account_vault(&v)?;
             }
-            None => Ok(()),
+            None => {}
         }
+        *pending = None;
+        Ok(())
     }
 
     pub(crate) fn account_session_clear(&self, pin: &str) -> Res<bool> {
@@ -4865,10 +4869,14 @@ mod account_vault_tests {
     }
 
     #[derive(Default)]
-    struct Secrets(std::sync::Mutex<std::collections::HashMap<String, String>>);
+    struct Secrets(std::sync::Mutex<std::collections::HashMap<String, String>>, std::sync::atomic::AtomicBool);
 
     impl super::SecretStore for Secrets {
         fn set(&self, key: String, secret: String) -> bool {
+            // falha uma vez quando pedido
+            if self.1.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                return false;
+            }
             self.0.lock().unwrap().insert(key, secret);
             true
         }
@@ -4971,6 +4979,19 @@ mod account_vault_tests {
         assert_eq!(apply(serde_json::json!({})), 1);
         assert_eq!(apply(serde_json::json!({"favorites": []})), 1);
         assert_eq!(apply(serde_json::json!({"favorites_cleared": true})), 0);
+    }
+
+    #[test]
+    fn falha_do_cofre_mantem_a_conta_pendente_para_repetir() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = std::sync::Arc::new(Secrets::default());
+        let eng = super::Engine::new(dir.path().to_string_lossy().into_owned(), secrets.clone(), "Teste".into()).unwrap();
+        eng.account_tv_create_json("ana", "casa verde lago frio", "Sala", 1, "").unwrap();
+        secrets.1.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(eng.account_session_commit("").is_err());
+        assert!(!eng.account_has_session());
+        eng.account_session_commit("").unwrap();
+        assert!(eng.account_has_session());
     }
 
     const DEK: [u8; 32] = [7u8; 32];
