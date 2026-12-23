@@ -22,9 +22,13 @@ use serde::{Deserialize, Serialize};
 const MAX_DESC_CHARS: usize = 240;
 
 /// Programmes one guide source may keep on a TV. With the description cut at 240 characters a programme takes about
-/// 430 bytes of wasm memory (measured), so this is about 90 MB, and twice that while the previous guide is still
-/// loaded: what a 1 GB set can give. It still fits 2,500 channels with a programme an hour over the 78-hour window.
+/// 380 bytes of wasm memory (measured), so this is about 75 MB, and 150 MB at the peak of a refresh with the previous
+/// guide still loaded: what a 1 GB set can give. 1,700 channels of 40-minute programmes fit the whole 78-hour window;
+/// a guide that does not fit keeps every channel and a shorter future instead.
 const MAX_GUIDE_PROGRAMMES: u64 = 200_000;
+
+/// Futures tried, longest first, when the programmes of the requested window do not fit.
+const SHORTER_HORIZONS_SECS: [i64; 2] = [36 * 3600, 18 * 3600];
 
 fn truncate_chars(s: &mut String, max_chars: usize) {
     if let Some((i, _)) = s.char_indices().nth(max_chars) {
@@ -44,6 +48,8 @@ pub struct ImportStats {
     pub matched: usize,
     pub skipped_invalid: u64,
     pub incomplete: bool,
+    /// Seconds of future kept, when the guide had to be shortened to fit.
+    pub horizon_secs: Option<i64>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -170,6 +176,10 @@ pub struct GuideSourceJob {
     eff_from: i64,
     eff_to: i64,
     now: i64,
+    offset_secs: i64,
+    horizon_secs: Option<i64>,
+    /// A stored window was accepted when it was built: reading it back is never limited.
+    adopting: bool,
     programmes: u64,
     kept: u64,
     skipped_invalid: u64,
@@ -224,6 +234,9 @@ impl GuideSourceJob {
             eff_from,
             eff_to,
             now,
+            offset_secs,
+            horizon_secs: None,
+            adopting: false,
             programmes: 0,
             kept: 0,
             skipped_invalid: 0,
@@ -262,6 +275,7 @@ impl GuideSourceJob {
 
     pub fn adopt_page(&mut self, json: &str) -> Result<(), String> {
         let page: Vec<GuidePageItem> = serde_json::from_str(json).map_err(|_| epg_err::INVALID_XML.to_string())?;
+        self.adopting = true;
         for entry in page {
             self.accept(XmltvItem::Channel(iptv_core::xmltv::XmltvChannel { id: entry.channel.id, display_names: entry.channel.display_names, icon: None }))?;
             for programme in entry.programmes { self.accept(XmltvItem::Programme(programme))?; }
@@ -280,8 +294,11 @@ impl GuideSourceJob {
                 self.programmes += 1;
                 if p.stop <= p.start { self.skipped_invalid += 1; return Ok(()); }
                 if (self.has_from && p.stop <= self.eff_from) || (self.has_to && p.start >= self.eff_to) { return Ok(()); }
-                // refused whole, never cut short: the guide already loaded stays
-                if self.kept >= MAX_GUIDE_PROGRAMMES { return Err(format!("{}: more than {MAX_GUIDE_PROGRAMMES} programmes", epg_err::TOO_LARGE)); }
+                while !self.adopting && self.kept >= MAX_GUIDE_PROGRAMMES {
+                    // refused only when the shortest future does not fit either: the guide already loaded stays
+                    if !self.shorten() { return Err(format!("{}: more than {MAX_GUIDE_PROGRAMMES} programmes", epg_err::TOO_LARGE)); }
+                    if p.start >= self.eff_to { return Ok(()); }
+                }
                 if let Some(d) = p.desc.as_mut() { truncate_chars(d, MAX_DESC_CHARS); }
                 self.kept += 1;
                 use std::collections::hash_map::Entry;
@@ -292,6 +309,24 @@ impl GuideSourceJob {
             }
         }
         Ok(())
+    }
+
+    /// Ends the window earlier, for every channel alike, and drops what was already accepted past the new end.
+    fn shorten(&mut self) -> bool {
+        let base = self.now.saturating_sub(self.offset_secs);
+        let Some(horizon) = SHORTER_HORIZONS_SECS.into_iter().find(|secs| !self.has_to || base.saturating_add(*secs) < self.eff_to) else { return false };
+        let end = base.saturating_add(horizon);
+        self.has_to = true;
+        self.eff_to = end;
+        self.horizon_secs = Some(horizon);
+        let mut kept = 0;
+        for list in self.programmes_by_epg.values_mut() {
+            list.retain(|p| p.start < end);
+            list.shrink_to_fit();
+            kept += list.len() as u64;
+        }
+        self.kept = kept;
+        true
     }
 
     pub fn step(&mut self, limit: usize) -> Result<bool, String> {
@@ -383,6 +418,7 @@ impl GuideSourceJob {
             matched: 0,
             skipped_invalid: self.skipped_invalid,
             incomplete,
+            horizon_secs: self.horizon_secs,
         };
         (self.source_id, sg, stats)
     }
@@ -1089,9 +1125,55 @@ mod cap_tests {
     use super::*;
 
     fn programme(index: usize) -> XmltvItem {
-        let start = 1_000 + index as i64 * 60;
+        // all within 17 hours: no shorter future helps
+        let start = 1_000 + (index % 1_000) as i64 * 60;
         XmltvItem::Programme(Programme { channel_id: format!("c{}", index % 100), start, stop: start + 60,
             title: "t".into(), desc: None, category: None })
+    }
+
+    const NOW: i64 = 1_000_000;
+
+    /// Forty-minute programmes from now to three days ahead, channel by channel, as XMLTV files usually come.
+    fn schedule(channels: usize) -> GuideSourceJob {
+        let mut job = GuideSourceJob::new_stream("s".into(), NOW - 6 * 3600, NOW + 3 * 86400, 0, NOW).unwrap();
+        for channel in 0..channels {
+            job.accept(XmltvItem::Channel(iptv_core::xmltv::XmltvChannel { id: format!("c{channel}"), display_names: vec![format!("C {channel}")], icon: None })).unwrap();
+            for index in 0..108 {
+                let start = NOW + index * 2400;
+                job.accept(XmltvItem::Programme(Programme { channel_id: format!("c{channel}"), start, stop: start + 2400, title: "t".into(), desc: None, category: None })).unwrap();
+            }
+        }
+        job
+    }
+
+    fn every_channel_ends_at(job: GuideSourceJob, channels: usize, programmes: usize, horizon: Option<i64>) {
+        let (_, guide, stats) = job.finish();
+        assert_eq!(stats.horizon_secs, horizon);
+        assert_eq!(stats.kept, (channels * programmes) as u64);
+        assert_eq!(guide.channels.len(), channels);
+        assert!(guide.programmes.values().all(|list| list.len() == programmes));
+    }
+
+    #[test]
+    fn a_guide_that_fits_keeps_the_whole_window() {
+        every_channel_ends_at(schedule(1_800), 1_800, 108, None);
+    }
+
+    #[test]
+    fn a_large_guide_keeps_every_channel_for_36_hours() {
+        every_channel_ends_at(schedule(2_500), 2_500, 54, Some(36 * 3600));
+    }
+
+    #[test]
+    fn a_larger_guide_keeps_every_channel_for_18_hours() {
+        every_channel_ends_at(schedule(5_000), 5_000, 27, Some(18 * 3600));
+    }
+
+    #[test]
+    fn a_stored_window_above_the_limit_is_still_read() {
+        let mut job = GuideSourceJob::new_stream("s".into(), 0, 0, 0, 0).unwrap();
+        job.adopting = true;
+        for index in 0..=MAX_GUIDE_PROGRAMMES as usize { job.accept(programme(index)).unwrap(); }
     }
 
     #[test]

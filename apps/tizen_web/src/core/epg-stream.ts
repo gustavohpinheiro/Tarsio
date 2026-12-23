@@ -48,7 +48,9 @@ export interface GuideStreamHooks {
   /** Teto descomprimido do guia em bytes (padrão: `MAX_DECODED_XMLTV` = 1 GiB). */
   maxDecodedBytes?: number;
 }
-export interface GuideStreamResult { unchanged: boolean; meta: GuideHttpMeta; received: number; stats?: { epg_channels: number; kept: number }; reconnects: number; /** Bytes reaproveitados do parcial em disco (retomada entre chamadas). */ resumedBytes?: number }
+/** `horizon_secs`: seconds of future kept, when the guide had to be shortened to fit the device. */
+export interface GuideStats { epg_channels: number; kept: number; horizon_secs?: number | null }
+export interface GuideStreamResult { unchanged: boolean; meta: GuideHttpMeta; received: number; stats?: GuideStats; reconnects: number; /** Bytes reaproveitados do parcial em disco (retomada entre chamadas). */ resumedBytes?: number }
 
 type Raw = Pick<EngineApi, 'epg_stream_begin' | 'epg_stream_push' | 'epg_stream_end' | 'epg_import_source_step' | 'epg_import_source_finish' | 'epg_import_source_abort' | 'epg_memory_bytes'>;
 
@@ -312,7 +314,7 @@ export async function importGuideStream(raw: Raw, net: Net, input: GuideStreamIn
     if (signal.aborted) throw cancelled();
     peakWasm = Math.max(peakWasm, raw.epg_memory_bytes?.() ?? 0);
     recordTiming(prefix + 'wasm_peak_bytes', peakWasm);
-    const stats = JSON.parse(raw.epg_import_source_finish(input.now)) as { epg_channels: number; kept: number };
+    const stats = JSON.parse(raw.epg_import_source_finish(input.now)) as GuideStats;
     const memory = (performance as unknown as { memory?: { usedJSHeapSize?: number } }).memory?.usedJSHeapSize;
     if (typeof memory === 'number') recordTiming(prefix + 'js_heap_bytes', memory);
     return { unchanged: false, stats, meta, received, reconnects, resumedBytes };

@@ -17,7 +17,7 @@ import { concatAsync, isPackedStore } from './blobs';
 import { isThinShell } from './thin';
 import { GuideWorkerPool, type GuideWorkers } from './epg-worker';
 import { clearNoRange, clearPartial, sweepPartials, type PartialStore } from './epg-partial';
-import { importGuideStream, isPausedForPlayback, windowPageKey, EPG_PAGE_SIZE, EPG_RETENTION_FUTURE_SECS, EPG_RETENTION_PAST_SECS } from './epg-stream';
+import { importGuideStream, type GuideStats, isPausedForPlayback, windowPageKey, EPG_PAGE_SIZE, EPG_RETENTION_FUTURE_SECS, EPG_RETENTION_PAST_SECS } from './epg-stream';
 
 /** O catálogo ou a configuração mudou durante um casamento: um novo casamento já foi (ou será) pedido por quem mudou. */
 class StaleGuideError extends Error { constructor() { super('catálogo ou guia alterado'); this.name = 'StaleGuideError'; } }
@@ -30,7 +30,8 @@ const enc = new TextEncoder();
 const dec = new TextDecoder();
 type WindowManifest = { generation: string; pages: number };
 type BindingManifest = WindowManifest & { signature: string };
-type EpgHttpState = { etag?: string; modified?: string; size?: number; checkedAt?: number };
+/** `renewAt`: a shortened guide is downloaded whole again from this time on, before it runs out. */
+type EpgHttpState = { etag?: string; modified?: string; size?: number; checkedAt?: number; renewAt?: number };
 
 export interface EpgManagerDeps {
   core: Core;
@@ -719,7 +720,7 @@ export class EpgManager {
 
   /** Sem Worker: o mesmo download em fluxo, mas alimentando o núcleo desta thread em fatias (sem acumular o XMLTV). */
   private async refreshStreamInMain(id: string, url: string, prior: EpgHttpState | undefined, manifest: WindowManifest | null,
-    signal: AbortSignal, background: boolean): Promise<{ unchanged: boolean; meta: EpgHttpState; received?: number } | null> {
+    signal: AbortSignal, background: boolean): Promise<{ unchanged: boolean; meta: EpgHttpState; received?: number; stats?: GuideStats } | null> {
     const raw = this.raw();
     if (!raw.epg_stream_begin || !raw.epg_source_page || typeof this.d.net.fetchStream !== 'function') return null;
     const hadProgrammes = (this.sources().find(s => s.id === id)?.programme_count ?? 0) > 0;
@@ -755,9 +756,9 @@ export class EpgManager {
 
   /** Download e importação no worker do guia; a janela vai do worker ao IndexedDB sem passar pela interface. */
   private async refreshInWorker(id: string, url: string, prior: EpgHttpState | undefined, manifest: WindowManifest | null,
-    signal: AbortSignal, background: boolean): Promise<{ unchanged: boolean; meta: EpgHttpState; received?: number } | null> {
+    signal: AbortSignal, background: boolean): Promise<{ unchanged: boolean; meta: EpgHttpState; received?: number; stats?: GuideStats } | null> {
     if (!this.workerUsable()) return null;
-    type Streamed = { unchanged: boolean; meta: EpgHttpState; received?: number; stats?: { epg_channels: number }; pages?: number };
+    type Streamed = { unchanged: boolean; meta: EpgHttpState; received?: number; stats?: GuideStats; pages?: number };
     let generation = '';
     const hadProgrammes = (this.sources().find(s => s.id === id)?.programme_count ?? 0) > 0;
     const result = await this.retryWhilePlaying<Streamed | null>(signal, () => this.pool.use<Streamed>(async worker => {
@@ -862,9 +863,14 @@ export class EpgManager {
     this.deferred.delete(id);
     this.d.status?.({ phase: 'epg', sourceId: id, message: `EPG: ${src.name}` });
     try {
-      type HttpState = { etag?: string; modified?: string; size?: number; checkedAt?: number };
+      type HttpState = EpgHttpState;
       const states = this.d.store.load<Record<string, HttpState>>('epg_http', {});
-      const prior = states[id];
+      // A shortened guide near its end needs the file again even if the server says it did not change.
+      const renewDue = (states[id]?.renewAt ?? Infinity) <= this.d.nowSec();
+      const prior = renewDue ? undefined : states[id];
+      const renewal = (horizon?: number | null) => horizon ? { renewAt: this.d.nowSec() + horizon / 2 } : {};
+      // nothing better came (empty guide): keep what is stored and try again in an hour
+      const unchangedState = () => ({ ...states[id], checkedAt: this.d.nowSec(), ...(renewDue ? { renewAt: this.d.nowSec() + 3600 } : {}) });
       const cacheKey = `epg:${id}`;
       const cached = !!prior && (this.d.blobs.listKeys ? (await this.d.blobs.listKeys(cacheKey)).includes(cacheKey) : !!(await this.d.blobs.get(cacheKey)));
       const headers: Record<string, string> = {};
@@ -893,8 +899,8 @@ export class EpgManager {
       const workerResult = await this.refreshInWorker(id, url, prior, manifest, ctl.signal, background)
         ?? await this.refreshStreamInMain(id, url, prior, manifest, ctl.signal, background);
       if (workerResult) {
-        states[id] = workerResult.unchanged ? { ...prior, checkedAt: this.d.nowSec() } :
-          { ...workerResult.meta, size: workerResult.meta.size ?? workerResult.received, checkedAt: this.d.nowSec() };
+        states[id] = workerResult.unchanged ? unchangedState() :
+          { ...workerResult.meta, size: workerResult.meta.size ?? workerResult.received, checkedAt: this.d.nowSec(), ...renewal(workerResult.stats?.horizon_secs) };
         this.d.store.save('epg_http', states);
         if (workerResult.unchanged) { this.d.status?.({ phase: 'idle', sourceId: id, message: '' }); return; }
         this.d.onUserDataChanged(); this.d.onUpdated?.('sources');
@@ -921,12 +927,13 @@ export class EpgManager {
           return;
         }
       }
+      let horizon: number | null | undefined;
       await this.enqueue(async () => {
-        await this.importSourceBytesSliced(id, bytes, ctl.signal, opts.beforeRead);
+        horizon = await this.importSourceBytesSliced(id, bytes, ctl.signal, opts.beforeRead);
         await this.rematchSliced(false);
       });
       await this.d.blobs.put(`epg:${id}`, bytes);
-      states[id] = { ...next, size: bytes.length, checkedAt: this.d.nowSec() };
+      states[id] = { ...next, size: bytes.length, checkedAt: this.d.nowSec(), ...renewal(horizon) };
       this.d.store.save('epg_http', states);
       this.d.onUserDataChanged();
       this.d.onUpdated?.('sources');
@@ -1005,7 +1012,7 @@ export class EpgManager {
       if (origins[s.id] && this.d.listEnabled?.(origins[s.id]) === false) continue;
       const checked = this.d.store.load<Record<string, { checkedAt?: number }>>('epg_http', {})[s.id]?.checkedAt;
       const last = Math.max(s.last_loaded_at ?? 0, checked ?? 0);
-      const stale = !last || now - last > maxAgeSec || this.deferred.has(s.id);
+      const stale = !last || now - last > maxAgeSec || this.deferred.has(s.id) || this.renewDue(s.id);
       if (!force && !stale) continue;
       if (!force && (this.refreshBackoff()[s.id]?.until ?? 0) > now) continue;
       try {
@@ -1016,6 +1023,16 @@ export class EpgManager {
         this.updateRefreshBackoff(s.id, 'fail');
       }
     }
+  }
+
+  private renewDue(id: string): boolean {
+    return (this.d.store.load<Record<string, EpgHttpState>>('epg_http', {})[id]?.renewAt ?? Infinity) <= this.d.nowSec();
+  }
+
+  /** A shortened guide is about to run out: the app must not wait for the next boot or playback to renew it. */
+  shortGuideDue(): boolean {
+    if (this.native || this.busy()) return false;
+    return this.sources().some(s => s.enabled && this.renewDue(s.id) && (this.refreshBackoff()[s.id]?.until ?? 0) <= this.d.nowSec());
   }
 
   private refreshBackoff(): Record<string, { until: number; fails: number }> {
@@ -1066,7 +1083,7 @@ export class EpgManager {
     await this.importSourceBytesSliced(id, bytes);
   }
 
-  private async importSourceBytesSliced(id: string, bytes: Uint8Array, signal?: AbortSignal, pause?: () => Promise<void>): Promise<void> {
+  private async importSourceBytesSliced(id: string, bytes: Uint8Array, signal?: AbortSignal, pause?: () => Promise<void>): Promise<number | null | undefined> {
     const raw = this.raw();
     const now = this.d.nowSec();
     const from = now - EPG_RETENTION_PAST_SECS;
@@ -1089,9 +1106,9 @@ export class EpgManager {
         if (more) await nextFrame();
       }
       samples.flush('background.epg.import.step');
-      timeSync('background.epg.import.finish', () => raw.epg_import_source_finish!(now));
+      const stats = timeSync('background.epg.import.finish', () => raw.epg_import_source_finish!(now));
+      return (JSON.parse(stats) as GuideStats).horizon_secs;
       } catch (err) { raw.epg_import_source_abort?.(); throw err; }
-      return;
     }
 
     if (raw.import_xmltv_source) {

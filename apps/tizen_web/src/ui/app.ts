@@ -841,7 +841,10 @@ export class App implements Ctx {
     setInterval(() => this.tick(), 500);
     setInterval(() => { void this.pollScheduledRecordings(); }, 15_000);
     // casco fino: as fontes são do núcleo nativo; a página não importa nada sozinha
-    if (!isThinShell()) setInterval(() => this.autoRefresh(this.store.load<SourceRecord[]>('sources', [])), 15 * 60_000);
+    if (!isThinShell()) setInterval(() => {
+      this.autoRefresh(this.store.load<SourceRecord[]>('sources', []));
+      if (this.epg.shortGuideDue()) void this.epg.autoRefreshDue(false).catch(() => {});
+    }, 15 * 60_000);
   }
 
   private dnsParamNow(): string {
