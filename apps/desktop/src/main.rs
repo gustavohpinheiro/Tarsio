@@ -289,13 +289,14 @@ fn core_call(app: &AppHandle, shell: &Shell, body: &[u8]) -> String {
         "mark" | "home_refresh" | "discard_home_link" | "take_home_link" | "resolve_home_link" => "u".into(),
         _ => {
             let language_may_change = method == "dispatch" && args.contains("set_language");
-            let reply = shell.engine.web_call(method, args);
+            let reply = shell.engine.web_call(method.clone(), args);
             if language_may_change {
                 let handle = app.clone();
                 let _ = app.run_on_main_thread(move || refresh_menu(&handle));
             }
-            if let Some(error) = reply.strip_prefix('e') {
-                eprintln!("core: {}", error.chars().take(120).collect::<String>());
+            if reply.starts_with('e') {
+                // the method only: the reason may quote an address with a user name and password
+                eprintln!("core: {} failed", method.chars().take(60).collect::<String>());
                 return "u".into();
             }
             reply
