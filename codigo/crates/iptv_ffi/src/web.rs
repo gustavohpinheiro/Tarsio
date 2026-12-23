@@ -787,7 +787,14 @@ impl Engine {
             other => return Err(format!("ação desconhecida: {other}")),
         };
         if let Some(a) = act {
+            let playing = iptv_app::selectors::active_session(&self.rt.snapshot()).map(|s| s.id.0);
             self.rt.dispatch(a);
+            // o player é da página: sessão fechada pelo núcleo precisa parar lá, senão segue tocando
+            if let Some(session) = playing {
+                if iptv_app::selectors::active_session(&self.rt.snapshot()).is_none() {
+                    effects.push(json!({"type": "stop", "session": session}));
+                }
+            }
         }
         serde_json::to_string(&effects).map_err(|e| e.to_string())
     }

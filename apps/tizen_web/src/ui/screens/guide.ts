@@ -186,7 +186,7 @@ export class GuideScreen extends MainScreen {
     this.empty.style.display = counts.epg_matched === 0 && this.mode === 'schedule' ? 'block' : 'none';
     if (this.mode === 'schedule') {
       this.stopIndexingPoll();
-      this.scheduleWrap.style.display = 'block';
+      this.scheduleWrap.style.display = '';
       this.topicWrap.style.display = 'none';
       this.modBar.style.display = 'none';
       this.cache.reset();
@@ -197,7 +197,7 @@ export class GuideScreen extends MainScreen {
       this.zoneChanged();
     } else {
       this.scheduleWrap.style.display = 'none';
-      this.topicWrap.style.display = 'block';
+      this.topicWrap.style.display = '';
       this.loadTopic(this.mode);
     }
   }

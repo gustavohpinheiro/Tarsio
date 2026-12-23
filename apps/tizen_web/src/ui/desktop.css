@@ -190,7 +190,9 @@ html.desktop .guide-row { height: 44px; }
 html.desktop .guide-ch { width: 200px; font-size: 13px; padding: 0 10px; }
 html.desktop .guide-ch > * + * { margin-left: 8px; }
 html.desktop .guide-slots { left: 208px; }
-html.desktop .slot { font-size: 13px; padding: 3px 8px; line-height: 17px; cursor: pointer; }
+html.desktop .slot { display: flex; flex-direction: column; justify-content: center; font-size: 13px; padding: 0 8px; line-height: 17px; cursor: pointer; }
+html.desktop:not(.by-key) body .guide-row.focus { background: transparent; }
+html.desktop .now-line { top: 28px; }
 html.desktop .slot .ts { font-size: 11px; }
 html.desktop .guide-tabs, html.desktop .guide-mods { margin-bottom: 4px; }
 html.desktop .guide-mods .mod-chip { height: 30px; font-size: 13px; }

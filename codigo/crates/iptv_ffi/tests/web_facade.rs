@@ -3333,3 +3333,20 @@ fn ch_mais_e_menos_releem_a_ordem_depois_de_reordenar_atualizar_e_trocar_de_perf
     assert!(!names.contains(&"C".to_string()) && names.len() == 3, "{names:?}");
     assert_follows_list("perfil infantil");
 }
+
+#[test]
+fn voltar_do_player_manda_a_pagina_parar_a_sessao_que_tocava() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let id = e.add_source_m3u_bytes("Lista".into(), LIST.as_bytes().to_vec()).unwrap();
+    e.set_active_source(id);
+    let page = json(&e, "items_page", r#"["vod","",0,50]"#);
+    let effects = |request: Value| -> Value {
+        let reply = action(&e, request);
+        serde_json::from_str(reply.strip_prefix('s').unwrap()).unwrap()
+    };
+    let play = effects(serde_json::json!({"type": "play_item", "id": page["items"][0]["id"]}));
+    let session = play[0]["session"].clone();
+    assert_eq!(effects(serde_json::json!({"type": "key", "key": "back"})), serde_json::json!([{"type": "stop", "session": session}]));
+}
+
