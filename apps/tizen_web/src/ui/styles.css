@@ -2841,6 +2841,16 @@ body.light .detail-ep-thumbbox { display: none; }
 .first-done .loading-label { margin-top: 20px; font-size: 40px; }
 .first-done .loading-label-window { max-width: 1400px; }
 .first-done .loading-dots { font-size: 30px; }
+
+/* ===================== listas planas, linhas alinhadas e detalhe sem caixa ===================== */
+.setting, .modal .setting { background: transparent; border-width: 3px; border-style: solid; border-color: transparent; box-shadow: none; margin-bottom: 4px; }
+.setting.focus { background: var(--raised); border-color: var(--accent); }
+body.theme-light .setting.focus { border-color: var(--focus-ring); }
+.setting > span.ell:not(.val) { flex: 1; min-width: 0; }
+.setting .val { color: var(--muted); margin-left: 16px; flex: none; }
+.setting .val.on, .setting .tmdb-credit-url { color: var(--accent); }
+.settings-more { display: none; position: absolute; left: 0; right: 0; bottom: 0; height: 76px; align-items: center; justify-content: center; background: var(--panel); border-top: 1px solid var(--surface-border); color: var(--muted); font-size: 24px; line-height: 0; }
+.settings-column.more .settings-more { display: flex; }
 body.pointer .osd .hints { display: none; }
 /* nas fileiras o título usa as duas linhas da legenda quando não há subtítulo */
 .hrail-track .pc-cap.wrap { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; padding-top: 6px; line-height: 1.25; max-height: 56px; }

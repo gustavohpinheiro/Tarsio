@@ -62,7 +62,7 @@ import { fmtBytes, RECORDING_LIMIT_OPTIONS_MB } from '../../core/recorder';
 import type { Ctx } from '../ctx';
 import { EQ_PRESETS, GAIN_STEPS, NORMALIZATIONS, type AudioPrefs } from '../../core/audio';
 import type { ModalBase } from '../modal';
-import { clear, h } from '../dom';
+import { clear, h, ICONS } from '../dom';
 import tmdbLogoUrl from '../../assets/brand/tmdb-logo.svg';
 import { avatarImage, type Avatar } from '../avatar';
 import { loadingIndicator, withLoading } from '../loading';
@@ -120,6 +120,10 @@ const SECTIONS: { id: SectionId; key: string }[] = [
 
 const BUFFERS = [{ value: 1000, key: 'buffer.fast' }, { value: 2500, key: 'buffer.balanced' }, { value: 10000, key: 'buffer.unstable' }];
 const SKIP_INTRO_OPTIONS = [0, 30, 45, 60, 75, 85, 90, 120];
+
+/** Altura de `.settings-more` no CSS. */
+const MORE_H = 76;
+const moreHint = (): HTMLElement => h('div', { class: 'settings-more', html: ICONS.channelDown, attrs: { 'aria-hidden': 'true' } });
 
 function newId(): string {
   return 's' + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36);
@@ -296,7 +300,7 @@ export class SettingsScreen extends MainScreen {
       list.appendChild(el);
     });
     this.content.appendChild(h('h1', { text: tr('nav.settings') }));
-    this.content.appendChild(h('div', { class: 'cols settings-cols' }, h('div', { class: 'settings-column', style: { width: '420px' } }, list, h('div', { class: 'settings-track' }, this.sectionThumb)), h('div', { class: 'settings-column', style: { flex: '1', minWidth: '0' } }, this.panel, h('div', { class: 'settings-track' }, this.rowThumb))));
+    this.content.appendChild(h('div', { class: 'cols settings-cols' }, h('div', { class: 'settings-column', style: { width: '420px' } }, list, h('div', { class: 'settings-track' }, this.sectionThumb), moreHint()), h('div', { class: 'settings-column', style: { flex: '1', minWidth: '0' } }, this.panel, h('div', { class: 'settings-track' }, this.rowThumb), moreHint())));
     this.buildRows();
     this.paint();
   }
@@ -1256,7 +1260,7 @@ export class SettingsScreen extends MainScreen {
 
   private reveal(viewport: HTMLElement, target: HTMLElement): void {
     const top = target.offsetTop - viewport.offsetTop;
-    viewport.scrollTop = scrollPositionForFocus(viewport.scrollTop, viewport.clientHeight, top, target.offsetHeight);
+    viewport.scrollTop = scrollPositionForFocus(viewport.scrollTop, viewport.clientHeight - MORE_H, top, target.offsetHeight);
   }
 
   private updateThumb(viewport: HTMLElement, thumb: HTMLElement): void {
@@ -1266,6 +1270,8 @@ export class SettingsScreen extends MainScreen {
     thumb.style.height = metrics.size + 'px';
     thumb.style.top = metrics.top + 'px';
     thumb.style.display = total > height ? 'block' : 'none';
+    // faixa "há mais abaixo": a lista nunca termina num item cortado sem aviso
+    viewport.parentElement?.classList.toggle('more', total - viewport.scrollTop - height > 1);
   }
 
   /** Linha de configuração com ponteiro: passar por cima foca, clicar executa. */
@@ -1290,7 +1296,7 @@ export class SettingsScreen extends MainScreen {
           { class: 'setting focusable' + (focused ? ' focus' : '') + (r.disabled ? ' disabled' : '') },
           r.avatar ? avatarImage(r.avatar) : null,
           h('span', { class: 'ell', text: r.label }),
-          h('span', { class: 'val ell', style: { maxWidth: '560px' }, text: r.value ?? '' }),
+          h('span', { class: 'val ell' + (r.value === tr('common.on') ? ' on' : ''), style: { maxWidth: '560px' }, text: r.value ?? '' }),
         );
     if (r.disabled) line.setAttribute('aria-disabled', 'true');
     if (r.run) {
