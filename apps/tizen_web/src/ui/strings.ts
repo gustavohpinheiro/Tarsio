@@ -1253,6 +1253,10 @@ export function epgErrorText(error: string, raw?: { diagnostic_key?(json: string
   return `${tr('diagnosis.' + key)} [${key}]`;
 }
 
+/** Rótulo de uma faixa no menu; o player nativo pode não informar idioma nem nome. */
+export function trackName(track: { lang: string; label: string }, position: number, kindName: string): string {
+  return track.lang ? trackLanguage(track.lang) : track.label || `${kindName} ${position + 1}`;
+}
 
 /** Nome legível dos códigos de áudio e legenda mais comuns. */
 export function trackLanguage(code: string): string {

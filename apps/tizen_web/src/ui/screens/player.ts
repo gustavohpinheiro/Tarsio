@@ -25,7 +25,7 @@ import { h, ICONS, LOGO_SVG } from '../dom';
 import { isDesktopUi, ignoreCarriedClicks } from '../desktopmode';
 import { decoratePlayer } from '../desktop';
 import { loadingIndicator, setLoadingLabel } from '../loading';
-import { fmtClock, fmtDuration, tr, trackLanguage } from '../strings';
+import { fmtClock, fmtDuration, tr, trackName } from '../strings';
 
 const OSD_MS = 5000;
 const HINT_VIEWS = 3;
@@ -1058,7 +1058,7 @@ export class PlayerScreen implements Screen {
     const pb = this.ctx.playback;
     const tracks = pb.tracks().filter(t => t.kind === kind);
     if (!tracks.length && kind === 'audio') { this.ctx.toast(tr('player.tracks_none')); return; }
-    const opts = tracks.map(t => ({ label: t.lang ? trackLanguage(t.lang) : t.label, selected: t.selected, value: () => { this.subtitleQueue.clear(); if (kind === 'subtitle') this.subtitleEnabled = true; pb.adapter.selectTrack(t); } }));
+    const opts = tracks.map((t, n) => ({ label: trackName(t, n, tr(kind === 'audio' ? 'player.audio' : 'player.subtitles')), selected: t.selected, value: () => { this.subtitleQueue.clear(); if (kind === 'subtitle') this.subtitleEnabled = true; pb.adapter.selectTrack(t); } }));
     if (kind === 'subtitle') {
       opts.unshift({ label: tr('player.subtitles_off'), selected: !tracks.some(t => t.selected), value: () => { this.subtitleEnabled = false; this.subtitleQueue.clear(); this.last.subtitle = ''; this.subtitle.textContent = ''; pb.adapter.selectTrack({ index: -1, kind: 'subtitle', lang: '', label: '' }); } });
       opts.push({ label: tr('subtitle.style'), selected: false, value: () => this.subtitleStyleMenu() });
