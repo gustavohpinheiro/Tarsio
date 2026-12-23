@@ -125,22 +125,12 @@ body:not(.native-video) #av-player {
   box-sizing: border-box;
 }
 
-/* foco: contorno + escala 1,06 (animação desligada no modo leve) */
-.focusable {
-  transition: transform 0.12s ease;
-}
-.focus,
-.focusable.focus {
-  transform: scale(1.06);
+/* foco: só contorno e cor; tamanho e posição não mudam */
+.focus {
   z-index: 3;
-}
-body.light .focusable,
-body.light .focus {
-  transition: none;
 }
 .row.focus,
 .vcell.focus {
-  transform: none;
   background: var(--raised);
 }
 
@@ -766,7 +756,6 @@ body.native-video .preview {
 }
 .setting.focus {
   background: var(--raised);
-  transform: scale(1.02);
 }
 .sec-title {
   font-size: 22px;
@@ -2310,8 +2299,9 @@ body.onboarding-active .status-bar .loading-mark { display: none; }
 body.theme-light .focusable.focus, body.theme-light .pbtn.focus, body.theme-light .osd .bar.focus,
 body.theme-light .field.focus, body.theme-light .epg-pick-input.focus,
 body.theme-light .field.focus input, body.theme-light .field.focus select { border-color: var(--focus-ring); }
-/* O preenchimento escuro deixa a borda azul visível no botão primário. */
-.primary.focus, body.theme-light .primary.focus { background: var(--accent-dim); color: white; }
+/* Botão primário em foco: preenchimento claro e borda branca (no tema claro, preenchimento escuro e borda azul). */
+.primary.focus { background: var(--accent); color: #05100f; border-color: #fff; }
+body.theme-light .primary.focus { background: var(--accent-dim); color: white; border-color: var(--focus-ring); }
 
 /* Rolagem interna de configurações com indicador real para TVs antigas. */
 .settings-cols { height: calc(100% - 72px); }
