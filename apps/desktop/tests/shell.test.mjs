@@ -3,7 +3,11 @@
 
 // The script injected before the page (src/shell.js), run against a minimal window.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
@@ -73,4 +77,43 @@ test('every package ships the licence texts, and the platform files do not drop 
     const resources = read(`tauri.${system}.conf.json`).bundle.resources;
     assert.ok(resources === undefined || (resources !== null && !Array.isArray(resources)), system);
   }
+});
+
+test('the libmpv source lock describes the build that is downloaded', () => {
+  const lock = JSON.parse(readFileSync(new URL('../libmpv-sources.lock.json', import.meta.url), 'utf8'));
+  const fetcher = readFileSync(new URL('../scripts/fetch-libmpv.mjs', import.meta.url), 'utf8');
+  assert.ok(fetcher.includes(lock.package.file) && fetcher.includes(lock.package.sha256));
+  const names = new Set(lock.components.map((c) => c.name));
+  for (const name of ['mpv', 'ffmpeg', 'libass', 'libplacebo', 'openssl', 'x265', 'curl']) assert.ok(names.has(name), name);
+  for (const c of lock.components) assert.ok(c.commit ? /^[0-9a-f]{40}$/.test(c.commit) : /^sha(1|256):/.test(c.hash), c.name);
+});
+
+test('an archived copy of libmpv is only accepted with the pinned SHA-256', { skip: process.platform !== 'win32' }, () => {
+  const folder = mkdtempSync(join(tmpdir(), 'libmpv-copy-'));
+  writeFileSync(join(folder, 'other.7z'), 'not the pinned file');
+  const script = fileURLToPath(new URL('../scripts/fetch-libmpv.mjs', import.meta.url));
+  assert.throws(
+    () => execFileSync(process.execPath, [script], {
+      env: { ...process.env, TARSIO_LIBMPV_ARCHIVE: join(folder, 'other.7z'), TARSIO_LIBMPV_DIR: folder },
+      stdio: 'pipe',
+    }),
+    /SHA-256 mismatch/,
+  );
+  rmSync(folder, { recursive: true, force: true });
+});
+
+test('the macOS libraries are pinned by version and hash', () => {
+  const lock = JSON.parse(readFileSync(new URL('../macos-libmpv.lock.json', import.meta.url), 'utf8'));
+  for (const name of ['mpv', 'ffmpeg', 'libass', 'libplacebo']) assert.ok(lock.formulae[name], name);
+  for (const [name, formula] of Object.entries(lock.formulae)) {
+    assert.ok(formula.version && /^[0-9a-f]{64}$/.test(formula.sha256) && formula.url.endsWith(formula.sha256), name);
+  }
+});
+
+test('the workflow keeps no credentials and only runs by hand', () => {
+  const workflow = readFileSync(new URL('../../../.github/workflows/desktop.yml', import.meta.url), 'utf8');
+  const checkouts = workflow.match(/uses: actions\/checkout@[0-9a-f]{40}/g);
+  assert.equal(workflow.match(/persist-credentials: false/g).length, checkouts.length);
+  assert.ok(!/^\s+(push|pull_request|schedule):/m.test(workflow));
+  for (const use of workflow.match(/uses: \S+/g)) assert.match(use, /@[0-9a-f]{40}$/);
 });

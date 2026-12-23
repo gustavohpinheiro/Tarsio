@@ -18,6 +18,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -42,6 +44,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -55,6 +59,8 @@ jobs:
       - run: npm ci
         working-directory: apps/desktop
       - run: npm run libmpv
+        working-directory: apps/desktop
+      - run: npm test
         working-directory: apps/desktop
       - run: cargo test --locked
         working-directory: apps/desktop
@@ -79,6 +85,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -107,40 +115,20 @@ jobs:
             apps/desktop/target/release/bundle/appimage/*.AppImage
           if-no-files-found: error
 
-  macos-libmpv:
-    name: libmpv for macOS (${{ matrix.arch }})
-    strategy:
-      matrix:
-        include:
-          - arch: arm64
-            runner: macos-14
-          - arch: x86_64
-            runner: macos-15-intel
-    runs-on: ${{ matrix.runner }}
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - run: brew install mpv dylibbundler
-      - run: bash apps/desktop/scripts/collect-libmpv-macos.sh "$RUNNER_TEMP/libmpv"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: libmpv-${{ matrix.arch }}
-          path: ${{ runner.temp }}/libmpv
-          retention-days: 1
-
   macos:
-    name: macOS (universal dmg)
-    needs: [web, macos-libmpv]
-    runs-on: macos-14
+    name: macOS (Apple Silicon dmg)
+    needs: web
+    # the oldest system with bottles of the pinned libmpv
+    runs-on: macos-15
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: aarch64-apple-darwin, x86_64-apple-darwin
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
@@ -148,19 +136,12 @@ jobs:
         with:
           name: web-dist
           path: apps/tizen_web/dist
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: libmpv-arm64
-          path: ${{ runner.temp }}/arm64
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: libmpv-x86_64
-          path: ${{ runner.temp }}/x86_64
-      - run: node scripts/merge-libmpv-macos.mjs "$RUNNER_TEMP/arm64" "$RUNNER_TEMP/x86_64"
+      - name: libmpv (pinned Homebrew bottles)
+        run: python3 -I scripts/macos_libmpv.py fetch "$PWD/vendor/macos"
         working-directory: apps/desktop
       - run: npm ci
         working-directory: apps/desktop
-      - run: npm run build -- --target universal-apple-darwin --config vendor/tauri.frameworks.json -- --locked
+      - run: npm run build -- --config vendor/tauri.frameworks.json -- --locked
         working-directory: apps/desktop
         env:
           # ad-hoc signature: no paid certificate
@@ -168,5 +149,21 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: tarsio-macos
-          path: apps/desktop/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          path: apps/desktop/target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+
+  libmpv-sources:
+    name: Source code of the Windows libmpv (to attach to a release)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: python3 -I apps/desktop/scripts/libmpv_sources.py bundle "$RUNNER_TEMP/libmpv-sources"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: libmpv-sources
+          path: ${{ runner.temp }}/libmpv-sources
           if-no-files-found: error
