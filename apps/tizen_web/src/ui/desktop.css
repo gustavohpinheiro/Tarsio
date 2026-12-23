@@ -260,6 +260,9 @@ html.desktop .toast { bottom: 24px; font-size: 14px; padding: 10px 16px; max-wid
 html.desktop .status-bar { left: calc(var(--side-w) + 16px); bottom: 8px; font-size: 12px; }
 html.desktop .status-bar.active { top: 4px; bottom: auto; left: calc(var(--side-w) + 24px); right: 160px; padding: 4px 8px 6px; font-size: 12px; z-index: 1001; }
 html.desktop body.background-task-active .content { padding-top: calc(var(--title-h) + 8px); }
+/* The home page scrolls: it starts below the title bar, so artwork never passes behind the window buttons and the
+   strip keeps the colour of the screen in every theme. After the rule above, which has the same weight. */
+html.desktop body .screen-home .content { margin-top: var(--title-h); padding-top: 8px; }
 html.desktop .wishlist-banner { top: 44px; right: 16px; max-width: 480px; padding: 10px 12px; }
 html.desktop .wishlist-title { font-size: 14px; }
 html.desktop .wishlist-ch, html.desktop .wishlist-dot, html.desktop .wishlist-btn { font-size: 12px; }

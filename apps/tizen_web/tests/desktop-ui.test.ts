@@ -2,6 +2,7 @@
 // Copyright (C) 2026 gustavohpinheiro
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { FULLSCREEN } from '../src/player/adapter';
 import { DESKTOP_STRINGS, releaseAfterUse } from '../src/ui/desktop';
 import { ignoreCarriedClicks, isDesktopUi, shellCall } from '../src/ui/desktopmode';
@@ -121,4 +122,12 @@ describe('interface de computador', () => {
     expect(shellCall('minimizeWindow', 1)).toBe('ok');
     expect(call).toHaveBeenCalledWith('minimizeWindow', [1]);
   });
+});
+
+it('a Início rola abaixo da barra de título, nunca por trás dos botões da janela', () => {
+  const css = readFileSync(new URL('../src/ui/desktop.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const rule = 'html.desktop body .screen-home .content { margin-top: var(--title-h); padding-top: 8px; }';
+  expect(css).toContain(rule);
+  // vale mesmo com um aviso de tarefa na tela, cuja regra tem o mesmo peso e precisa vir antes
+  expect(css.indexOf(rule)).toBeGreaterThan(css.indexOf('body.background-task-active .content'));
 });
