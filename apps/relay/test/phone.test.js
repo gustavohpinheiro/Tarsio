@@ -359,6 +359,8 @@ it('reopens on the view last picked for this pairing, over the playlist history'
   const third = await reopen(JSON.stringify({ ...stored, listSent: true }));
   expect(third.element('listPane').hidden).toBe(false);
   third.element('forget').onclick();
+  expect(third.saved.has('tarsio.relay.pair.v1')).toBe(true);
+  third.element('forgetYes').onclick();
   expect(third.saved.has('tarsio.relay.pair.v1')).toBe(false);
   // A new QR starts a new pairing: no view carries over.
   vi.resetModules();
@@ -371,4 +373,14 @@ it('names the view switcher in the three languages', () => {
   const script = readFileSync(new URL('../public/phone.js', import.meta.url), 'utf8');
   expect(page).toContain('id="views" role="group" data-i18n-label="viewsLabel"');
   expect(script.match(/viewsLabel: '[^']+'/g)).toHaveLength(3);
+});
+
+it('asks before forgetting the TV', async () => {
+  const ctx = await load();
+  await open(ctx);
+  ctx.element('forget').onclick();
+  expect(ctx.element('forgetBox').hidden).toBe(false);
+  ctx.element('forgetNo').onclick();
+  expect(ctx.element('forgetBox').hidden).toBe(true);
+  expect(ctx.saved.has('tarsio.relay.pair.v1')).toBe(true);
 });

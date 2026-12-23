@@ -18,7 +18,7 @@ const words = {
     typeTitle: 'Digitar na TV', textLabel: 'Texto para o campo selecionado na TV', sendText: 'Enviar texto',
     textHint: 'Na TV, abra a busca ou selecione um campo de texto antes de enviar.',
     sourceTitle: 'Cadastrar lista', m3uLabel: 'URL ou conteúdo M3U', m3uUrlLabel: 'URL M3U', sendM3u: 'Enviar lista',
-    urlLabel: 'Endereço do servidor', userLabel: 'Usuário', passwordLabel: 'Senha', sendXtream: 'Enviar lista', forget: 'Esquecer aparelho',
+    urlLabel: 'Endereço do servidor', userLabel: 'Usuário', passwordLabel: 'Senha', sendXtream: 'Enviar lista', forgetAsk: 'Esquecer esta TV? Você vai precisar ler o QR de novo.', forgetNo: 'Cancelar', forgetYes: 'Esquecer', forget: 'Esquecer aparelho',
     up: 'Cima', down: 'Baixo', left: 'Esquerda', right: 'Direita', ok: 'OK', back: 'Voltar', play_pause: 'Reproduzir ou pausar',
     rw: 'Retroceder', ff: 'Avançar', ch_up: 'Canal +', ch_down: 'Canal −',
     'text.ok': 'Texto enviado', 'text.nofield': 'A TV não tem campo de texto ativo. Abra a busca ou selecione um campo.',
@@ -47,7 +47,7 @@ const words = {
     typeTitle: 'Type on the TV', textLabel: 'Text for the field selected on the TV', sendText: 'Send text',
     textHint: 'On the TV, open search or select a text field before sending.',
     sourceTitle: 'Add playlist', m3uLabel: 'M3U URL or content', m3uUrlLabel: 'M3U URL', sendM3u: 'Send playlist',
-    urlLabel: 'Server address', userLabel: 'Username', passwordLabel: 'Password', sendXtream: 'Send playlist', forget: 'Forget device',
+    urlLabel: 'Server address', userLabel: 'Username', passwordLabel: 'Password', sendXtream: 'Send playlist', forgetAsk: 'Forget this TV? You will need to scan the QR again.', forgetNo: 'Cancel', forgetYes: 'Forget', forget: 'Forget device',
     up: 'Up', down: 'Down', left: 'Left', right: 'Right', ok: 'OK', back: 'Back', play_pause: 'Play or pause',
     rw: 'Rewind', ff: 'Fast forward', ch_up: 'Channel +', ch_down: 'Channel −',
     'text.ok': 'Text sent', 'text.nofield': 'The TV has no active text field. Open search or select a field.',
@@ -76,7 +76,7 @@ const words = {
     typeTitle: 'Escribir en la TV', textLabel: 'Texto para el campo seleccionado en la TV', sendText: 'Enviar texto',
     textHint: 'En la TV, abre la búsqueda o selecciona un campo de texto antes de enviar.',
     sourceTitle: 'Añadir lista', m3uLabel: 'URL o contenido M3U', m3uUrlLabel: 'URL M3U', sendM3u: 'Enviar lista',
-    urlLabel: 'Dirección del servidor', userLabel: 'Usuario', passwordLabel: 'Contraseña', sendXtream: 'Enviar lista', forget: 'Olvidar dispositivo',
+    urlLabel: 'Dirección del servidor', userLabel: 'Usuario', passwordLabel: 'Contraseña', sendXtream: 'Enviar lista', forgetAsk: '¿Olvidar esta TV? Tendrás que escanear el QR otra vez.', forgetNo: 'Cancelar', forgetYes: 'Olvidar', forget: 'Olvidar dispositivo',
     up: 'Arriba', down: 'Abajo', left: 'Izquierda', right: 'Derecha', ok: 'OK', back: 'Volver', play_pause: 'Reproducir o pausar',
     rw: 'Retroceder', ff: 'Avanzar', ch_up: 'Canal +', ch_down: 'Canal −',
     'text.ok': 'Texto enviado', 'text.nofield': 'La TV no tiene un campo de texto activo. Abre la búsqueda o selecciona un campo.',
@@ -106,7 +106,7 @@ function detectLang() {
 let lang = detectLang(), t = words[lang];
 const TEXT_IDS = ['subtitle', 'viewRemote', 'viewList', 'typeTitle', 'textLabel', 'sendText', 'textHint', 'sourceTitle', 'urlLabel', 'userLabel', 'passwordLabel', 'sendXtream',
   'sendM3u', 'tabFile', 'fileLabel', 'fileHint', 'sendFile', 'nopairTitle', 'nopair1', 'nopair2', 'nopair3',
-  'accountTitle', 'accModeLabel', 'accOptLogin', 'accOptCreate', 'accUserLabel', 'accPassLabel', 'accDeviceLabel', 'sendAccount', 'forget'];
+  'accountTitle', 'accModeLabel', 'accOptLogin', 'accOptCreate', 'accUserLabel', 'accPassLabel', 'accDeviceLabel', 'sendAccount', 'forget', 'forgetAsk', 'forgetNo', 'forgetYes'];
 let current = { key: '', kind: 'wait', help: '' };
 function paint() {
   for (const id of TEXT_IDS) { const el = $(id); if (el) el.textContent = t[id]; }
@@ -310,7 +310,13 @@ if ($('sendAccount')) $('sendAccount').onclick = () => {
   if (!username || !password || (op === 'create' && !deviceName)) { status('needAccountFields', 'err'); return; }
   send({ type: 'account', op, username, password, ...(deviceName ? { deviceName } : {}) });
 };
-$('forget').onclick = () => { stopped = true; clearTimeout(retry); clearInterval(timer); pendingText = null; channel = null; localStorage.removeItem(STORE); pair = null; link(false); settle(); if (ws) ws.close(); unpaired('scan', 'scanHelp'); };
+// Forgetting means scanning the QR on the TV again, so it takes a second tap.
+function askForget(asking) { $('forgetBox').hidden = !asking; $('forget').hidden = asking; }
+$('forget').onclick = () => askForget(true);
+$('forgetNo').onclick = () => askForget(false);
+$('forgetYes').onclick = () => {
+  askForget(false);
+  stopped = true; clearTimeout(retry); clearInterval(timer); pendingText = null; channel = null; localStorage.removeItem(STORE); pair = null; link(false); settle(); if (ws) ws.close(); unpaired('scan', 'scanHelp'); };
 document.addEventListener('visibilitychange', () => { if (document.hidden) { if (ws) ws.close(); } else if (pair && !stopped && (!ws || ws.readyState > 1)) connect(); });
 $('lang').onchange = () => {
   if (!words[$('lang').value]) return;
