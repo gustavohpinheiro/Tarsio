@@ -396,6 +396,8 @@ impl EventLoop {
         session.loaded = false;
         session.active = false;
         let generation = session.generation;
+        // first of all: clears the playlist, so that nothing else gets opened while the reason is read
+        let _ = self.mpv.command(&["stop"]);
         // libmpv hands out log messages only after other events: the reason may still be queued.
         // A fixed window, because a wait may also return empty before anything arrives.
         if error.is_some() {
@@ -416,8 +418,6 @@ impl EventLoop {
                 emit(&*self.stage, generation, json!({ "t": "error", "msg": format!("{error}{status}") }));
             }
         }
-        // clears the playlist: nothing else gets opened
-        let _ = self.mpv.command(&["stop"]);
         self.stage.set_awake(false);
     }
 

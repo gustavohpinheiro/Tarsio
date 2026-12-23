@@ -330,6 +330,19 @@ fn a_plain_playlist_stops_at_the_end_of_its_first_item() {
 }
 
 #[test]
+fn a_failed_item_of_a_plain_playlist_does_not_start_the_next_one() {
+    let _turn = alone();
+    let list = b"#EXTM3U\n#EXTINF:-1,a\ngone.ts\n#EXTINF:-1,b\ntwo.ts\n".to_vec();
+    let server = serve(vec![("/list.m3u", list), ("/two.ts", CLIP.to_vec())], false);
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/list.m3u", server.base), false);
+    assert!(wait_for(&events, |e| e["t"] == "error"), "{:?}", lock(&events));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(lock(&server.log).paths, vec!["/list.m3u", "/gone.ts"]);
+    player.shutdown();
+}
+
+#[test]
 fn a_refused_stream_reports_the_status() {
     let _turn = alone();
     let server = serve(Vec::new(), false);
