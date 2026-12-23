@@ -601,3 +601,36 @@ it('stops repeating a held arrow with room left in the minute for other commands
   expect(vibrate).toHaveBeenCalledTimes(81);
   expect(ctx.element('status').textContent).toBe('Connected to the TV');
 });
+
+it('moves focus with the forget question and wipes what was typed on forgetting', async () => {
+  const ctx = await load();
+  await open(ctx);
+  const focused = [];
+  for (const id of ['forget', 'forgetNo']) ctx.element(id).focus = () => focused.push(id);
+  ctx.element('forget').onclick();
+  ctx.element('forgetNo').onclick();
+  expect(focused).toEqual(['forgetNo', 'forget']);
+  const secrets = ['m3u', 'url', 'username', 'password', 'accUser', 'accPass', 'accDevice', 'text', 'file'];
+  for (const id of secrets) ctx.element(id).value = 'secret';
+  ctx.element('forgetYes').onclick();
+  for (const id of secrets) expect(ctx.element(id).value, id).toBe('');
+});
+
+it('does not let an earlier refusal cut the next one short', async () => {
+  const ctx = await load();
+  await open(ctx);
+  const tv = await ctx.tv();
+  const refuse = async () => {
+    for (const frame of await tv.encrypt({ type: 'ack', of: 'text', ok: false, reason: 'blocked' })) ctx.sockets[0].onmessage({ data: frame });
+    await vi.waitFor(() => expect(ctx.element('status').textContent).toContain('refused'));
+  };
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  await refuse();
+  vi.advanceTimersByTime(4000);
+  ctx.element('status').textContent = '';
+  await refuse();
+  vi.advanceTimersByTime(3000);
+  expect(ctx.element('status').textContent).toContain('refused');
+  vi.advanceTimersByTime(3000);
+  expect(ctx.element('status').textContent).toBe('Connected to the TV');
+});

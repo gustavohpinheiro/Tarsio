@@ -107,7 +107,7 @@ let lang = detectLang(), t = words[lang];
 const TEXT_IDS = ['subtitle', 'viewRemote', 'viewList', 'typeTitle', 'textLabel', 'sendText', 'textHint', 'sourceTitle', 'urlLabel', 'userLabel', 'passwordLabel', 'sendXtream',
   'sendM3u', 'tabFile', 'fileLabel', 'fileHint', 'sendFile', 'nopairTitle', 'nopair1', 'nopair2', 'nopair3',
   'accountTitle', 'accModeLabel', 'accOptLogin', 'accOptCreate', 'accUserLabel', 'accPassLabel', 'accDeviceLabel', 'sendAccount', 'forget', 'forgetAsk', 'forgetNo', 'forgetYes', 'goRemote', 'pickFile'];
-let current = { key: '', kind: 'wait', help: '' };
+let current = { key: '', kind: 'wait', help: '' }, refusalTimer;
 function showFileName() { $('fileName').textContent = $('file').files?.[0]?.name || t.noFile; }
 // One playlist or account send at a time: the TV answers only with the kind, so a second one could not be
 // told apart from the first. All four buttons stay off until that kind is answered, the link drops, or this
@@ -147,7 +147,7 @@ function render() {
   const card = $('state'); if (card) card.dataset.kind = current.kind;
 }
 // `key` names a translated string so a language change can repaint what is on screen.
-function status(key, kind = 'wait', help = '') { current = { key, kind, help }; render(); }
+function status(key, kind = 'wait', help = '') { clearTimeout(refusalTimer); current = { key, kind, help }; render(); }
 function help(key) { current.help = key; render(); }
 // Without a usable pairing there is nothing to control: show how to pair instead.
 function paired(on) { $('nopair').hidden = on; $('controls').hidden = !on; $('views').hidden = !on; }
@@ -253,7 +253,7 @@ function acknowledged(message) {
   const shown = t[key] ? key : message.of + '.invalid';
   status(shown, message.ok === true ? 'ok' : 'err');
   // After a refusal the card goes back to the connection state, keeping the reason on the second line.
-  if (message.ok !== true) setTimeout(() => { if (current.key === shown && ws?.readyState === WebSocket.OPEN) status('connected', 'on', shown); }, REFUSAL_MS);
+  if (message.ok !== true) refusalTimer = setTimeout(() => { if (current.key === shown && ws?.readyState === WebSocket.OPEN) status('connected', 'on', shown); }, REFUSAL_MS);
   // The TV has the list: do not keep provider credentials on the screen.
   if (message.ok === true && message.of === 'source' && pair) { pair.listSent = true; save(); }
   if (message.ok === true && message.of === 'source') for (const id of ['m3u', 'url', 'username', 'password']) $(id).value = '';
@@ -383,11 +383,16 @@ if ($('sendAccount')) $('sendAccount').onclick = () => {
 };
 // Forgetting means scanning the QR on the TV again, so it takes a second tap.
 function askForget(asking) { $('forgetBox').hidden = !asking; $('forget').hidden = asking; }
-$('forget').onclick = () => askForget(true);
-$('forgetNo').onclick = () => askForget(false);
+$('forget').onclick = () => { askForget(true); $('forgetNo').focus?.(); };
+$('forgetNo').onclick = () => { askForget(false); $('forget').focus?.(); };
+// Anything typed for the forgotten TV may be a secret (provider and account passwords included).
+const TYPED = ['m3u', 'url', 'username', 'password', 'accUser', 'accPass', 'accDevice', 'text', 'file'];
 $('forgetYes').onclick = () => {
   askForget(false);
-  stopped = true; clearTimeout(retry); clearInterval(timer); pendingText = null; channel = null; localStorage.removeItem(STORE); pair = null; link(false); settle(); if (ws) ws.close(); unpaired('scan', 'scanHelp'); };
+  stopped = true; clearTimeout(retry); clearInterval(timer); pendingText = null; channel = null; localStorage.removeItem(STORE); pair = null; link(false); settle(); if (ws) ws.close(); stopSending();
+  for (const id of TYPED) $(id).value = '';
+  showFileName(); $('sent').hidden = true; unpaired('scan', 'scanHelp');
+};
 document.addEventListener('visibilitychange', () => { if (document.hidden) { stopHold(); if (ws) ws.close(); } else if (pair && !stopped && (!ws || ws.readyState > 1)) connect(); });
 $('lang').onchange = () => {
   if (!words[$('lang').value]) return;
