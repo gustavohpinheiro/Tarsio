@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { createThinRaw, loadThinCore, thinDevice, thinDeviceClass, thinImageUrl, thinSourceAction, type ThinBridge } from '../src/core/thin';
 import { parseDeviceClass, perfProfile } from '../src/core/perf';
+import { losesHiddenSecret } from '../src/core/source-edit';
 import { imageUrl, setImageUrlRewriter } from '../src/ui/img';
 import { PageCache } from '../src/ui/virtual';
 
@@ -152,5 +153,16 @@ describe('casco fino: cadastro de lista', () => {
   it('ação recusada pelo nativo vira erro com o motivo', () => {
     const raw = createThinRaw(bridge({ dispatch: 'edispatch: PIN necessário' }));
     expect(() => raw.dispatch('{}')).toThrow('PIN necessário');
+  });
+});
+
+describe('casco fino: endereço com senha escondida', () => {
+  it('avisa só quando salvar apagaria o que não é mostrado', () => {
+    const shown = 'http://u@h.invalid/l.m3u';
+    expect(losesHiddenSecret(shown, true, shown)).toBe(false);
+    expect(losesHiddenSecret(shown, true, 'http://u@h.invalid/outra.m3u')).toBe(true);
+    expect(losesHiddenSecret(shown, true, 'http://u:nova@h.invalid/outra.m3u')).toBe(false);
+    expect(losesHiddenSecret(shown, true, 'http://h.invalid/l.m3u?token=abc')).toBe(false);
+    expect(losesHiddenSecret(shown, false, 'http://h.invalid/outra.m3u')).toBe(false);
   });
 });

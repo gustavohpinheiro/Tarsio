@@ -498,7 +498,8 @@ impl Engine {
             .sources
             .iter()
             .map(|x| json!({"id": x.id, "name": x.name, "kind": x.kind, "url": iptv_core::config_export::redact_url(&x.url).0, "username": x.username,
-                            "user_agent": x.user_agent, "refresh_hours": x.refresh_hours}))
+                            "user_agent": x.user_agent, "refresh_hours": x.refresh_hours,
+                            "url_redacted": iptv_core::config_export::redact_url(&x.url).1}))
             .collect();
         let session = iptv_app::selectors::active_session(&s).map(|se| {
             let live = self.web_lookup(&se.channel.id).is_none_or(|m| m.kind == MediaKind::Live);

@@ -3156,6 +3156,8 @@ fn cadastrar_fonte_e_mudar_ajuste_pela_pagina_valem_depois_de_reabrir() {
     let shown = json(&e, "snapshot_json", "[]");
     let shown_url = shown["sources"].as_array().unwrap().iter().find(|s| s["id"] == "sm").unwrap()["url"].as_str().unwrap().to_string();
     assert!(!shown_url.contains(":p@"));
+    let hidden = |id: &str| shown["sources"].as_array().unwrap().iter().find(|s| s["id"] == id).unwrap()["url_redacted"].clone();
+    assert_eq!((hidden("sm"), hidden("sx")), (Value::Bool(true), Value::Bool(false)), "a página sabe que há algo escondido");
     ok(serde_json::json!({"type": "add_source", "source": record("sm", "m3u_url", &shown_url, None)}));
     let mut list = shown["sources"].clone();
     list.as_array_mut().unwrap().iter_mut().for_each(|s| s["refresh_hours"] = serde_json::json!(6));

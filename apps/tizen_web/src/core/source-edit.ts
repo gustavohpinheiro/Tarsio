@@ -81,3 +81,12 @@ export function applyEdit(rec: SourceRecord, v: Record<string, string>, secrets:
   if (rec.kind === 'm3u_url') next.user_agent = v.ua || null;
   return { next, secrets: nextSecrets, alt };
 }
+
+/**
+ * No casco fino o endereço mostrado vem sem a senha ou o token, que ficam no núcleo. Salvar um endereço diferente,
+ * sem eles, apaga o que estava escondido: a pessoa tem de saber antes.
+ */
+export function losesHiddenSecret(shown: string, hidden: boolean, typed: string): boolean {
+  if (!hidden || typed === maskUrl(shown)) return false;
+  return !/\/\/[^/?#@]*:[^/?#@]*@|[?&;](?:password|passwd|pass|pwd|token|secret|apikey|api_key|key)=/i.test(typed);
+}

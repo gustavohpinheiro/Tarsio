@@ -53,7 +53,7 @@ import {
 } from '../../core/account';
 import { customDnsKind, DNS_MODES, type DnsMode } from '../../core/dns';
 import { normalizeAltServer } from '../../core/altserver';
-import { applyEdit, editFields } from '../../core/source-edit';
+import { applyEdit, losesHiddenSecret, editFields } from '../../core/source-edit';
 import { diagnosticKey } from '../../core/errors';
 import { isTizen } from '../../core/platform';
 import { isAndroidShell } from '../../core/net';
@@ -1408,9 +1408,16 @@ export class SettingsScreen extends MainScreen {
         // só a senha nova fica na página, e apenas até a ação levá-la ao cofre
         if (ref && v.pass) this.ctx.store.save('secrets', { ...this.ctx.store.load<Secrets>('secrets', {}), [ref]: v.pass });
       } else if (ref && r.secrets[ref] !== undefined) this.ctx.store.save('secrets', r.secrets);
-      if (r.alt !== undefined) this.setAlt(id, r.alt);
-      this.commitSource(r.next);
-      this.ctx.toast(tr('set.source_saved'));
+      const save = (): void => {
+        if (r.alt !== undefined) this.setAlt(id, r.alt);
+        this.commitSource(r.next);
+        this.ctx.toast(tr('set.source_saved'));
+      };
+      const hidden = !!(rec as SourceRecord & { url_redacted?: boolean }).url_redacted;
+      // depois que o formulário fecha, senão a confirmação seria fechada junto
+      if (isThinShell() && losesHiddenSecret(rec.url, hidden, v.url ?? rec.url)) {
+        window.setTimeout(() => this.ctx.modal.confirm(tr('set.url_hidden_lost'), save), 0);
+      } else save();
     }, undefined, focusKey);
   }
 
