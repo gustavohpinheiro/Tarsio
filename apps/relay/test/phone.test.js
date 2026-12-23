@@ -477,3 +477,8 @@ it('uses the menu names shown by the TV to explain pairing', () => {
     for (const name of [pt, en, es]) expect(script).toContain(name);
   }
 });
+
+it('words the password rule without symbols', () => {
+  const script = readFileSync(new URL('../public/phone.js', import.meta.url), 'utf8');
+  expect(script.match(/'account\.weak': '[^']*12 [^']*4 [^']*'/g)).toHaveLength(3);
+});

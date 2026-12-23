@@ -29,7 +29,7 @@ const words = {
     accUserLabel: 'Usuário', accPassLabel: 'Senha', accDeviceLabel: 'Nome desta TV (ex.: Sala)', sendAccount: 'Enviar para a TV',
     needAccountFields: 'Informe usuário e senha (e nome da TV ao criar).',
     'account.ok': 'Credenciais enviadas. Confirme na TV.', 'account.blocked': 'A TV recusou: perfil infantil. Na TV, troque para um perfil adulto e envie de novo.',
-    'account.weak': 'Senha fraca (use >= 12 caracteres ou >= 4 palavras).', 'account.invalid_cred': 'Usuário ou senha inválidos.',
+    'account.weak': 'Senha fraca. Use 12 caracteres ou mais, ou uma frase com 4 palavras.', 'account.invalid_cred': 'Usuário ou senha inválidos.',
     'account.rejected': 'Não foi possível concluir na TV.', 'account.invalid': 'Dados da conta inválidos.'
   },
   en: {
@@ -58,7 +58,7 @@ const words = {
     accUserLabel: 'Username', accPassLabel: 'Password', accDeviceLabel: 'This TV name (e.g. Living Room)', sendAccount: 'Send to TV',
     needAccountFields: 'Enter username and password (and TV name when creating).',
     'account.ok': 'Credentials sent. Finish on the TV.', 'account.blocked': 'The TV refused: kids profile. On the TV, switch to an adult profile and send again.',
-    'account.weak': 'Weak password (use >= 12 chars or >= 4 words).', 'account.invalid_cred': 'Invalid username or password.',
+    'account.weak': 'Weak password. Use 12 characters or more, or a phrase of 4 words.', 'account.invalid_cred': 'Invalid username or password.',
     'account.rejected': 'Could not complete on the TV.', 'account.invalid': 'Invalid account details.'
   },
   es: {
@@ -87,7 +87,7 @@ const words = {
     accUserLabel: 'Usuario', accPassLabel: 'Contraseña', accDeviceLabel: 'Nombre de esta TV (ej.: Salón)', sendAccount: 'Enviar a la TV',
     needAccountFields: 'Introduce usuario y contraseña (y nombre de TV al crear).',
     'account.ok': 'Credenciales enviadas. Termina en la TV.', 'account.blocked': 'La TV lo rechazó: perfil infantil. En la TV, cambia a un perfil adulto y envía de nuevo.',
-    'account.weak': 'Contraseña débil (usa >= 12 caracteres o >= 4 palabras).', 'account.invalid_cred': 'Usuario o contraseña incorrectos.',
+    'account.weak': 'Contraseña débil. Usa 12 caracteres o más, o una frase de 4 palabras.', 'account.invalid_cred': 'Usuario o contraseña incorrectos.',
     'account.rejected': 'No se pudo completar en la TV.', 'account.invalid': 'Datos de cuenta no válidos.'
   }
 };
