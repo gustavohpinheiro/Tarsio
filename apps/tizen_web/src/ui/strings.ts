@@ -610,7 +610,7 @@ const S: Record<string, Row> = {
   'search.all_cats': ['Todas as categorias', 'All categories', 'Todas las categorías'],
   'search.this_cat': ['Só esta categoria', 'This category only', 'Solo esta categoría'],
   'search.kbd': ['Teclado', 'Keyboard', 'Teclado'],
-  'search.type_hint': ['Digite para buscar em todo o catálogo', 'Type to search the whole catalog', 'Escribe para buscar en todo el catálogo'],
+  'search.type_hint': ['Canais, filmes e séries de todas as listas', 'Channels, movies and series from every playlist', 'Canales, películas y series de todas las listas'],
   'search.filter_count': ['{0} de {1}', '{0} of {1}', '{0} de {1}'],
   'detail.continue_from': ['Continuar de {0}', 'Continue from {0}', 'Continuar desde {0}'],
   'detail.from_start': ['Do início', 'From the start', 'Desde el inicio'],

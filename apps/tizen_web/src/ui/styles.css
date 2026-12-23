@@ -1896,7 +1896,7 @@ body:not(.has-player) .screen:not(.screen-live) { background: transparent; }
 .card-i.card-i-paired {
   right: 100px;
 }
-.pcard.focus .card-i,
+body.pointer .pcard.focus .card-i,
 body.pointer .pcard:hover .card-i {
   display: flex;
 }
@@ -2941,3 +2941,6 @@ body.theme-light:not(.anonymous) .primary.focus { background: #004a5c; border-co
 .imdb-star svg, .pc-fav svg { width: .95em; height: .95em; fill: currentColor; vertical-align: -.1em; }
 .pc-fav { margin-right: 6px; }
 .detail-ep-rating svg { width: .95em; height: .95em; fill: currentColor; vertical-align: -.1em; margin-right: 4px; }
+
+/* sem número de canal, o título começa alinhado com a barra */
+.osd .top > .chnum:empty + * { margin-left: 0; }
