@@ -168,6 +168,7 @@ export function aboutRows(
     { label: tr('about.disclaimer'), note: true },
   ];
   if (isAndroidShell()) rows.push({ label: tr('ffmpeg.about'), note: true });
+  if (isDesktopShell()) rows.push({ label: tr('desktop.about'), note: true });
   rows.push(
     { label: tr('set.clear_cache'), run: clearCache },
     { label: tr('imdb.attribution'), note: true },

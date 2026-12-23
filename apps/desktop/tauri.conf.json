@@ -22,6 +22,11 @@
     "licenseFile": "../../LICENSE",
     "category": "Video",
     "shortDescription": "IPTV player",
+    "resources": {
+      "../../LICENSE": "LICENSE",
+      "../../LICENSE-EXCEPTION": "LICENSE-EXCEPTION",
+      "../../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md"
+    },
     "fileAssociations": []
   }
 }

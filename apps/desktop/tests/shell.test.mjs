@@ -62,3 +62,15 @@ test('the context menu, which offers reload, only opens on text fields', () => {
   assert.equal(shell.dispatch('contextmenu', { target: { tagName: 'DIV' } }), true);
   assert.equal(shell.dispatch('contextmenu', { target: { tagName: 'INPUT' } }), false);
 });
+
+test('every package ships the licence texts, and the platform files do not drop them', () => {
+  const read = (name) => JSON.parse(readFileSync(new URL(`../${name}`, import.meta.url), 'utf8'));
+  const base = read('tauri.conf.json').bundle.resources;
+  assert.deepEqual(Object.values(base).sort(), ['LICENSE', 'LICENSE-EXCEPTION', 'THIRD_PARTY_NOTICES.md']);
+  for (const source of Object.keys(base)) readFileSync(new URL(`../${source}`, import.meta.url));
+  for (const system of ['windows', 'linux', 'macos']) {
+    // platform files are merged over the base one: an array or null would replace the map
+    const resources = read(`tauri.${system}.conf.json`).bundle.resources;
+    assert.ok(resources === undefined || (resources !== null && !Array.isArray(resources)), system);
+  }
+});

@@ -193,6 +193,11 @@ describe('textos', () => {
       const tizenLabels = aboutRows(counts, () => undefined).map((x) => x.label);
       expect(tizenLabels.some((l) => l.includes('FFmpeg'))).toBe(false);
 
+      vi.stubGlobal('location', { origin: 'http://tarsio.localhost' });
+      const desktopLabels = aboutRows(counts, () => undefined).map((x) => x.label);
+      expect(desktopLabels.some((l) => l.includes('libmpv') && l.includes('THIRD_PARTY_NOTICES.md'))).toBe(true);
+      expect(desktopLabels.some((l) => l.includes('decoder_ffmpeg'))).toBe(false);
+
       vi.stubGlobal('location', { origin: 'https://appassets.androidplatform.net' });
       const androidLabels = aboutRows(counts, () => undefined).map((x) => x.label);
       expect(androidLabels.some((l) => l.includes('FFmpeg') && l.includes('https://github.com/gustavohpinheiro/Tarsio'))).toBe(true);
