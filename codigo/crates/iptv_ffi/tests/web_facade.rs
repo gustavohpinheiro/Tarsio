@@ -2899,6 +2899,8 @@ fn fachada_web_conta_tarsio_guarda_chaves_no_cofre_e_exige_pin() {
         Some("segredo-conta")
     );
 
+    // já sincronizada: o que se apaga aqui passa a barrar gravações antigas
+    assert_eq!(call(&dst_engine, "account_session_update", &serde_json::json!([r#"{"last_synced_version":1}"#, ""]).to_string()), "u");
     // Excluir na TV (casco fino) deixa a marca, que vai na gaveta; a gravação antiga não devolve a lista
     let effects = call(&dst_engine, "dispatch", &serde_json::json!([serde_json::json!({"type": "remove_source", "id": xt}).to_string()]).to_string());
     assert!(effects.starts_with('s'), "{effects}");
@@ -3120,4 +3122,90 @@ fn ch_mais_e_menos_seguem_a_categoria_aberta_e_pulam_ocultos_e_bloqueados() {
     assert_eq!(call(&e, "set_live_context", &format!(r#"["{um}"]"#)), "u");
     play("B");
     assert_eq!([step("ch_up"), step("ch_up"), step("ch_down")], ["E", "A", "E"]);
+}
+
+#[test]
+fn cadastrar_fonte_e_mudar_ajuste_pela_pagina_valem_depois_de_reabrir() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(Vault::default());
+    let srv = serve_http(|url| if url.contains("action=") { "[]".into() } else { r#"{"user_info":{"auth":1}}"#.into() });
+    let open = || Engine::new(dir.path().to_string_lossy().into_owned(), vault.clone(), "teste".into()).unwrap();
+    let e = open();
+    let record = |id: &str, kind: &str, url: &str, user: Option<&str>| {
+        serde_json::json!({"id": id, "name": id, "kind": kind, "url": url, "username": user,
+            "secret_ref": user.map(|_| format!("src:{id}")), "user_agent": null, "refresh_hours": 24})
+    };
+    let ok = |value: Value| {
+        let reply = action(&e, value);
+        assert!(reply.starts_with('s'), "{reply}");
+    };
+    ok(serde_json::json!({"type": "add_source", "source": record("sx", "xtream", &srv, Some("u1")), "password": "segredo"}));
+    ok(serde_json::json!({"type": "add_source", "source": record("sm", "m3u_url", "http://u:p@h.invalid/l.m3u", None)}));
+    ok(serde_json::json!({"type": "add_source", "source": record("sf", "m3u_file", "lista.m3u", None), "content": ZAP}));
+    ok(serde_json::json!({"type": "set_settings", "patch": {"epg_shift_hours": 2.0, "playback": {"buffer_ms": 10000}}}));
+    assert!(e.wait_idle(20_000));
+    let key = iptv_core::secrets::secret_key_for_source("sx");
+    assert_eq!(iptv_ffi::SecretStore::get(&*vault, key.clone()).as_deref(), Some("segredo"));
+    // editar com o endereço que a tela mostra (sem a senha) não perde o guardado
+    let shown = json(&e, "snapshot_json", "[]");
+    let shown_url = shown["sources"].as_array().unwrap().iter().find(|s| s["id"] == "sm").unwrap()["url"].as_str().unwrap().to_string();
+    assert!(!shown_url.contains(":p@"));
+    ok(serde_json::json!({"type": "add_source", "source": record("sm", "m3u_url", &shown_url, None)}));
+    let mut list = shown["sources"].clone();
+    list.as_array_mut().unwrap().iter_mut().for_each(|s| s["refresh_hours"] = serde_json::json!(6));
+    ok(serde_json::json!({"type": "sources_loaded", "sources": list}));
+    assert!(e.wait_idle(20_000));
+    drop(e);
+
+    let e = open();
+    assert!(e.wait_idle(20_000));
+    let snap = json(&e, "snapshot_json", "[]");
+    let sources = snap["sources"].as_array().unwrap();
+    assert_eq!(sources.len(), 3, "{snap}");
+    assert!(sources.iter().all(|s| s["refresh_hours"] == 6), "{snap}");
+    assert_eq!(snap["settings"]["epg_shift_hours"], 2.0);
+    assert_eq!(snap["settings"]["buffer_ms"], 10000);
+    let exported = e.export_config().unwrap();
+    // a exportação tira a senha e marca que ela existe: o endereço guardado não foi trocado pelo mostrado
+    let exported: Value = serde_json::from_str(&exported).unwrap();
+    let kept = exported["sources"].as_array().unwrap().iter().find(|s| s["id"] == "sm").unwrap();
+    assert_eq!(kept["secret_required"], true, "{exported}");
+    assert_eq!(snap["counts"]["live"], 6, "a lista de arquivo foi importada: {snap}");
+}
+
+/// Toda ação que a página envia tem resposta no nativo; o que não existe devolve erro em vez de sumir.
+#[test]
+fn toda_acao_da_pagina_e_conhecida_pelo_nativo() {
+    let mut files = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../apps/tizen_web/src")];
+    let mut types = std::collections::BTreeSet::new();
+    while let Some(path) = files.pop() {
+        if path.is_dir() {
+            files.extend(std::fs::read_dir(&path).unwrap().map(|f| f.unwrap().path()));
+            continue;
+        }
+        if path.extension().is_none_or(|x| x != "ts") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        for call in text.split("ispatch({").skip(1) {
+            let Some(field) = call.split_once("type:").map(|(_, rest)| rest) else { continue };
+            // o valor de `type` pode ser uma escolha entre dois nomes
+            let value = field.split([',', '}']).next().unwrap_or_default();
+            let quoted: Vec<&str> = value.split('\'').collect();
+            let chosen = value.contains('?');
+            for (i, name) in quoted.iter().enumerate() {
+                if i % 2 == 1 && (!chosen || value.split('?').nth(1).is_some_and(|after| after.contains(&format!("'{name}'")))) {
+                    types.insert(name.to_string());
+                }
+            }
+        }
+    }
+    assert!(types.len() > 12, "{types:?}");
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    for ty in &types {
+        let reply = action(&e, serde_json::json!({"type": ty}));
+        assert!(!reply.contains("ação desconhecida"), "{ty}: {reply}");
+    }
+    assert!(action(&e, serde_json::json!({"type": "nao_existe"})).contains("ação desconhecida"));
 }

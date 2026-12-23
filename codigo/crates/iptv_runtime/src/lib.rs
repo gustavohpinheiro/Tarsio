@@ -677,6 +677,13 @@ impl Runtime {
         self.inner.execute(Effect::PersistSettings(Box::new(s)));
     }
 
+    /// Grava a lista de fontes como está, sem atualizar o conteúdo (ex.: só o intervalo mudou). Quem não estiver
+    /// na lista é apagado: parta sempre da lista atual.
+    pub fn save_sources(&self, sources: Vec<Source>) {
+        self.dispatch(Action::SourcesLoaded(sources.clone()));
+        self.inner.execute(Effect::PersistSources(sources));
+    }
+
     /// Recarrega a lista de fontes do banco para o estado (após importações diretas).
     pub fn reload_sources(&self) -> Result<()> {
         let sources = lock(&self.inner.reader).sources()?;

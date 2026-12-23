@@ -533,7 +533,7 @@ export class App implements Ctx {
       onPlaybackBlocked: () => {
         this.toast(tr('rec.blocked_playback'));
         if (this.core.snapshot().screen === 'player' && !this.localRecordingOpen) {
-          this.dispatch({ type: 'back' });
+          this.dispatch({ type: 'key', key: 'back' });
         }
       },
     });
@@ -548,7 +548,7 @@ export class App implements Ctx {
       stopPlayer: () => {
         this.playback.stopAll(true);
         if (this.core.snapshot().screen === 'player' && !this.localRecordingOpen) {
-          this.dispatch({ type: 'back' });
+          this.dispatch({ type: 'key', key: 'back' });
         }
       },
       onChange: () => this.refresh(),

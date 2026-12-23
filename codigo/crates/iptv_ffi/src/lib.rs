@@ -422,6 +422,21 @@ impl Engine {
             .unwrap_or_default()
     }
 
+    /// Guarda o arquivo da lista no diretório do app e importa na hora.
+    fn import_m3u_file(&self, mut source: Source, bytes: &[u8]) -> Res<()> {
+        let dir = self.data_dir.join("lists");
+        std::fs::create_dir_all(&dir).map_err(|e| FfiError::Store { detail: e.to_string() })?;
+        let path = dir.join(format!("{}.m3u", source.id));
+        std::fs::write(&path, bytes).map_err(|e| FfiError::Store { detail: e.to_string() })?;
+        source.url = path.to_string_lossy().into_owned();
+        let _ = self.source_restored(&source.id);
+        self.rt.import_m3u_bytes(&source, bytes)?;
+        self.rt.reload_sources()?;
+        self.after_source_added();
+        self.ensure_versions_bg();
+        Ok(())
+    }
+
     fn register_source(&self, source: Source) -> String {
         let id = source.id.clone();
         // o registro de exclusões é só uma proteção: falhar nele não impede cadastrar a lista
@@ -837,28 +852,17 @@ impl Engine {
     pub fn add_source_m3u_bytes(&self, name: String, bytes: Vec<u8>) -> Res<String> {
         self.require_adult()?;
         let id = iptv_core::m3u::stable_id(&format!("bytes:{name}:{}", unix_now()));
-        let dir = self.data_dir.join("lists");
-        std::fs::create_dir_all(&dir).map_err(|e| FfiError::Store {
-            detail: e.to_string(),
-        })?;
-        let path = dir.join(format!("{id}.m3u"));
-        std::fs::write(&path, &bytes).map_err(|e| FfiError::Store {
-            detail: e.to_string(),
-        })?;
         let source = Source {
             id: id.clone(),
             name: name_or(name, "Lista M3U"),
             kind: SourceKind::M3uFile,
-            url: path.to_string_lossy().into_owned(),
+            url: String::new(),
             username: None,
             secret_ref: None,
             user_agent: None,
             refresh_hours: None,
         };
-        self.rt.import_m3u_bytes(&source, &bytes)?;
-        self.rt.reload_sources()?;
-        self.after_source_added();
-        self.ensure_versions_bg();
+        self.import_m3u_file(source, &bytes)?;
         Ok(id)
     }
 

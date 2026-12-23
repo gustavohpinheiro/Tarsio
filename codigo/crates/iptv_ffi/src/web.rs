@@ -605,7 +605,41 @@ impl Engine {
         Some(ids.swap_remove(next))
     }
 
-    /// `dispatch(ação JSON) -> efeitos JSON`. Só as ações que a navegação usa; as demais não fazem nada.
+    /// Cadastro ou edição de lista vindos da página: a senha vai para o cofre e o arquivo para o disco do app.
+    fn web_add_source(&self, v: &Value) -> Result<(), String> {
+        if !self.web_sensitive_allowed() || self.require_adult().is_err() {
+            return Err("PIN necessário".into());
+        }
+        let mut source: iptv_core::model::Source =
+            serde_json::from_value(v["source"].clone()).map_err(|e| format!("fonte inválida: {e}"))?;
+        if source.id.is_empty() || !source.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+            return Err("fonte inválida: id".into());
+        }
+        let existing = self.source_of(&source.id);
+        if let Some(old) = &existing {
+            // a página só conhece o endereço sem segredos: devolvido igual, vale o guardado
+            if source.url == iptv_core::config_export::redact_url(&old.url).0 || source.kind == SourceKind::M3uFile {
+                source.url.clone_from(&old.url);
+            }
+            source.secret_ref = source.secret_ref.or_else(|| old.secret_ref.clone());
+        }
+        if matches!(source.kind, SourceKind::M3uUrl | SourceKind::Xtream) && !url::is_http(&source.url) {
+            return Err("informe uma URL http(s)".into());
+        }
+        if let Some(password) = v["password"].as_str().filter(|p| !p.is_empty()) {
+            let key = iptv_core::secrets::secret_key_for_source(&source.id);
+            self.rt.secrets().set(&key, password).map_err(|e| e.to_string())?;
+            source.secret_ref = Some(key);
+        }
+        self.forget_web_caches();
+        if let Some(content) = v["content"].as_str().filter(|_| source.kind == SourceKind::M3uFile) {
+            return self.import_m3u_file(source, content.as_bytes()).map_err(web_err);
+        }
+        self.register_source(source);
+        Ok(())
+    }
+
+    /// `dispatch(ação JSON) -> efeitos JSON`. Ação que o nativo não conhece é erro: nada é ignorado em silêncio.
     fn web_action(&self, action: &str) -> Result<String, String> {
         let v: Value = serde_json::from_str(action).map_err(|e| format!("JSON: {e}"))?;
         let ty = v["type"].as_str().ok_or("ação sem `type`")?;
@@ -627,6 +661,48 @@ impl Engine {
                 }
                 Some(Action::Key(key))
             }
+            "add_source" => {
+                self.web_add_source(&v)?;
+                None
+            }
+            // só o intervalo de atualização é editado assim pela página
+            "sources_loaded" => {
+                if !self.web_sensitive_allowed() { return Err("PIN necessário".into()); }
+                let mut sources = self.rt.snapshot().sources.clone();
+                for given in v["sources"].as_array().map_or(&[][..], Vec::as_slice) {
+                    if let Some(source) = sources.iter_mut().find(|x| given["id"] == x.id.as_str()) {
+                        source.refresh_hours = given["refresh_hours"].as_u64().map(|h| h as u32);
+                    }
+                }
+                self.rt.save_sources(sources);
+                None
+            }
+            "set_settings" => {
+                let mut current = serde_json::to_value(&self.rt.snapshot().settings).map_err(|e| e.to_string())?;
+                if let Some(patch) = v["patch"].as_object() {
+                    for (name, value) in patch {
+                        match (name.as_str(), value.as_object()) {
+                            ("playback", Some(playback)) => {
+                                for (key, inner) in playback {
+                                    current["playback"][key] = inner.clone();
+                                }
+                            }
+                            _ => current[name] = value.clone(),
+                        }
+                    }
+                }
+                let next: iptv_app::settings::Settings =
+                    serde_json::from_value(current).map_err(|e| format!("configurações inválidas: {e}"))?;
+                self.rt.update_settings(|settings| *settings = next.clone());
+                effects.push(json!({"type": "persist_settings", "settings": next}));
+                None
+            }
+            // o nativo é o dono das configurações e da carga das listas: nada a fazer com o aviso da página
+            "settings_loaded" | "source_fetch_failed" | "playlist_parsed" => None,
+            "set_search_query" => Some(Action::SetSearchQuery(text("query").to_string())),
+            "next_page" => Some(Action::NextPage),
+            "prev_page" => Some(Action::PrevPage),
+            "playback_failed" => Some(Action::PlaybackFailed { session: iptv_app::sessions::SessionId(v["session"].as_u64().unwrap_or(0) as u32) }),
             "navigate" => Some(Action::Navigate(parse_screen(text("screen")).ok_or("tela desconhecida")?)),
             "onboarding_next" => Some(Action::OnboardingNext),
             "onboarding_back" => Some(Action::OnboardingBack),
@@ -683,7 +759,7 @@ impl Engine {
                 }
                 None
             }
-            _ => None,
+            other => return Err(format!("ação desconhecida: {other}")),
         };
         if let Some(a) = act {
             self.rt.dispatch(a);
