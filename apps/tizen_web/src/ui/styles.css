@@ -2950,3 +2950,6 @@ body.theme-light:not(.anonymous) .primary.focus { background: #004a5c; border-co
 
 /* nas fileiras a legenda é mais justa: duas linhas de título e o ano cabem dentro do cartão */
 .hrail-track .pcard .pc-cap { padding-top: 2px; line-height: 21px; max-height: 42px; }
+
+/* logos ficam sobre a superfície da paleta, não sobre preto */
+.pc-img.logo, body.theme-light .pc-img.logo { background: var(--raised); }
