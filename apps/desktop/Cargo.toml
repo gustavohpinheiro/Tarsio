@@ -29,6 +29,9 @@ ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-pro
 url = "2"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+flate2 = "1"
+
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
 windows-sys = { version = "0.61", features = [

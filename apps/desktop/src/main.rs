@@ -9,6 +9,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod audio;
+mod filters;
 mod layout;
 mod mpv;
 mod player;
@@ -52,6 +53,8 @@ struct Shell {
 
 struct WindowStage {
     app: AppHandle,
+    /// The data folder of the app.
+    data: PathBuf,
     plane: OnceLock<surface::Plane>,
     rect: Mutex<Option<layout::StageRect>>,
     /// Last real client size: a minimized window reports zero.
@@ -154,6 +157,10 @@ impl Stage for WindowStage {
 
     fn set_awake(&self, awake: bool) {
         self.on_window_thread(move || power::keep_awake(awake));
+    }
+
+    fn filter_folder(&self) -> PathBuf {
+        self.data.join("filters")
     }
 }
 
@@ -494,7 +501,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    let stage = Arc::new(WindowStage { app: handle.clone(), plane: OnceLock::new(), rect: Mutex::default(), size: Mutex::default() });
+    let stage = Arc::new(WindowStage { app: handle.clone(), data: data.clone(), plane: OnceLock::new(), rect: Mutex::default(), size: Mutex::default() });
     let geometry_file = data.join("window.json");
     app.manage(Shell {
         engine: Arc::clone(&engine),

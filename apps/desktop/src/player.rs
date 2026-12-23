@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::audio;
+use crate::filters;
 use crate::mpv::{self, Event, Mpv};
 
 /// The window side of the player.
@@ -30,6 +31,8 @@ pub trait Stage: Send + Sync {
     fn run_script(&self, script: String);
     /// Playback started or stopped (keeps the computer awake).
     fn set_awake(&self, awake: bool);
+    /// A writable folder for the shader files of the picture filters.
+    fn filter_folder(&self) -> PathBuf;
 }
 
 #[derive(Default)]
@@ -259,6 +262,10 @@ impl Player {
                 *lock(&self.audio_filter) = filter.clone();
                 self.with(|mpv| mpv.set("af", &filter));
             }
+            "playerFilter" => {
+                let name = text(0).to_string();
+                self.with(|mpv| self.apply_filter(mpv, &name));
+            }
             "toggleMute" => {
                 if let Some(mpv) = self.current() {
                     let _ = mpv.command(&["cycle", "mute"]);
@@ -343,6 +350,15 @@ impl Player {
         let passthrough = options["passthrough"].as_bool().unwrap_or(false);
         mpv.set("audio-spdif", if passthrough { "ac3,eac3,dts" } else { "" });
         mpv.set("af", &lock(&self.audio_filter));
+        self.apply_filter(mpv, options["filter"].as_str().unwrap_or("normal"));
+    }
+
+    /// "normal" (or anything unknown) leaves the picture alone.
+    fn apply_filter(&self, mpv: &Mpv, name: &str) {
+        let _ = mpv.command(&["change-list", "glsl-shaders", "clr", ""]);
+        if let Some(shader) = filters::shader_file(&self.stage.filter_folder(), name) {
+            let _ = mpv.command(&["change-list", "glsl-shaders", "append", &shader.to_string_lossy()]);
+        }
     }
 
     fn stop(&self) {

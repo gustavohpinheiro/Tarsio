@@ -302,6 +302,9 @@ impl Stage for Recorder {
         lock(&self.0).push(serde_json::from_str(&script[start..script.len() - 1]).expect("json"));
     }
     fn set_awake(&self, _awake: bool) {}
+    fn filter_folder(&self) -> PathBuf {
+        std::env::temp_dir().join(format!("tarsio-test-filters-{}", std::process::id()))
+    }
 }
 
 fn player(extra: &[(&'static str, &str)]) -> (Player, Arc<Mutex<Vec<Value>>>) {
@@ -693,4 +696,139 @@ fn an_audio_rendition_cannot_be_a_local_file_or_share() {
             assert!(outcome.messages.contains("not on whitelist"), "{uri} live={live}: {}", outcome.messages);
         }
     }
+}
+
+/// A window that is never shown, on a thread that answers its messages, for libmpv to draw into.
+fn hidden_window() -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DispatchMessageW, GetMessageW, TranslateMessage, MSG, WS_POPUP,
+    };
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        // SAFETY: a system class name, NUL terminated; the loop only handles this thread's messages.
+        unsafe {
+            let window = CreateWindowExW(
+                0,
+                class.as_ptr(),
+                std::ptr::null(),
+                WS_POPUP,
+                0,
+                0,
+                320,
+                180,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            );
+            let _ = sender.send(window as isize);
+            let mut message: MSG = std::mem::zeroed();
+            while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+    });
+    receiver.recv().expect("window")
+}
+
+/// The middle pixel of an 8 bit RGB(A) PNG as mpv writes screenshots.
+fn middle_pixel(png: &[u8]) -> [u8; 3] {
+    let (mut at, mut data, mut size, mut channels) = (8, Vec::new(), (0usize, 0usize), 3);
+    while at + 8 <= png.len() {
+        let length = u32::from_be_bytes(png[at..at + 4].try_into().expect("length")) as usize;
+        let body = &png[at + 8..at + 8 + length];
+        match &png[at + 4..at + 8] {
+            b"IHDR" => {
+                let number = |i: usize| u32::from_be_bytes(body[i..i + 4].try_into().expect("size")) as usize;
+                size = (number(0), number(4));
+                assert_eq!(body[8], 8, "8 bit screenshot");
+                channels = if body[9] == 6 { 4 } else { 3 };
+            }
+            b"IDAT" => data.extend_from_slice(body),
+            _ => {}
+        }
+        at += length + 12;
+    }
+    let mut raw = Vec::new();
+    std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(&data[..]), &mut raw).expect("inflate");
+    let stride = size.0 * channels;
+    let mut previous = vec![0u8; stride];
+    for (row, line) in raw.chunks(stride + 1).enumerate() {
+        let (kind, mut current) = (line[0], line[1..].to_vec());
+        for i in 0..stride {
+            let left = if i >= channels { i32::from(current[i - channels]) } else { 0 };
+            let up = i32::from(previous[i]);
+            let corner = if i >= channels { i32::from(previous[i - channels]) } else { 0 };
+            let predicted = match kind {
+                0 => 0,
+                1 => left,
+                2 => up,
+                3 => (left + up) / 2,
+                _ => {
+                    let guess = left + up - corner;
+                    let (a, b, c) = ((guess - left).abs(), (guess - up).abs(), (guess - corner).abs());
+                    if a <= b && a <= c { left } else if b <= c { up } else { corner }
+                }
+            };
+            current[i] = current[i].wrapping_add(predicted as u8);
+        }
+        if row == size.1 / 2 {
+            let i = size.0 / 2 * channels;
+            return [current[i], current[i + 1], current[i + 2]];
+        }
+        previous = current;
+    }
+    panic!("no middle row");
+}
+
+#[test]
+fn each_picture_filter_changes_the_pixels_as_its_matrix_says() {
+    let _turn = alone();
+    let mut settings = options(Some(hidden_window()));
+    settings.extend(
+        [("ao", "null"), ("pause", "yes"), ("osd-level", "0"), ("screenshot-high-bit-depth", "no")]
+            .map(|(name, value)| (name, value.to_string())),
+    );
+    let mpv = Mpv::open(&mpv::library_candidates(&libmpv()), &settings).expect("libmpv");
+    mpv.command(&["loadfile", "av://lavfi:color=c=0x80a040:size=320x180:rate=5,format=rgb24", "replace"]).expect("load");
+    let folder = std::env::temp_dir().join(format!("tarsio-filter-test-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("folder");
+    let shot = |name: &str| {
+        let _ = mpv.command(&["change-list", "glsl-shaders", "clr", ""]);
+        if let Some(shader) = crate::filters::shader_file(&folder, name) {
+            mpv.command(&["change-list", "glsl-shaders", "append", &shader.to_string_lossy()]).expect("shader");
+        }
+        let file = folder.join(format!("{name}.png"));
+        let until = Instant::now() + Duration::from_secs(20);
+        // the first frames may not be there yet; a change of shaders needs a redraw
+        loop {
+            let settle = Instant::now() + Duration::from_millis(700);
+            while Instant::now() < settle {
+                mpv.wait(0.05);
+            }
+            if mpv.command(&["screenshot-to-file", &file.to_string_lossy(), "window"]).is_ok() {
+                break;
+            }
+            assert!(Instant::now() < until, "no screenshot");
+        }
+        middle_pixel(&std::fs::read(&file).expect("png"))
+    };
+    let plain = shot("normal");
+    let light = plain.map(|v| (f64::from(v) / 255.0).powf(2.2));
+    for (name, matrix) in crate::filters::FILTERS {
+        let got = shot(name);
+        for channel in 0..3 {
+            let mixed: f64 = (0..3).map(|i| matrix[channel * 3 + i] * light[i]).sum();
+            let expected = mixed.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0;
+            assert!(
+                (f64::from(got[channel]) - expected).abs() <= 6.0,
+                "{name}: {plain:?} became {got:?}, expected {expected:.0} in channel {channel}"
+            );
+        }
+    }
+    assert_eq!(shot("normal"), plain, "normal restores the picture");
+    drop(mpv);
+    let _ = std::fs::remove_dir_all(folder);
 }

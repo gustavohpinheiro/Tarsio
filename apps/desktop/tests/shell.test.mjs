@@ -122,3 +122,14 @@ test('the source bundle script (Python tests)', () => {
   const python = process.platform === 'win32' ? 'python' : 'python3';
   execFileSync(python, ['-B', fileURLToPath(new URL('./test_libmpv_sources.py', import.meta.url))], { stdio: 'pipe' });
 });
+
+test('the bridge offers what the page asks the player for, picture filters included', () => {
+  const player = readFileSync(new URL('../../tizen_web/src/player/android.ts', import.meta.url), 'utf8');
+  const offered = load().window.TarsioNative;
+  const wanted = [...player.matchAll(/this\.bridge\.(player[A-Za-z]+)/g)].map((m) => m[1]);
+  assert.ok(wanted.includes('playerFilter'));
+  // suspending and grabbing the last frame are for systems that stop the app in the background
+  for (const method of new Set(wanted)) {
+    if (method !== 'playerLastFrame') assert.equal(typeof offered[method], 'function', method);
+  }
+});
