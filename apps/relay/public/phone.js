@@ -4,7 +4,7 @@
 import { SecureChannel, derivePairSecret, deriveEntryToken, base64url, unbase64url } from './protocol.js';
 const words = {
   pt: {
-    subtitle: 'Controle pelo celular', viewRemote: 'Controle', viewList: 'Lista', langLabel: 'Idioma',
+    subtitle: 'Controle pelo celular', viewsLabel: 'Telas', viewRemote: 'Controle', viewList: 'Lista', langLabel: 'Idioma',
     fileLabel: 'Arquivo da lista (.m3u)', fileHint: 'O conteúdo vai cifrado direto para a TV (até 3 MB).', tabFile: 'Arquivo', sendFile: 'Enviar arquivo',
     needFile: 'Escolha um arquivo .m3u', badFile: 'Este arquivo não é uma lista M3U.', bigFile: 'Arquivo grande demais (máximo 3 MB).',
     needXtream: 'Informe endereço, usuário e senha.',
@@ -33,7 +33,7 @@ const words = {
     'account.rejected': 'Não foi possível concluir na TV.', 'account.invalid': 'Dados da conta inválidos.'
   },
   en: {
-    subtitle: 'Phone control', viewRemote: 'Remote', viewList: 'Playlist', langLabel: 'Language',
+    subtitle: 'Phone control', viewsLabel: 'Views', viewRemote: 'Remote', viewList: 'Playlist', langLabel: 'Language',
     fileLabel: 'Playlist file (.m3u)', fileHint: 'The content goes encrypted straight to the TV (up to 3 MB).', tabFile: 'File', sendFile: 'Send file',
     needFile: 'Choose an .m3u file', badFile: 'This file is not an M3U playlist.', bigFile: 'File too large (3 MB maximum).',
     needXtream: 'Enter address, username and password.',
@@ -62,7 +62,7 @@ const words = {
     'account.rejected': 'Could not complete on the TV.', 'account.invalid': 'Invalid account details.'
   },
   es: {
-    subtitle: 'Control desde el móvil', viewRemote: 'Control', viewList: 'Lista', langLabel: 'Idioma',
+    subtitle: 'Control desde el móvil', viewsLabel: 'Vistas', viewRemote: 'Control', viewList: 'Lista', langLabel: 'Idioma',
     fileLabel: 'Archivo de la lista (.m3u)', fileHint: 'El contenido va cifrado directo a la TV (hasta 3 MB).', tabFile: 'Archivo', sendFile: 'Enviar archivo',
     needFile: 'Elige un archivo .m3u', badFile: 'Este archivo no es una lista M3U.', bigFile: 'Archivo demasiado grande (máximo 3 MB).',
     needXtream: 'Introduce dirección, usuario y contraseña.',
@@ -182,7 +182,8 @@ async function initialize() {
   if (pair.upload) $('tabFile').hidden = false;
   else { $('m3uLabel').textContent = t.m3uUrlLabel; $('m3u').rows = 1; $('m3u').inputMode = 'url'; }
   paired(true);
-  showView(Boolean(pair.listSent));
+  // The last view picked for this pairing wins; before any pick, a sent playlist puts the remote first.
+  showView(pair.view ? pair.view === 'remote' : Boolean(pair.listSent));
   token = await deriveEntryToken(unbase64url(pair.secret));
   connect();
 }
@@ -289,8 +290,9 @@ $('sendFile').onclick = async () => {
   if (!value.trimStart().startsWith('#EXTM3U')) { status('badFile', 'err'); return; }
   send({ type: 'source', kind: 'm3u', value });
 };
-$('viewRemote').onclick = () => showView(true);
-$('viewList').onclick = () => showView(false);
+function pickView(view) { showView(view === 'remote'); if (pair) { pair.view = view; save(); } }
+$('viewRemote').onclick = () => pickView('remote');
+$('viewList').onclick = () => pickView('list');
 const PANES = { tabM3u: 'paneM3u', tabXtream: 'paneXtream', tabFile: 'paneFile' };
 for (const tab of Object.keys(PANES)) $(tab).onclick = () => {
   for (const [id, pane] of Object.entries(PANES)) { $(id).setAttribute('aria-pressed', String(id === tab)); $(pane).hidden = id !== tab; }
