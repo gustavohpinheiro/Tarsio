@@ -37,6 +37,7 @@ import {
   isFreshTv,
   isNativeAccountVault,
   readAccountInfo,
+  recordTvDeviceSync,
   recoverTvAccountByCode,
   renameTvAccountDevice,
   rotateTvRecoveryCode,
@@ -45,6 +46,8 @@ import {
   unlockTvAccountPassword,
   type AccountDeviceEntry,
   type AccountEnvelopeDoc,
+  type DeletionChoice,
+  type PlannedDeletion,
 } from '../../core/account';
 import { customDnsKind, DNS_MODES, type DnsMode } from '../../core/dns';
 import { normalizeAltServer } from '../../core/altserver';
@@ -546,6 +549,8 @@ export class SettingsScreen extends MainScreen {
                   this.ctx.resume.removeProfile(profile.id);
                   const active = (JSON.parse(this.ctx.core.raw.profiles()) as { active: string }).active;
                   this.ctx.selectProfile(active);
+                  // grava a marca da exclusão junto com os dados
+                  this.ctx.persistUser();
                 };
                 if (this.ctx.recorder) {
                   void this.ctx.recorder
@@ -1430,25 +1435,36 @@ export class SettingsScreen extends MainScreen {
     if (!this.ctx.core.raw.sensitive_allowed()) { this.ctx.toast(tr('profile.child_pin_required')); return; }
     this.ctx.modal.confirm(tr('confirm.remove', name), () => {
       if (!this.ctx.core.raw.sensitive_allowed()) { this.ctx.toast(tr('profile.child_pin_required')); return; }
-      this.setAlt(id, null);
-      const prefs = this.ctx.prefs();
-      const formats = { ...prefs.xtreamFormats }; delete formats[id];
-      const channels = { ...prefs.xtreamChannelFormats };
-      for (const key of Object.keys(channels)) if (key.startsWith(id + ':')) delete channels[key];
-      this.ctx.savePrefs({ xtreamFormats: formats, xtreamChannelFormats: channels });
       this.ctx.dispatch({ type: 'remove_source', id });
-      this.ctx.sourceRemoved?.(id);
-      this.ctx.loader.forget(id);
-      const fetched = this.ctx.store.load<Record<string, number>>('fetched', {});
-      if (id in fetched) {
-        delete fetched[id];
-        this.ctx.store.save('fetched', fetched);
-      }
-      const secrets = this.ctx.store.load<Secrets>('secrets', {});
-      delete secrets['src:' + id];
-      this.ctx.store.save('secrets', secrets);
+      this.forgetRemovedSource(id);
+      // grava a marca da exclusão junto com os dados
+      this.ctx.persistUser();
       this.ctx.refresh();
     });
+  }
+
+  /** O que a casca guarda de uma lista, depois de o núcleo apagá-la. */
+  private forgetRemovedSource(id: string): void {
+    this.setAlt(id, null);
+    const prefs = this.ctx.prefs();
+    const formats = { ...prefs.xtreamFormats }; delete formats[id];
+    const channels = { ...prefs.xtreamChannelFormats };
+    for (const key of Object.keys(channels)) if (key.startsWith(id + ':')) delete channels[key];
+    this.ctx.savePrefs({ xtreamFormats: formats, xtreamChannelFormats: channels });
+    this.ctx.sourceRemoved?.(id);
+    this.ctx.loader.forget(id);
+    const fetched = this.ctx.store.load<Record<string, number>>('fetched', {});
+    if (id in fetched) {
+      delete fetched[id];
+      this.ctx.store.save('fetched', fetched);
+    }
+    const secrets = this.ctx.store.load<Secrets>('secrets', {});
+    delete secrets['src:' + id];
+    this.ctx.store.save('secrets', secrets);
+  }
+
+  private isPlaying(): boolean {
+    return this.ctx.snap().screen === 'player' || ['loading', 'buffering', 'playing', 'paused'].includes(this.ctx.playback?.state ?? 'idle');
   }
 
   private commitSource(src: SourceRecord): void {
@@ -2602,6 +2618,8 @@ export class SettingsScreen extends MainScreen {
         return;
       }
       if (outcome.kind === 'pushed') {
+        // o núcleo anotou que a conta recebeu as exclusões
+        this.ctx.withSuppressedAccountDirty?.(() => this.ctx.persistUser());
         this.ctx.toast(tr('account.pushed', outcome.version));
         this.refresh();
         return;
@@ -2621,7 +2639,16 @@ export class SettingsScreen extends MainScreen {
       );
       const yesBtn = h('span', { class: 'btn primary focusable focus', text: tr('common.ok') });
       const noBtn = h('span', { class: 'btn focusable', text: tr('common.cancel') });
-      const apply = (): void => {
+      const deletions = outcome.summary.deletions || [];
+      const playing = this.isPlaying();
+      const removable = playing ? [] : deletions.filter((d) => !d.blocked);
+      const label = (d: PlannedDeletion): string => {
+        let text = tr(d.kind === 'source' ? 'account.del_source' : 'account.del_profile', d.name);
+        if (d.child) text = tr('account.del_child', text);
+        if (d.has_pin) text = tr('account.del_pin', text);
+        return text;
+      };
+      const apply = (choice: DeletionChoice = removable.length > 0 ? 'delete' : 'defer'): void => {
         this.ctx.modal.closeTop();
         try {
           const applied = applyConfirmedDrawer(
@@ -2630,7 +2657,9 @@ export class SettingsScreen extends MainScreen {
             outcome.blobB64,
             outcome.remoteVersion,
             outcome.remoteClock,
-            pin
+            pin,
+            choice,
+            this.isPlaying()
           );
           if (applied.secrets && Object.keys(applied.secrets).length > 0) {
             const cur = this.ctx.store.load<Secrets>('secrets', {});
@@ -2644,18 +2673,26 @@ export class SettingsScreen extends MainScreen {
             if (Array.isArray(applied.effects) && applied.effects.length > 0) {
               this.ctx.applyEffects?.(applied.effects as Effect[]);
             }
+            for (const id of applied.deletedSources) this.forgetRemovedSource(id);
+            for (const id of applied.deletedProfiles) this.ctx.resume.removeProfile(id);
             this.ctx.persistUser();
             this.ctx.playback.applyAudio();
           });
           this.ctx.toast(tr('account.applied'));
           this.refresh();
+          void this.finishAccountApply(relayUrl, pin, applied);
         } catch (e) {
           this.ctx.toast(this.accountErrorText(e));
         }
       };
-      yesBtn.addEventListener('click', apply);
+      yesBtn.addEventListener('click', () => apply());
       noBtn.addEventListener('click', () => this.ctx.modal.closeTop());
       const buttons = [yesBtn, noBtn];
+      if (removable.length > 0) {
+        const keepBtn = h('span', { class: 'btn focusable', text: tr('account.del_keep') });
+        keepBtn.addEventListener('click', () => apply('keep'));
+        buttons.push(keepBtn);
+      }
       // Quem nunca sincronizou pode recusar de vez, sem ouvir a mesma pergunta a cada sincronização.
       if (!readAccountInfo(this.ctx.core.raw, this.ctx.store).last_synced_version) {
         const newBtn = h('span', { class: 'btn focusable', text: tr('account.register_new') });
@@ -2672,6 +2709,16 @@ export class SettingsScreen extends MainScreen {
       if (outcome.summary.pin_profiles_unchanged && outcome.summary.pin_profiles_unchanged.length > 0) {
         protectionWarnings.push(tr('account.pin_kept', outcome.summary.pin_profiles_unchanged.join(', ')));
       }
+      const deletionLines: HTMLElement[] = [];
+      if (removable.length > 0) {
+        deletionLines.push(h('div', { class: 'warn', text: tr('account.del_intro', removable.map(label).join(', ')) }));
+        if (removable.some((d) => d.kind === 'profile')) deletionLines.push(h('div', { class: 'hint', text: tr('account.del_recordings') }));
+      }
+      if (playing && deletions.length > 0) deletionLines.push(h('div', { class: 'warn', text: tr('account.del_playing') }));
+      const active = deletions.filter((d) => d.blocked === 'active');
+      if (active.length > 0) deletionLines.push(h('div', { class: 'hint', text: tr('account.del_blocked_active', active.map(label).join(', ')) }));
+      const stays = deletions.filter((d) => d.blocked === 'main' || d.blocked === 'last_adult');
+      if (stays.length > 0) deletionLines.push(h('div', { class: 'hint', text: tr('account.del_blocked_keeps', stays.map(label).join(', ')) }));
       const modalEl = h(
         'div',
         { class: 'modal' },
@@ -2679,9 +2726,12 @@ export class SettingsScreen extends MainScreen {
         outcome.discardedLocal && !fresh ? h('div', { class: 'warn', text: tr('account.conflict_discarded') }) : null,
         h('div', { class: 'account-diff', text: summary }),
         protectionWarnings.length > 0 ? h('div', { class: 'warn', text: protectionWarnings.join('\n') }) : null,
+        ...deletionLines,
         h('div', { class: 'btns', style: { marginTop: '16px' } }, ...buttons),
       );
-      let focused = 0;
+      // com algo a apagar, o foco começa em cancelar: um OK por engano não apaga nada
+      let focused = removable.length > 0 ? 1 : 0;
+      buttons.forEach((b, i) => b.classList.toggle('focus', i === focused));
       this.ctx.modal.show({
         el: modalEl,
         onKey: (k) => {
@@ -2692,15 +2742,28 @@ export class SettingsScreen extends MainScreen {
             return true;
           }
           if (k === 'ok') {
-            if (focused === 0) apply();
-            else if (focused === 1) this.ctx.modal.closeTop();
-            else buttons[2].click();
+            buttons[focused].click();
             return true;
           }
           return true;
         },
       });
     } catch (e) {
+      this.ctx.toast(this.accountErrorText(e));
+    }
+  }
+
+  /** Depois de aplicar: marca a primeira sincronização e envia o que a conta ainda não sabe. */
+  private async finishAccountApply(relayUrl: string, pin: string, applied: { publish: boolean; firstSync: boolean }): Promise<void> {
+    try {
+      if (applied.firstSync) await recordTvDeviceSync(this.ctx.core.raw, this.ctx.store, relayUrl, pin);
+      if (!applied.publish) return;
+      const prefsJson = JSON.stringify(exportPlayerPrefs(this.ctx.prefs()));
+      await syncTvAccountNow(this.ctx.core.raw, this.ctx.store, relayUrl, prefsJson, pin);
+      this.ctx.withSuppressedAccountDirty?.(() => this.ctx.persistUser());
+      this.refresh();
+    } catch (e) {
+      // o envio fica pendente para a próxima sincronização
       this.ctx.toast(this.accountErrorText(e));
     }
   }

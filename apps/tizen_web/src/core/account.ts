@@ -97,7 +97,23 @@ export interface DrawerPreviewSummary {
   child_restrictions_added?: string[];
   child_unlock_ignored?: string[];
   pin_profiles_unchanged?: string[];
+  deletions?: PlannedDeletion[];
 }
+
+/** Exclusão pedida pela conta que alcança algo desta TV. */
+export interface PlannedDeletion {
+  kind: 'source' | 'profile';
+  id: string;
+  name: string;
+  child: boolean;
+  has_pin: boolean;
+  has_recordings: boolean;
+  /** Vazio quando pode ser apagado agora. */
+  blocked: '' | 'active' | 'main' | 'last_adult';
+}
+
+/** `delete` só depois do OK; `keep` mantém o item e o devolve à conta; `defer` deixa para depois. */
+export type DeletionChoice = 'delete' | 'keep' | 'defer';
 
 export type SyncOutcome =
   | { kind: 'in_sync'; devices: AccountDeviceEntry[] }
@@ -517,6 +533,7 @@ export async function createTvAccount(
     raw.account_tv_seal_drawer(dekB64, created.device_id, created.device_name, 1, now, playerPrefsJson, secretsJson, pin)
   ) as { blob_b64: string };
   const putRes = await putDrawerRemote(relayUrl, created.account_id, created.device_id, created.write_token, sealed.blob_b64, 0, 1);
+  raw.account_deletions_published?.();
   if (nativeVault(raw) && raw.account_session_update) {
     raw.account_session_update(
       JSON.stringify({
@@ -608,7 +625,9 @@ export async function finishTvSignInDevice(
   remember = true
 ): Promise<{ device_id: string; device_name: string }> {
   if (!raw.account_tv_bind_device) throw new Error('profile.error');
-  const now = Math.floor(Date.now() / 1000);
+  // Escolher um aparelho que já existe ainda não é sincronizar: a data só muda quando a TV aplicar o conteúdo
+  // (ver `recordTvDeviceSync`), senão um aparelho preparado perderia o "Aguardando a TV" sem ter recebido nada.
+  const now = deviceId ? 0 : Math.floor(Date.now() / 1000);
   const bound = JSON.parse(
     raw.account_tv_bind_device(JSON.stringify(unlocked.envelope), unlocked.dek_b64, deviceId, deviceName, now, pin)
   ) as { envelope: AccountEnvelopeDoc; device_id: string; device_name: string };
@@ -637,6 +656,23 @@ export async function finishTvSignInDevice(
     updateStoredMeta(raw, store, { username_display: unlocked.username_display, max_seen_clock: 0, dirty: true, last_synced_version: 0 }, pin);
   }
   return { device_id: bound.device_id, device_name: bound.device_name };
+}
+
+/** Registra no índice da conta que esta TV já recebeu ou enviou conteúdo. Falha não desfaz a sincronização. */
+export async function recordTvDeviceSync(raw: EngineApi, store: StoreLike, relayUrl: string, pin: string): Promise<void> {
+  if (!raw.account_tv_bind_device) return;
+  try {
+    const s = readAuthForSync(raw, store, pin);
+    await retryOnConflict(async () => {
+      const remote = await fetchAccountRemote(relayUrl, s.account_id, s.write_token);
+      const next = JSON.parse(raw.account_tv_bind_device!(
+        JSON.stringify(remote.envelope), s.dek_b64, s.device_id, s.device_name, Math.floor(Date.now() / 1000), pin
+      )) as { envelope: AccountEnvelopeDoc };
+      await putAccountRemote(relayUrl, s.account_id, s.write_token, next.envelope, { expected_version: remote.version });
+    });
+  } catch {
+    /* fica para a próxima */
+  }
 }
 
 export async function syncTvAccountNow(
@@ -681,6 +717,7 @@ export async function syncTvAccountNow(
       return syncTvAccountNow(raw, store, relayUrl, playerPrefsJson, pin, true);
     }
     const committedClock = putRes.logical_clock || nextClock;
+    raw.account_deletions_published?.();
     updateStoredMeta(
       raw,
       store,
@@ -693,6 +730,7 @@ export async function syncTvAccountNow(
       },
       pin
     );
+    if (!s.last_synced_version) await recordTvDeviceSync(raw, store, relayUrl, pin);
     return { kind: 'pushed', version: putRes.version || 1, logicalClock: committedClock, devices };
   }
 
@@ -719,7 +757,21 @@ export async function syncTvAccountNow(
 
   if (res === 'in_sync') {
     updateStoredMeta(raw, store, { max_seen_clock: Math.max(lastSeen, remoteDrawer.logicalClock), last_sync_at: now }, pin);
-    return { kind: 'in_sync', devices };
+    // Exclusão adiada (reprodução, perfil ativo): volta a ser perguntada mesmo sem mudança na conta.
+    const again = JSON.parse(raw.account_tv_preview_drawer(s.dek_b64, s.device_id, remoteDrawer.blobB64, pin)) as {
+      summary: DrawerPreviewSummary;
+    };
+    if (!again.summary.deletions?.some((d) => !d.blocked)) return { kind: 'in_sync', devices };
+    return {
+      kind: 'confirm_apply',
+      discardedLocal: false,
+      remoteVersion: remoteDrawer.version,
+      remoteClock: remoteDrawer.logicalClock,
+      updatedAt: remoteDrawer.updatedAt,
+      blobB64: remoteDrawer.blobB64,
+      summary: again.summary,
+      devices,
+    };
   }
 
   if (res === 'push_local') {
@@ -739,6 +791,7 @@ export async function syncTvAccountNow(
     );
     if (!putRes.conflict) {
       const committedClock = putRes.logical_clock || nextClock;
+      raw.account_deletions_published?.();
       updateStoredMeta(
         raw,
         store,
@@ -806,15 +859,28 @@ export function applyConfirmedDrawer(
   blobB64: string,
   remoteVersion: number,
   remoteClock: number,
-  pin: string
+  pin: string,
+  choice: DeletionChoice = 'defer',
+  playing = false
 ): {
   effects: unknown[];
   secrets?: Record<string, string>;
   player_prefs?: Record<string, unknown>;
+  deletedSources: string[];
+  deletedProfiles: string[];
+  /** A conta precisa receber o estado desta TV: sincronize de novo. */
+  publish: boolean;
+  firstSync: boolean;
 } {
   if (!raw.account_tv_apply_drawer) throw new Error('profile.error');
   const s = readAuthForSync(raw, store, pin);
-  const res = JSON.parse(raw.account_tv_apply_drawer(s.dek_b64, s.device_id, blobB64, pin)) as {
+  const firstSync = !readAccountInfo(raw, store).last_synced_version;
+  // nada é apagado durante a reprodução
+  const decision = playing ? 'defer' : choice;
+  const res = JSON.parse(raw.account_tv_apply_drawer(s.dek_b64, s.device_id, blobB64, pin, decision)) as {
+    publish?: boolean;
+    deleted_sources?: string[];
+    deleted_profiles?: string[];
     effects: unknown[];
     secrets?: Record<string, string>;
     player_prefs?: Record<string, unknown>;
@@ -826,17 +892,22 @@ export function applyConfirmedDrawer(
     raw,
     store,
     {
-      logical_clock: nextClock,
+      // com envio pendente o contador passa à frente do visto, como em qualquer ajuste local
+      logical_clock: res.publish ? nextClock + 1 : nextClock,
       // O que se viu do servidor é o que foi aplicado (já conferido contra volta atrás); o contador de ajustes locais
       // adiados ou descartados não pode virar "versão já vista".
       max_seen_clock: nextClock,
       last_synced_version: remoteVersion,
-      dirty: false,
+      dirty: Boolean(res.publish),
       last_sync_at: now,
     },
     pin
   );
   return {
+    deletedSources: res.deleted_sources || [],
+    deletedProfiles: res.deleted_profiles || [],
+    publish: Boolean(res.publish),
+    firstSync,
     effects: Array.isArray(res.effects) ? res.effects : [],
     secrets: res.secrets,
     player_prefs: res.player_prefs,

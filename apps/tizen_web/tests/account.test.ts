@@ -393,6 +393,154 @@ describe('TV preparada pelo painel', () => {
 
   const settingsOf = (effects: unknown[]) => (effects as { type: string; settings?: any }[]).filter(e => e.type === 'persist_settings').pop()!.settings;
 
+  describe('exclusões pedidas pelo painel e feitas na TV', () => {
+    type Drawer = {
+      logical_clock: number;
+      config: { sources: { id: string; name: string }[] };
+      profiles: { id: string; name: string; child: boolean }[];
+      deletions?: { kind: string; id: string; name: string; at: number; item?: unknown }[];
+    };
+
+    /** TV que já recebeu a lista preparada, e o painel mexendo na gaveta dela pelo servidor. */
+    async function synced() {
+      const t = await prepare();
+      const { tv, store, unlocked } = await join(t.deviceId);
+      const key = `${t.created.account_id}:${t.deviceId}`;
+      const sync = () => syncTvAccountNow(tv, store, RELAY, '{}', '');
+      const first = await sync();
+      if (first.kind !== 'confirm_apply') throw new Error(first.kind);
+      applyConfirmedDrawer(tv, store, first.blobB64, first.remoteVersion, first.remoteClock, '');
+      const remote = (): Drawer => {
+        const bytes = t.srv.drawers.get(key)!.bytes;
+        return JSON.parse(tv.account_open_drawer(unlocked.dek_b64, t.deviceId, Buffer.from(bytes).toString('base64')));
+      };
+      const panelSaves = (edit: (d: Drawer) => void, base: Drawer = remote()) => {
+        const saved = t.srv.drawers.get(key)!;
+        edit(base);
+        base.logical_clock = saved.logical_clock + 1;
+        const blob = tv.account_seal_drawer(unlocked.dek_b64, t.deviceId, JSON.stringify(base));
+        t.srv.drawers.set(key, { bytes: Buffer.from(blob, 'base64'), version: saved.version + 1, logical_clock: base.logical_clock, updated_at: t.now });
+      };
+      const panelDeletes = (kind: 'source' | 'profile', id: string) => panelSaves((d) => {
+        const list = kind === 'source' ? d.config.sources : d.profiles;
+        const item = list.find((i) => i.id === id)!;
+        list.splice(list.indexOf(item), 1);
+        d.deletions = [...(d.deletions || []), { kind, id, name: item.name, at: Math.floor(Date.now() / 1000), item }];
+      });
+      const apply = async (choice?: 'delete' | 'keep' | 'defer', playing = false) => {
+        const outcome = await sync();
+        if (outcome.kind !== 'confirm_apply') throw new Error(outcome.kind);
+        const applied = applyConfirmedDrawer(tv, store, outcome.blobB64, outcome.remoteVersion, outcome.remoteClock, '', choice, playing);
+        return { outcome, applied };
+      };
+      const sourceIds = () => (JSON.parse(tv.sources_json()) as { id: string }[]).map((s) => s.id);
+      const profileNames = () => (JSON.parse(tv.profiles()) as { profiles: { name: string }[] }).profiles.map((p) => p.name);
+      // grava o estado da TV na conta, como na primeira sincronização de um aparelho novo
+      markAccountDirty(tv, store);
+      expect((await sync()).kind).toBe('pushed');
+      return { t, tv, store, sync, apply, remote, panelSaves, panelDeletes, sourceIds, profileNames };
+    }
+
+    it('só apaga depois do OK e confirma para a conta', async () => {
+      const s = await synced();
+      s.panelDeletes('source', 'p1');
+      const first = await s.apply();
+      expect(first.outcome.summary.deletions).toMatchObject([{ kind: 'source', id: 'p1', name: 'Canais', blocked: '' }]);
+      expect(s.sourceIds()).toEqual(['p1']);
+      // adiado: volta a ser perguntado sem mudança nova na conta
+      const second = await s.apply('delete');
+      expect(second.applied.deletedSources).toEqual(['p1']);
+      expect(second.applied.publish).toBe(true);
+      expect(s.sourceIds()).toEqual([]);
+      expect((await s.sync()).kind).toBe('pushed');
+      expect(s.remote().config.sources).toEqual([]);
+      expect(s.remote().deletions).toMatchObject([{ kind: 'source', id: 'p1' }]);
+      expect(s.remote().deletions![0].item).toBeUndefined();
+      expect((await s.sync()).kind).toBe('in_sync');
+    });
+
+    it('manter nesta TV descarta a marca e devolve a lista à conta', async () => {
+      const s = await synced();
+      s.panelDeletes('source', 'p1');
+      const { applied } = await s.apply('keep');
+      expect(applied.publish).toBe(true);
+      expect((await s.sync()).kind).toBe('pushed');
+      expect(s.remote().config.sources.map((x) => x.id)).toEqual(['p1']);
+      expect(s.remote().deletions).toBeUndefined();
+      expect((await s.sync()).kind).toBe('in_sync');
+    });
+
+    it('não apaga durante a reprodução, e desfazer no painel encerra o pedido', async () => {
+      const s = await synced();
+      s.panelDeletes('source', 'p1');
+      const { applied } = await s.apply('delete', true);
+      expect(applied.deletedSources).toEqual([]);
+      expect(s.sourceIds()).toEqual(['p1']);
+      s.panelSaves((d) => {
+        d.config.sources.push(d.deletions![0].item as Drawer['config']['sources'][0]);
+        d.deletions = [];
+      });
+      const { outcome } = await s.apply();
+      expect(outcome.summary.deletions).toEqual([]);
+      expect((await s.sync()).kind).toBe('in_sync');
+    });
+
+    it('o que foi apagado na TV não volta por uma gravação antiga e leva a marca', async () => {
+      const s = await synced();
+      const stale = s.remote();
+      s.tv.dispatch(JSON.stringify({ type: 'remove_source', id: 'p1' }));
+      markAccountDirty(s.tv, s.store);
+      s.panelSaves(() => {}, stale);
+      const { applied } = await s.apply();
+      expect(s.sourceIds()).toEqual([]);
+      expect(applied.publish).toBe(true);
+      expect((await s.sync()).kind).toBe('pushed');
+      expect(s.remote().config.sources).toEqual([]);
+      expect(s.remote().deletions).toMatchObject([{ kind: 'source', id: 'p1', name: 'Canais' }]);
+    });
+
+    it('perfil: exige o PIN principal, destaca o infantil e nunca apaga o principal nem o ativo', async () => {
+      const s = await synced();
+      s.tv.add_profile('kid', 'Kid');
+      s.tv.add_profile('bia', 'Bia');
+      s.tv.configure_child('kid', true, '');
+      s.tv.select_profile('bia');
+      markAccountDirty(s.tv, s.store);
+      expect((await s.sync()).kind).toBe('pushed');
+      for (const id of ['kid', 'bia', 'default']) s.panelDeletes('profile', id);
+      const outcome = await s.sync();
+      if (outcome.kind !== 'confirm_apply') throw new Error(outcome.kind);
+      const planned = Object.fromEntries(outcome.summary.deletions!.map((d) => [d.id, d]));
+      expect(planned.kid).toMatchObject({ child: true, blocked: '' });
+      expect(planned.bia.blocked).toBe('active');
+      expect(planned.default.blocked).toBe('main');
+
+      s.tv.set_pin('1111', 'x');
+      s.tv.set_profile_pin('default', '1111', '2222', false);
+      const run = (pin: string) => applyConfirmedDrawer(s.tv, s.store, outcome.blobB64, outcome.remoteVersion, outcome.remoteClock, pin, 'delete');
+      expect(() => run('')).toThrow();
+      expect(s.profileNames()).toContain('Kid');
+      expect(run('2222').deletedProfiles).toEqual(['kid']);
+      expect(s.profileNames()).not.toContain('Kid');
+      expect(s.profileNames()).toContain('Bia');
+      expect(s.profileNames()).toHaveLength(2);
+    });
+
+    it('cadastrar como novo aparelho mantém o preparado aguardando a TV', async () => {
+      const t = await prepare();
+      const { tv, store } = await join(t.deviceId);
+      const panel = makeEngine() as any;
+      const lastSync = async () => {
+        const unlocked = await unlockTvAccountPassword(panel, RELAY, 'ana', PASSWORD, '');
+        return unlocked.devices.find((d) => d.id === t.deviceId)!.last_sync_at;
+      };
+      expect((await syncTvAccountNow(tv, store, RELAY, '{}', '')).kind).toBe('confirm_apply');
+      await registerTvAsNewDevice(tv, store, RELAY, 'Cozinha', '');
+      expect((await syncTvAccountNow(tv, store, RELAY, '{}', '')).kind).toBe('pushed');
+      expect(await lastSync()).toBe(0);
+    });
+  });
+
   it('marca o aparelho que aguarda a TV e reconhece a TV sem dados próprios', async () => {
     const t = await prepare();
     const tv = makeEngine();
