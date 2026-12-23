@@ -5,7 +5,7 @@ import { SecureChannel, derivePairSecret, deriveEntryToken, base64url, unbase64u
 const words = {
   pt: {
     subtitle: 'Controle pelo celular', viewsLabel: 'Telas', viewRemote: 'Controle', viewList: 'Lista', langLabel: 'Idioma',
-    fileLabel: 'Arquivo da lista (.m3u)', fileHint: 'O conteúdo vai cifrado direto para a TV (até 3 MB).', tabFile: 'Arquivo', sendFile: 'Enviar arquivo',
+    fileLabel: 'Arquivo da lista (.m3u)', fileHint: 'O conteúdo vai cifrado direto para a TV (até 3 MB).', tabFile: 'Arquivo', pickFile: 'Escolher arquivo', noFile: 'Nenhum arquivo escolhido', sendFile: 'Enviar arquivo',
     needFile: 'Escolha um arquivo .m3u', badFile: 'Este arquivo não é uma lista M3U.', bigFile: 'Arquivo grande demais (máximo 3 MB).',
     needXtream: 'Informe endereço, usuário e senha.',
     expired: 'Este pareamento venceu ou foi encerrado.', expiredHelp: 'Na TV, abra o QR de novo e leia com a câmera.',
@@ -34,7 +34,7 @@ const words = {
   },
   en: {
     subtitle: 'Phone control', viewsLabel: 'Views', viewRemote: 'Remote', viewList: 'Playlist', langLabel: 'Language',
-    fileLabel: 'Playlist file (.m3u)', fileHint: 'The content goes encrypted straight to the TV (up to 3 MB).', tabFile: 'File', sendFile: 'Send file',
+    fileLabel: 'Playlist file (.m3u)', fileHint: 'The content goes encrypted straight to the TV (up to 3 MB).', tabFile: 'File', pickFile: 'Choose file', noFile: 'No file chosen', sendFile: 'Send file',
     needFile: 'Choose an .m3u file', badFile: 'This file is not an M3U playlist.', bigFile: 'File too large (3 MB maximum).',
     needXtream: 'Enter address, username and password.',
     expired: 'This pairing expired or was ended.', expiredHelp: 'On the TV, open the QR again and scan it with the camera.',
@@ -63,7 +63,7 @@ const words = {
   },
   es: {
     subtitle: 'Control desde el móvil', viewsLabel: 'Vistas', viewRemote: 'Control', viewList: 'Lista', langLabel: 'Idioma',
-    fileLabel: 'Archivo de la lista (.m3u)', fileHint: 'El contenido va cifrado directo a la TV (hasta 3 MB).', tabFile: 'Archivo', sendFile: 'Enviar archivo',
+    fileLabel: 'Archivo de la lista (.m3u)', fileHint: 'El contenido va cifrado directo a la TV (hasta 3 MB).', tabFile: 'Archivo', pickFile: 'Elegir archivo', noFile: 'Ningún archivo elegido', sendFile: 'Enviar archivo',
     needFile: 'Elige un archivo .m3u', badFile: 'Este archivo no es una lista M3U.', bigFile: 'Archivo demasiado grande (máximo 3 MB).',
     needXtream: 'Introduce dirección, usuario y contraseña.',
     expired: 'Esta vinculación venció o se cerró.', expiredHelp: 'En la TV, abre el QR otra vez y escanéalo con la cámara.',
@@ -106,8 +106,9 @@ function detectLang() {
 let lang = detectLang(), t = words[lang];
 const TEXT_IDS = ['subtitle', 'viewRemote', 'viewList', 'typeTitle', 'textLabel', 'sendText', 'textHint', 'sourceTitle', 'urlLabel', 'userLabel', 'passwordLabel', 'sendXtream',
   'sendM3u', 'tabFile', 'fileLabel', 'fileHint', 'sendFile', 'nopairTitle', 'nopair1', 'nopair2', 'nopair3',
-  'accountTitle', 'accModeLabel', 'accOptLogin', 'accOptCreate', 'accUserLabel', 'accPassLabel', 'accDeviceLabel', 'sendAccount', 'forget', 'forgetAsk', 'forgetNo', 'forgetYes', 'goRemote'];
+  'accountTitle', 'accModeLabel', 'accOptLogin', 'accOptCreate', 'accUserLabel', 'accPassLabel', 'accDeviceLabel', 'sendAccount', 'forget', 'forgetAsk', 'forgetNo', 'forgetYes', 'goRemote', 'pickFile'];
 let current = { key: '', kind: 'wait', help: '' };
+function showFileName() { $('fileName').textContent = $('file').files?.[0]?.name || t.noFile; }
 // The button that sent something stays off until the TV answers, the link drops or this long passes.
 const SENDING_MS = 15000;
 let sending = null, sendingTimer;
@@ -125,6 +126,7 @@ function stopSending() {
 function paint() {
   for (const id of TEXT_IDS) { const el = $(id); if (el) el.textContent = t[id]; }
   if (sending) sending.textContent = t.sending;
+  showFileName();
   if (!$('sent').hidden) $('sentText').textContent = t['source.ok'];
   const m3uLabel = $('m3uLabel'); if (m3uLabel) m3uLabel.textContent = pair && !pair.upload ? t.m3uUrlLabel : t.m3uLabel;
   document.querySelectorAll('[data-i18n]').forEach(el => { el.textContent = t[el.dataset.i18n]; });
@@ -322,6 +324,9 @@ const sendText = () => send({ type: 'text', text: $('text').value });
 $('sendText').onclick = sendText;
 $('text').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); sendText(); } });
 $('sendM3u').onclick = () => { const value = $('m3u').value.trim(); if (!value || (!pair?.upload && !/^https?:\/\//i.test(value))) { status('needUrl', 'err'); return; } if (send({ type: 'source', kind: 'm3u', value })) startSending($('sendM3u')); };
+// The native file control cuts its text short on a phone, so the page shows its own button and name.
+$('pickFile').onclick = () => $('file').click();
+$('file').onchange = showFileName;
 const MAX_FILE = 3 * 1024 * 1024;
 $('sendFile').onclick = async () => {
   const file = $('file').files?.[0];

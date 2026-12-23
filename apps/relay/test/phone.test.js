@@ -482,3 +482,11 @@ it('words the password rule without symbols', () => {
   const script = readFileSync(new URL('../public/phone.js', import.meta.url), 'utf8');
   expect(script.match(/'account\.weak': '[^']*12 [^']*4 [^']*'/g)).toHaveLength(3);
 });
+
+it('shows the chosen file name under its own button', async () => {
+  const ctx = await load('en', { upload: true });
+  expect(ctx.element('fileName').textContent).toBe('No file chosen');
+  ctx.element('file').files = [{ name: 'channels.m3u' }];
+  ctx.element('file').onchange();
+  expect(ctx.element('fileName').textContent).toBe('channels.m3u');
+});
