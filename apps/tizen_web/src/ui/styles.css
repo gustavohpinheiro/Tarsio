@@ -1129,7 +1129,7 @@ body.pointer .poster:hover .card-x {
   transition: transform 0.18s ease;
 }
 .rail-block {
-  height: 382px;
+  height: 376px;
   box-sizing: border-box;
 }
 .rail-title {
@@ -1497,11 +1497,15 @@ body.light .player .q-hdr, body.light-mode .player .q-hdr { background: var(--pa
   text-align: right;
 }
 .home-has-summary .hero {
-  height: 212px;
+  height: 204px;
 }
 .home-has-summary .rails-view {
-  height: 732px;
-  margin-top: 14px;
+  height: 744px;
+  margin-top: 10px;
+}
+/* a barra sobe para junto dos cartões: a da segunda fileira fica dentro da área visível */
+.rails-view .hrail-bar {
+  bottom: 10px;
 }
 .pc-fav {
   color: var(--star);
