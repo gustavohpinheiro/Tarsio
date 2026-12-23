@@ -20,7 +20,7 @@ export function onboardingSteps(text: string): string[] {
 type PhonePhase = 'idle' | 'creating' | 'waiting' | 'failed';
 /** Tempo da confirmação na tela antes de seguir para o carregamento. */
 const CONFIRM_MS = 2500;
-interface Action { label: string; run: () => void; primary?: boolean; small?: boolean }
+interface Action { label: string; run: () => void; primary?: boolean; small?: boolean; quiet?: boolean }
 
 export class OnboardingScreen implements Screen {
   readonly el = h('div', { class: 'screen', style: { flexDirection: 'column' } });
@@ -139,7 +139,7 @@ export class OnboardingScreen implements Screen {
       const child = this.child();
       if (this.ctx.relay?.enabled && !child) {
         // com o QR aberto, o primeiro botão o fecha: o foco não passa para "Digitar na TV" como se fosse o principal
-        if (this.phone === 'waiting' || this.phone === 'creating') a.push({ label: tr('first.close_qr'), run: () => { this.closePhone(); this.draw(); } });
+        if (this.phone === 'waiting' || this.phone === 'creating') a.push({ label: tr('first.close_qr'), quiet: true, run: () => { this.closePhone(); this.draw(); } });
         else a.push({ label: tr(this.phone === 'failed' ? 'first.retry' : 'first.phone'), run: () => this.startPhone(), primary: true });
       }
       a.push({ label: tr('first.type'), run: this.openAddSource, primary: !a.length });
@@ -170,7 +170,7 @@ export class OnboardingScreen implements Screen {
     if (snap.onboarding.step !== this.step) { this.step = snap.onboarding.step; this.idx = 0; }
     const acts = this.actions();
     this.idx = Math.min(this.idx, acts.length - 1);
-    const btns = acts.map((a, i) => h('span', { class: 'btn focusable' + (a.primary ? ' primary' : '') + (a.small ? ' small' : '') + (i === this.idx ? ' focus' : ''), text: a.label }));
+    const btns = acts.map((a, i) => h('span', { class: 'btn focusable' + (a.primary ? ' primary' : '') + (a.small ? ' small' : '') + (a.quiet ? ' quiet' : '') + (i === this.idx ? ' focus' : ''), text: a.label }));
     btns.forEach((b, i) => {
       b.addEventListener('mouseenter', () => {
         this.idx = i;
@@ -206,7 +206,8 @@ export class OnboardingScreen implements Screen {
 
   private firstRunView(acts: Action[], btns: HTMLElement[]): HTMLElement {
     const phoneAvailable = !!this.ctx.relay?.enabled && !this.child();
-    const steps = phoneAvailable ? ['first.step1', 'first.step2', 'first.step3'] : ['first.type_step1', 'first.type_step2', 'first.step3'];
+    const steps = this.phone === 'creating' || this.phone === 'waiting' ? ['first.qr_step1', 'first.qr_step2', 'first.qr_step3']
+      : phoneAvailable ? ['first.step1', 'first.step2', 'first.step3'] : ['first.type_step1', 'first.type_step2', 'first.step3'];
     const panel = this.phone === 'creating' ? h('div', { class: 'first-phone' }, loadingIndicator(tr('relay.loading')))
       : this.phone === 'waiting' ? h('div', { class: 'first-phone' }, h('h2', { text: tr('relay.scan') }), h('img', { class: 'first-qr', attrs: { src: this.qr, alt: tr('relay.scan') } }), h('p', { text: tr('first.waiting') }))
       : this.phone === 'failed' ? h('div', { class: 'first-phone' }, h('h2', { text: tr('first.failed') }), h('p', { text: tr('first.failed_hint') }))

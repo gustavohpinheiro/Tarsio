@@ -117,6 +117,10 @@ describe('primeira abertura', () => {
     t.screen.onKey('ok');
     await flush();
     expect(t.focused()).toBe('Fechar o QR code');
+    expect(t.buttons().find(b => b.textContent === 'Fechar o QR code')?.className.split(' ')).toContain('quiet');
+    const texts = t.root.all().map(n => n.textContent);
+    expect(texts).toContain('1. Aponte a câmera para o código.');
+    expect(texts).toContain('3. Ela aparece aqui.');
     // digitou na TV (ou pulou): a tela sai sem lista do celular
     t.state.sources = [{ id: 's1' }];
     t.screen.onHide();
