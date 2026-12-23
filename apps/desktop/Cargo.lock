@@ -3982,7 +3982,6 @@ name = "tarsio-desktop"
 version = "0.1.0"
 dependencies = [
  "iptv_ffi",
- "iptv_net",
  "keyring",
  "libloading 0.8.9",
  "rustls",
