@@ -319,14 +319,20 @@ fn core_call(app: &AppHandle, shell: &Shell, body: &[u8]) -> String {
                 let handle = app.clone();
                 let _ = app.run_on_main_thread(move || refresh_menu(&handle));
             }
-            if reply.starts_with('e') {
-                // the method only: the reason may quote an address with a user name and password
-                eprintln!("core: {} failed", method.chars().take(60).collect::<String>());
-                return "u".into();
-            }
-            reply
+            page_reply(&method, reply)
         }
     }
+}
+
+/// What the page gets for a core reply. An error (`e...`) is neutral for the page, except for
+/// `dispatch`: the page shows why the action was refused instead of taking it as done.
+fn page_reply(method: &str, reply: String) -> String {
+    if !reply.starts_with('e') {
+        return reply;
+    }
+    // the method only: the reason may quote an address with a user name and password
+    eprintln!("core: {} failed", method.chars().take(60).collect::<String>());
+    if method == "dispatch" { reply } else { "u".into() }
 }
 
 /// `window.TarsioNative` and the shortcuts of the shell.
@@ -677,6 +683,13 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(!within(Duration::from_millis(100), || std::thread::sleep(Duration::from_secs(30))));
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_refused_action_reaches_the_page_and_other_errors_do_not() {
+        assert_eq!(page_reply("dispatch", "edispatch: PIN".into()), "edispatch: PIN");
+        assert_eq!(page_reply("items_page", "eitems_page: detail".into()), "u");
+        assert_eq!(page_reply("dispatch", "s[]".into()), "s[]");
     }
 
     #[test]
