@@ -1,0 +1,85 @@
+# Tarsio for Windows, Linux and macOS
+
+[Português](README.pt.md) | English | [Español](README.es.md)
+
+A thin [Tauri 2](https://tauri.app) shell, the same model as the Android app: the web interface of
+[`apps/tizen_web`](../tizen_web), the native Rust core behind the `TarsioCore` bridge (path dependency on
+`iptv_ffi`, no UniFFI bindings) and [libmpv](https://mpv.io) behind the `TarsioNative` bridge. No screen and no
+business rule is written here.
+
+## Status
+
+| System | Video | State |
+| --- | --- | --- |
+| Windows 10/11 x64 | behind the transparent interface | built and tried by hand |
+| Linux | in a window of its own (mpv keys) | only meant to build in the workflow; never run |
+| macOS | in a window of its own | only meant to build in the workflow; never run, video is doubtful |
+
+Why no video plane outside Windows: WebKitGTK paints into the toplevel window, so a child X11 window would cover the
+page (and Wayland has none); on macOS libmpv cannot reliably draw into a foreign view. Both need the mpv
+[render API](https://github.com/mpv-player/mpv/blob/master/include/mpv/render.h) with an OpenGL surface under the web
+view, which is not written yet.
+
+Not available yet: recording (hidden), Chromecast, voice search.
+
+## Build
+
+Requirements: stable Rust, Node 22+, `wasm-pack`. Windows also needs the WebView2 runtime (part of Windows 11).
+Linux needs `libwebkit2gtk-4.1-dev librsvg2-dev libdbus-1-dev libxdo-dev patchelf` to build and `libmpv2` (or
+`libmpv1`) to run.
+
+```bash
+cd apps/tizen_web && npm ci && npm run wasm && npm run build    # the interface (set VITE_RELAY_URL for your server)
+cd ../desktop && npm ci
+npm run libmpv                  # Windows: downloads the pinned libmpv into vendor/ (SHA-256 checked)
+cargo test
+npm run build                   # NSIS installer, .deb and AppImage, or .dmg
+node scripts/package-zip.mjs    # Windows: portable .zip
+```
+
+The `Desktop packages` workflow (manual, `.github/workflows/desktop.yml`) builds all of them as artifacts and
+publishes nothing.
+
+## Using it
+
+Open a playlist from the menu (`Ctrl+O`), by dragging an `.m3u`/`.m3u8` file onto the window, or from the app's
+own source screen.
+
+| Key | Action |
+| --- | --- |
+| arrows, Enter, Backspace | move, choose, go back (the interface is the TV one; the mouse works too) |
+| Space | play / pause |
+| F, F11, double click | full screen |
+| Esc | leave full screen, otherwise go back |
+| M, `+`, `-` | mute and volume, while playing |
+| `[`, `]` | speed, for movies and series |
+
+Data lives in `%APPDATA%\io.github.gustavohpinheiro.tarsio`, `~/.local/share/io.github.gustavohpinheiro.tarsio` or
+`~/Library/Application Support/io.github.gustavohpinheiro.tarsio`; `TARSIO_DATA_DIR` overrides it. Passwords go to
+Credential Manager, Secret Service or Keychain; without a vault the app warns and does not save them.
+
+## Unsigned packages
+
+The packages are not signed with a paid certificate.
+
+- **Windows:** SmartScreen shows "Windows protected your PC". Choose *More info* > *Run anyway*.
+- **macOS:** Gatekeeper refuses to open the app. Move it to Applications, try to open it, then use *System
+  Settings* > *Privacy & Security* > *Open Anyway*.
+
+## Security
+
+The page gets no Tauri IPC permission. Everything is served on the app's own origin (`tarsio`), navigation away from
+it and new windows are refused, and the content security policy allows scripts from the app only. The player opens
+network addresses only (never local files named by a playlist), with mpv configuration files, scripts and `ytdl`
+disabled.
+
+## Server (pairing and account)
+
+The relay does not accept the computer app's origin yet. To allow it, add `'http://tarsio.localhost'` and
+`'tarsio://localhost'` to `TV_ORIGINS` in both `apps/relay/src/index.js` and `apps/relay/src/backup.js`.
+
+## libmpv
+
+Windows packages ship `libmpv-2.dll` from the builds by shinchiro listed on <https://mpv.io/installation/>
+(version and SHA-256 in [`scripts/fetch-libmpv.mjs`](scripts/fetch-libmpv.mjs)); it is GPL software, like Tarsio. See
+[`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md).

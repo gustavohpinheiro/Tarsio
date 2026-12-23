@@ -53,6 +53,10 @@ A sincronização opcional entre várias TVs (`Ajustes -> Conta Tarsio`) e o pai
 - **Chave e armazenamento local:** perder a senha e também o código de recuperação de 128 bits significa perder os dados para sempre. No Android, os segredos da sessão ficam no Keystore do sistema; no Tizen não há cofre de hardware, portanto sessões lembradas ficam no armazenamento local do app (`localStorage`), havendo a opção de manter a sessão apenas na RAM.
 - **Base legal e contato do controlador:** execução de serviço solicitado pelo titular e legítimo interesse contra abusos. Dúvidas, solicitações de titular ou relatos de segurança podem ser enviados via **Issues** ou **Security Advisory privado** no repositório GitHub do projeto.
 
+## App para computador
+
+Há uma primeira versão para Windows, Linux e macOS; o vídeo atrás da interface por enquanto só funciona no Windows. Veja [`apps/desktop`](apps/desktop/README.pt.md).
+
 ## Como começar e contribuir
 
 Consulte [README](README.md) e [`CONTRIBUTING.md`](CONTRIBUTING.md) para preparação do ambiente (Rust, Node 20+, JDK 17 / Android SDK) e verificações obrigatórias.

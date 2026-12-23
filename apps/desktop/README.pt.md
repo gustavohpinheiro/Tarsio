@@ -1,0 +1,83 @@
+# Tarsio para Windows, Linux e macOS
+
+Português | [English](README.md) | [Español](README.es.md)
+
+Uma casca fina em [Tauri 2](https://tauri.app), no mesmo modelo do app Android: a interface web de
+[`apps/tizen_web`](../tizen_web), o núcleo Rust nativo atrás da ponte `TarsioCore` (dependência por caminho de
+`iptv_ffi`, sem UniFFI) e o [libmpv](https://mpv.io) atrás da ponte `TarsioNative`. Nenhuma tela e nenhuma regra de
+negócio é escrita aqui.
+
+## Situação
+
+| Sistema | Vídeo | Estado |
+| --- | --- | --- |
+| Windows 10/11 x64 | atrás da interface transparente | compilado e testado à mão |
+| Linux | em janela própria (teclas do mpv) | previsto só para compilar no workflow; nunca executado |
+| macOS | em janela própria | previsto só para compilar no workflow; nunca executado, vídeo duvidoso |
+
+Por que não há plano de vídeo fora do Windows: o WebKitGTK desenha na própria janela, então uma janela X11 filha
+cobriria a página (e o Wayland não tem isso); no macOS o libmpv não desenha com segurança numa vista alheia. Nos dois
+é preciso a [render API](https://github.com/mpv-player/mpv/blob/master/include/mpv/render.h) do mpv com uma superfície
+OpenGL sob o WebView, que ainda não foi escrita.
+
+Ainda não há: gravação (escondida), Chromecast, busca por voz.
+
+## Compilar
+
+Requisitos: Rust estável, Node 22+, `wasm-pack`. No Windows, também o runtime do WebView2 (já vem no Windows 11). No
+Linux, `libwebkit2gtk-4.1-dev librsvg2-dev libdbus-1-dev libxdo-dev patchelf` para compilar e `libmpv2` (ou
+`libmpv1`) para executar.
+
+```bash
+cd apps/tizen_web && npm ci && npm run wasm && npm run build    # a interface (defina VITE_RELAY_URL do seu servidor)
+cd ../desktop && npm ci
+npm run libmpv                  # Windows: baixa o libmpv fixado para vendor/ (SHA-256 conferido)
+cargo test
+npm run build                   # instalador NSIS, .deb e AppImage, ou .dmg
+node scripts/package-zip.mjs    # Windows: .zip portátil
+```
+
+O workflow `Desktop packages` (manual, `.github/workflows/desktop.yml`) gera todos como artefatos e não publica nada.
+
+## Como usar
+
+Abra uma lista pelo menu (`Ctrl+O`), arrastando um arquivo `.m3u`/`.m3u8` para a janela ou pela tela de fontes do app.
+
+| Tecla | Ação |
+| --- | --- |
+| setas, Enter, Backspace | mover, escolher, voltar (a interface é a da TV; o mouse também funciona) |
+| Espaço | tocar / pausar |
+| F, F11, duplo clique | tela cheia |
+| Esc | sair da tela cheia; fora dela, voltar |
+| M, `+`, `-` | mudo e volume, durante a reprodução |
+| `[`, `]` | velocidade, em filmes e séries |
+
+Os dados ficam em `%APPDATA%\io.github.gustavohpinheiro.tarsio`, `~/.local/share/io.github.gustavohpinheiro.tarsio`
+ou `~/Library/Application Support/io.github.gustavohpinheiro.tarsio`; `TARSIO_DATA_DIR` muda a pasta. As senhas vão
+para o Credential Manager, o Secret Service ou o Keychain; sem cofre o app avisa e não as guarda.
+
+## Pacotes sem assinatura
+
+Os pacotes não são assinados com certificado pago.
+
+- **Windows:** o SmartScreen mostra "O Windows protegeu o computador". Escolha *Mais informações* > *Executar assim
+  mesmo*.
+- **macOS:** o Gatekeeper não deixa abrir. Mova o app para Aplicativos, tente abrir e depois use *Ajustes do Sistema*
+  > *Privacidade e Segurança* > *Abrir Mesmo Assim*.
+
+## Segurança
+
+A página não recebe nenhuma permissão de IPC do Tauri. Tudo é servido na origem do próprio app (`tarsio`), navegar
+para fora e abrir janelas é recusado, e a política de conteúdo só aceita scripts do app. O reprodutor abre apenas
+endereços de rede (nunca arquivos locais citados numa lista), sem arquivos de configuração, scripts nem `ytdl` do mpv.
+
+## Servidor (pareamento e conta)
+
+O retransmissor ainda não aceita a origem do app de computador. Para aceitar, acrescente `'http://tarsio.localhost'` e
+`'tarsio://localhost'` a `TV_ORIGINS` em `apps/relay/src/index.js` e em `apps/relay/src/backup.js`.
+
+## libmpv
+
+Os pacotes do Windows levam o `libmpv-2.dll` das compilações de shinchiro listadas em <https://mpv.io/installation/>
+(versão e SHA-256 em [`scripts/fetch-libmpv.mjs`](scripts/fetch-libmpv.mjs)); é software GPL, como o Tarsio. Veja
+[`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md).

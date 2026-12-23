@@ -47,6 +47,10 @@ La sincronización opcional entre varias TVs (`Ajustes -> Cuenta Tarsio`) y el p
 - **Claves y almacenamiento local:** perder la contraseña y también el código de recuperación de 128 bits supone perder los datos para siempre. En Android los secretos van al Keystore del sistema; en Tizen (sin almacén hardware) las sesiones recordadas quedan en `localStorage`, con opción de mantener la sesión solo en RAM.
 - **Base legal y contacto del responsable:** prestación del servicio solicitado por el usuario e interés legítimo contra abusos. Puedes contactar mediante **GitHub Issues** o **Security Advisory privado** en el repositorio del proyecto.
 
+## App de escritorio
+
+Hay una primera versión para Windows, Linux y macOS; el vídeo detrás de la interfaz por ahora solo funciona en Windows. Vea [`apps/desktop`](apps/desktop/README.es.md).
+
 ## Cómo empezar y contribuir
 
 Consulta [README](README.md) y [`CONTRIBUTING.md`](CONTRIBUTING.md) para configurar el entorno (Rust, Node 20+, JDK 17 / Android SDK) y ejecutar las comprobaciones.
