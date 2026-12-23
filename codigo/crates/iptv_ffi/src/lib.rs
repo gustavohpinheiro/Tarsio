@@ -5137,6 +5137,37 @@ mod account_vault_tests {
     }
 
     #[test]
+    fn tres_tvs_trocando_gavetas_em_qualquer_ordem_chegam_a_mesma_identidade() {
+        let orders: [[(usize, usize); 6]; 3] = [
+            [(0, 1), (1, 2), (2, 0), (0, 1), (1, 2), (2, 0)],
+            [(2, 1), (1, 0), (0, 2), (2, 1), (1, 0), (0, 2)],
+            // trocas cruzadas antes de qualquer uma ter visto o resultado da outra
+            [(0, 1), (1, 0), (1, 2), (2, 1), (0, 2), (2, 0)],
+        ];
+        for order in orders {
+            let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+            let tvs: Vec<_> = dirs.iter().zip(["A", "B", "C"]).map(|(dir, device)| tv(dir, device)).collect();
+            let ids: Vec<i64> = tvs.iter().map(|t| t.add_profile("Ana".into()).unwrap()).collect();
+            let smallest = (0..3).map(|i| tvs[i].profile_gid(ids[i]).unwrap()).min().unwrap();
+            let drawer = |eng: &super::Engine| {
+                let profiles = sealed(eng)["profiles"].clone();
+                blob(profiles, serde_json::json!([]), serde_json::json!([]))
+            };
+            // as duas trocas cruzadas usam gavetas lidas antes de aplicar
+            for pair in order.chunks(2) {
+                let sent: Vec<_> = pair.iter().map(|&(from, to)| (drawer(&tvs[from]), to)).collect();
+                for (blob, to) in sent {
+                    tvs[to].account_tv_apply_drawer_json("D", &blob, "", "").unwrap();
+                }
+            }
+            for (eng, id) in tvs.iter().zip(&ids) {
+                assert_eq!(eng.profile_gid(*id).unwrap(), smallest, "{order:?}");
+                assert_eq!(names(eng), ["Padrão", "Ana"], "{order:?}");
+            }
+        }
+    }
+
+    #[test]
     fn perfil_casado_por_nome_converge_a_identidade_e_a_exclusao_o_alcanca() {
         let dir = tempfile::tempdir().unwrap();
         let eng = tv(&dir, "D");

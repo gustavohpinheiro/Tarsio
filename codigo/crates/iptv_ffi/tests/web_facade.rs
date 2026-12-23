@@ -3270,3 +3270,66 @@ fn medida_do_zapping_com_30_mil_canais() {
         eprintln!("zapping {key}: {elapsed:?}");
     }
 }
+
+#[test]
+fn ch_mais_e_menos_releem_a_ordem_depois_de_reordenar_atualizar_e_trocar_de_perfil() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let list = |names: &[(&str, &str)]| {
+        let mut text = String::from("#EXTM3U\n");
+        for (i, (name, group)) in names.iter().enumerate() {
+            text.push_str(&format!("#EXTINF:-1 group-title=\"{group}\",{name}\nhttp://h.invalid/live/u/p/{name}{i}.ts\n"));
+        }
+        text
+    };
+    let source = serde_json::json!({"id": "sf", "name": "sf", "kind": "m3u_file", "url": "l.m3u", "username": null,
+        "secret_ref": null, "user_agent": null, "refresh_hours": 24});
+    let import = |content: String| {
+        assert!(action(&e, serde_json::json!({"type": "add_source", "source": source, "content": content})).starts_with('s'));
+        assert!(e.wait_idle(20_000));
+    };
+    let listed = || -> Vec<(String, String)> {
+        let page = json(&e, "items_page", r#"["live","",0,50]"#);
+        page["items"].as_array().unwrap().iter().map(|i| (i["id"].as_str().unwrap().to_string(), i["name"].as_str().unwrap().to_string())).collect()
+    };
+    // uma volta completa pelo CH+ tem de repetir a ordem da lista da página
+    let assert_follows_list = |what: &str| {
+        let list = listed();
+        assert!(action(&e, serde_json::json!({"type": "play_item", "id": list[0].0})).starts_with('s'), "{what}");
+        for expected in list.iter().cycle().skip(1).take(list.len()) {
+            let reply = action(&e, serde_json::json!({"type": "key", "key": "ch_up"}));
+            let effects: Value = serde_json::from_str(&reply[1..]).unwrap();
+            let next = effects.as_array().unwrap().iter().find(|f| f["type"] == "play").unwrap_or_else(|| panic!("{what}: {reply}"));
+            assert_eq!(next["item_id"], expected.0.as_str(), "{what}: {list:?}");
+        }
+    };
+    import(list(&[("A", "Um"), ("B", "Um"), ("C", "Dois")]));
+    assert_follows_list("primeira lista");
+
+    let cats = json(&e, "categories", r#"["live"]"#);
+    let dois = cats.as_array().unwrap().iter().find(|c| c["name"] == "Dois").unwrap()["id"].as_str().unwrap().to_string();
+    let moved = call(&e, "organize_categories_batch", &serde_json::json!(["sf", "live", serde_json::json!([dois]).to_string(), "top"]).to_string());
+    assert!(!moved.starts_with('x') && !moved.starts_with('e'), "{moved}");
+    assert_follows_list("categorias reordenadas");
+
+    import(list(&[("Novo", "Um"), ("A", "Um"), ("B", "Um"), ("C", "Dois")]));
+    assert_eq!(listed().len(), 4);
+    assert_follows_list("lista atualizada");
+
+    // perfil infantil só com a categoria "Um": a ordem guardada do adulto não vale para ele
+    let kid = e.add_profile("Kids".into()).unwrap();
+    assert_eq!(call(&e, "set_pin", r#"["1234","s"]"#), "u");
+    let um = cats.as_array().unwrap().iter().find(|c| c["name"] == "Um").unwrap()["id"].as_str().unwrap().to_string();
+    let kid_id = kid.to_string();
+    for reply in [
+        call(&e, "configure_child", &serde_json::json!([kid_id, true, "1234"]).to_string()),
+        call(&e, "set_child_grant", &serde_json::json!([kid_id, "sf", "live", um, true, "1234"]).to_string()),
+    ] {
+        assert!(!reply.starts_with('x') && !reply.starts_with('e'), "{reply}");
+    }
+    e.select_profile(kid).unwrap();
+    assert!(e.wait_idle(20_000));
+    let names: Vec<String> = listed().into_iter().map(|(_, name)| name).collect();
+    assert!(!names.contains(&"C".to_string()) && names.len() == 3, "{names:?}");
+    assert_follows_list("perfil infantil");
+}
