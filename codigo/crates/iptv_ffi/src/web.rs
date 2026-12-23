@@ -2163,8 +2163,11 @@ impl Engine {
             "favorites" => {
                 let limit = arg_u32(a, 0) as usize;
                 let mut all = Vec::new();
-                for k in [MediaKind::Live, MediaKind::Movie, MediaKind::Series] {
-                    all.extend(self.favorites(k).map_err(|e| e.to_string())?);
+                // sem nenhuma lista (primeiro uso pulado) a resposta é vazia: a página lê sempre um JSON
+                if self.active_source().is_ok() {
+                    for k in [MediaKind::Live, MediaKind::Movie, MediaKind::Series] {
+                        all.extend(self.favorites(k).map_err(|e| e.to_string())?);
+                    }
                 }
                 // favorito de categoria oculta/bloqueada por PIN some com a sessão travada (como o wasm)
                 all.retain(|m| self.web_item_visible(m));

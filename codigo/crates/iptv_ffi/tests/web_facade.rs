@@ -3350,3 +3350,10 @@ fn voltar_do_player_manda_a_pagina_parar_a_sessao_que_tocava() {
     assert_eq!(effects(serde_json::json!({"type": "key", "key": "back"})), serde_json::json!([{"type": "stop", "session": session}]));
 }
 
+#[test]
+fn sem_nenhuma_lista_os_favoritos_sao_uma_lista_vazia() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    assert_eq!(json(&e, "favorites", "[200]"), serde_json::json!([]));
+}
+
