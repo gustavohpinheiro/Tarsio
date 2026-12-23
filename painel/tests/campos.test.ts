@@ -266,3 +266,21 @@ describe('Confirmação depois de sair', () => {
     setConfirmForTest(null);
   });
 });
+
+describe('Copiar o código de recuperação', () => {
+  it('says so when the browser cannot copy', async () => {
+    const ctx = await open();
+    state.pendingRecovery = { code: 'ABCD-EFGH', session: state.session!, remember: false };
+    state.session = null;
+    await render();
+    vi.stubGlobal('navigator', {});
+    ctx.root.findAll((e) => e.attrs.id === 'rec-copy')[0].click();
+    await pause(30);
+    expect(state.banner).toEqual({ kind: 'err', text: t('recovery.copy_failed') });
+    vi.stubGlobal('navigator', { clipboard: { writeText: async () => undefined } });
+    ctx.root.findAll((e) => e.attrs.id === 'rec-copy')[0].click();
+    await pause(30);
+    expect(state.banner?.text).toBe(t('recovery.copied'));
+    state.pendingRecovery = null;
+  });
+});

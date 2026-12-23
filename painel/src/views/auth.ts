@@ -237,10 +237,16 @@ export function recoveryView(): HTMLElement {
     card.className = ack.checked ? 'card recovery acked' : 'card recovery';
   });
   const copy = button(t('recovery.copy'), () => {
-    void navigator.clipboard?.writeText(pending.code).then(() => {
-      setBanner('ok', t('recovery.copied'));
+    void (async () => {
+      try {
+        if (!navigator.clipboard) throw new Error('unsupported');
+        await navigator.clipboard.writeText(pending.code);
+        setBanner('ok', t('recovery.copied'));
+      } catch {
+        setBanner('err', new Error('recovery.copy_failed'));
+      }
       rerender();
-    });
+    })();
   }, { id: 'rec-copy' });
   const download = button(t('recovery.download'), () => {
     const link = document.createElement('a');
