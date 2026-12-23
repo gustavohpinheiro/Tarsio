@@ -1260,6 +1260,12 @@ export class SettingsScreen extends MainScreen {
 
   private reveal(viewport: HTMLElement, target: HTMLElement): void {
     const top = target.offsetTop - viewport.offsetTop;
+    // notas e dica depois da última linha acionável não recebem foco: vai até o fim, sem tirar a linha da tela
+    if (this.area === 'rows' && !this.rows.slice(this.rowIdx + 1).some((r) => r.run)) {
+      viewport.scrollTop = viewport.scrollHeight;
+      if (viewport.scrollTop > top) viewport.scrollTop = top;
+      return;
+    }
     viewport.scrollTop = scrollPositionForFocus(viewport.scrollTop, viewport.clientHeight - MORE_H, top, target.offsetHeight);
   }
 
