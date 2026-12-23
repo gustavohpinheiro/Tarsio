@@ -804,7 +804,7 @@ impl Engine {
         let ck = mk.store_kind();
         let sources_kind = self.web_sources_with_kind();
         if sources_kind.is_empty() {
-            return Err("nenhuma fonte cadastrada".into());
+            return Ok("[]".into());
         }
         let _profile_guard = self.rt.profile_guard();
         let pid = self.profile_id();
@@ -869,7 +869,7 @@ impl Engine {
         let opts = PageOpts { by_rating, min_rating10: min10 };
         let sources_kind = self.web_sources_with_kind();
         if sources_kind.is_empty() {
-            return Err("nenhuma fonte cadastrada".into());
+            return Ok(json!({"total": 0, "items": []}).to_string());
         }
         let sources: Vec<String> = sources_kind.iter().map(|(s, _)| s.clone()).collect();
         let pid = self.profile_id();

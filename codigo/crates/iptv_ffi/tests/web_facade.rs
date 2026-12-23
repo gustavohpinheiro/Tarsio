@@ -3351,9 +3351,15 @@ fn voltar_do_player_manda_a_pagina_parar_a_sessao_que_tocava() {
 }
 
 #[test]
-fn sem_nenhuma_lista_os_favoritos_sao_uma_lista_vazia() {
+fn sem_nenhuma_lista_as_telas_recebem_listas_vazias() {
     let dir = tempfile::tempdir().unwrap();
     let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
     assert_eq!(json(&e, "favorites", "[200]"), serde_json::json!([]));
+    assert_eq!(json(&e, "continue_watching", "[50]"), serde_json::json!([]));
+    for kind in ["live", "vod", "series"] {
+        assert_eq!(json(&e, "categories", &format!(r#"["{kind}"]"#)), serde_json::json!([]), "{kind}");
+        assert_eq!(json(&e, "items_page", &format!(r#"["{kind}","",0,30]"#)), serde_json::json!({"total": 0, "items": []}), "{kind}");
+        assert_eq!(json(&e, "items_page_sorted", &format!(r#"["{kind}","",0,30,"rating",0]"#))["total"], 0, "{kind}");
+    }
 }
 
