@@ -321,8 +321,9 @@ function profileCard(wasm: WasmCore, session: PanelSession, dev: AccountDevice, 
               h('span', { class: 'fav-star' }, icon('star')),
               h('span', { class: 'ell', text: fav.name || fav.id }),
               h('span', { class: 'muted small', text: favoriteKind(fav.kind) }),
-              button('×', () => removeFavorite(wasm, session, dev, profile.id, fav), {
+              button('', () => removeFavorite(wasm, session, dev, profile.id, fav), {
                 kind: 'ghost',
+                icon: 'close',
                 ariaLabel: t('profile.fav_remove', fav.name || fav.id),
                 id: `unfav-${profile.id}-${fav.id}`,
               })

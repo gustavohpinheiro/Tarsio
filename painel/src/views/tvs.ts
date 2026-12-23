@@ -18,7 +18,7 @@ import {
 } from '../api';
 import { getLang, t } from '../i18n';
 import { errorText, formatDate, go, invalid, rerender, run, setBanner, state } from '../state';
-import { button, confirmDialog, emptyState, field, h, technicalDetails } from '../ui';
+import { button, confirmDialog, emptyState, field, h, icon, technicalDetails } from '../ui';
 import { mascotUrl, pageHead, selectedTv } from './common';
 
 /** Sincronização até há este tempo conta como recente (ponto verde). */
@@ -93,7 +93,10 @@ function tvCard(wasm: WasmCore, session: PanelSession, dev: AccountDevice): HTML
     h(
       'div',
       { class: 'tv-actions' },
-      button(t('tv.manage_lists'), () => openTv(dev.id, 'lists'), { icon: 'lists', id: `lists-${dev.id}` }),
+      // Uma TV sem lista tem como próximo passo cadastrar a primeira.
+      lists === 0 && !unreadable
+        ? button(t('list.add'), () => openTv(dev.id, 'lists'), { icon: 'plus', id: `lists-${dev.id}` })
+        : button(t('tv.manage_lists'), () => openTv(dev.id, 'lists'), { icon: 'lists', id: `lists-${dev.id}` }),
       button(t('tv.manage_profiles'), () => openTv(dev.id, 'profiles'), { icon: 'profiles', id: `profiles-${dev.id}` })
     ),
     waiting
@@ -105,16 +108,21 @@ function tvCard(wasm: WasmCore, session: PanelSession, dev: AccountDevice): HTML
         )
       : null,
     h(
-      'div',
-      { class: 'tv-more' },
-      button(t('tv.history'), () => openHistory(wasm, session, dev.id), { kind: 'ghost', icon: 'history', id: `history-${dev.id}` }),
-      button(t('tv.remove'), () => void remove(), { kind: 'ghost', icon: 'trash', id: `remove-${dev.id}` }),
-      technicalDetails([
-        [t('tv.tech_id'), dev.id],
-        [t('tv.tech_version'), String(drawer?.version || 0)],
-        [t('tv.tech_clock'), String(drawer?.logical_clock || 0)],
-        [t('tv.tech_created'), formatDate(dev.created_at)],
-      ])
+      'details',
+      { class: 'tech tv-more' },
+      h('summary', null, icon('chevron'), h('span', { text: t('tv.more') })),
+      h(
+        'div',
+        { class: 'tv-more-items' },
+        button(t('tv.history'), () => openHistory(wasm, session, dev.id), { kind: 'ghost', icon: 'history', id: `history-${dev.id}` }),
+        button(t('tv.remove'), () => void remove(), { kind: 'ghost', icon: 'trash', id: `remove-${dev.id}` }),
+        technicalDetails([
+          [t('tv.tech_id'), dev.id],
+          [t('tv.tech_version'), String(drawer?.version || 0)],
+          [t('tv.tech_clock'), String(drawer?.logical_clock || 0)],
+          [t('tv.tech_created'), formatDate(dev.created_at)],
+        ])
+      )
     )
   );
 }

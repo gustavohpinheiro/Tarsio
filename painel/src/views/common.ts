@@ -58,7 +58,7 @@ export function announcements(): HTMLElement | null {
 
 export function banner(): HTMLElement | null {
   if (!state.banner) return null;
-  const close = h('button', { type: 'button', class: 'banner-close', 'aria-label': t('common.close'), text: '×' });
+  const close = h('button', { type: 'button', class: 'banner-close', 'aria-label': t('common.close') }, icon('close'));
   close.addEventListener('click', () => {
     state.banner = null;
     rerender();

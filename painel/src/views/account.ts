@@ -16,7 +16,7 @@ import { t } from '../i18n';
 import { forgetSession } from '../remember';
 import { announceSignOut } from '../tabs';
 import { go, invalid, rerender, resetSession, run, setBanner, state } from '../state';
-import { button, confirmDialog, field, h } from '../ui';
+import { button, confirmDialog, field, h, icon } from '../ui';
 import { strengthMeter } from './auth';
 import { brand, languagePicker, pageHead } from './common';
 
@@ -123,7 +123,7 @@ export function privacyContent(): HTMLElement {
     h('p', { text: t('privacy.p2') }),
     h('p', { text: t('privacy.p3') }),
     h('p', { text: t('privacy.undo') }),
-    h('details', { class: 'tech' }, h('summary', { text: t('common.tech') }), h('p', { class: 'pre', text: t('privacy.details') }))
+    h('details', { class: 'tech' }, h('summary', null, icon('chevron'), h('span', { text: t('common.tech') })), h('p', { class: 'pre', text: t('privacy.details') }))
   );
 }
 

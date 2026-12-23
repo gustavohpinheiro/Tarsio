@@ -101,6 +101,7 @@ export const TEXTS: Record<string, [string, string, string]> = {
   'tv.manage_profiles': ['Perfis', 'Profiles', 'Perfiles'],
   'tv.history': ['Versões anteriores', 'Previous versions', 'Versiones anteriores'],
   'tv.remove': ['Remover TV', 'Remove TV', 'Quitar TV'],
+  'tv.more': ['Mais', 'More', 'Más'],
   'tv.remove_confirm_title': ['Remover "{0}"?', 'Remove "{0}"?', '¿Quitar "{0}"?'],
   'tv.remove_confirm': ['As listas, perfis e favoritos guardados para esta TV serão apagados da conta e ela deixará de sincronizar.', 'The playlists, profiles and favourites saved for this TV will be deleted from the account and it will stop syncing.', 'Las listas, perfiles y favoritos guardados para esta TV se borrarán de la cuenta y dejará de sincronizar.'],
   'tv.removed': ['"{0}" foi removida.', '"{0}" was removed.', 'Se quitó "{0}".'],

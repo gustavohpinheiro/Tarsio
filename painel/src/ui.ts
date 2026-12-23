@@ -45,6 +45,8 @@ const PATHS = {
   alert: '<path d="M12 3l10 18H2zM12 10v5M12 18h.01"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/>',
   star: '<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>',
+  chevron: '<path d="M9 5l7 7-7 7"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
   signout: '<path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/>',
 } as const;
 
@@ -177,7 +179,7 @@ export function technicalDetails(rows: [string, string][]): HTMLElement {
   return h(
     'details',
     { class: 'tech' },
-    h('summary', { text: t('common.tech') }),
+    h('summary', null, icon('chevron'), h('span', { text: t('common.tech') })),
     h('dl', null, ...rows.flatMap(([k, v]) => [h('dt', { text: k }), h('dd', { text: v })]))
   );
 }

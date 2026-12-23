@@ -204,3 +204,16 @@ describe('Código de recuperação', () => {
     state.pendingRecovery = null;
   });
 });
+
+describe('Cartão de TV', () => {
+  it('keeps the two main actions in view, the rest under More, and suggests the first playlist', async () => {
+    const ctx = await open();
+    state.page = 'tvs';
+    await render();
+    const more = ctx.root.findAll((e) => /\btv-more\b/.test(e.attrs.class || e.className))[0];
+    expect(more.tagName).toBe('DETAILS');
+    expect(more.findAll((e) => /^(history|remove)-/.test(e.attrs.id || ''))).toHaveLength(2);
+    const lists = ctx.root.findAll((e) => /^lists-/.test(e.attrs.id || ''))[0];
+    expect(lists.findAll((e) => e.textContent === t('list.add'))).toHaveLength(1);
+  });
+});
