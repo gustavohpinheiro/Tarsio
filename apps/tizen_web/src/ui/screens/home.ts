@@ -21,7 +21,7 @@ import { loadingIndicator } from '../loading';
 import { HRail } from '../rail';
 import { profile } from '../perfstate';
 import { MainScreen } from '../shell';
-import { fmtDateTime, fmtNumber, getLang, tr, type Lang } from '../strings';
+import { fmtDateTime, fmtDuration, fmtNumber, getLang, tr, type Lang } from '../strings';
 import { toggleWatched, watchToggleClick } from '../watched';
 import { removeContinue, removeRecentLive } from '../history';
 
@@ -97,6 +97,12 @@ export function runHeroAction(ctx: Pick<Ctx, 'playItem' | 'openDetail'>, it: { i
   else if (it.item) ctx.playItem(it.item.id);
 }
 
+/** Texto do botão principal do destaque: diz o que `runHeroAction` vai fazer com este item. */
+export function heroWatchLabel(it: { item?: Item; entry?: Pick<ResumeEntry, 'pos'> }): string {
+  if (it.entry) return tr('detail.continue_from', fmtDuration(it.entry.pos));
+  return tr(it.item?.kind === 'series' ? 'detail.see_eps' : 'detail.watch');
+}
+
 export function metaOf(it: Item): string {
   const duration = it.dur && it.dur >= 60 ? `${Math.floor(it.dur / 3600) ? Math.floor(it.dur / 3600) + 'h ' : ''}${Math.floor(it.dur % 3600 / 60)}m` : '';
   const year = it.year ? String(it.year) : '';
@@ -145,6 +151,7 @@ export class HomeScreen extends MainScreen {
   private heroMeta!: HTMLElement;
   private heroPlot!: HTMLElement;
   private heroButtons: HTMLElement[] = [];
+  private heroWatchText!: HTMLElement;
   private heroFocus: number | null = null;
   private stack!: HTMLElement;
   private heroTimer: ReturnType<typeof setTimeout> | undefined;
@@ -247,7 +254,8 @@ export class HomeScreen extends MainScreen {
     this.heroTitle = h('div', { class: 'hero-title' });
     this.heroMeta = h('div', { class: 'hero-meta ell' });
     this.heroPlot = h('div', { class: 'hero-plot' });
-    const watch = h('span', { class: 'hero-action primary focusable' }, h('span', { html: ICONS.play }), tr('detail.watch'));
+    this.heroWatchText = h('span', { class: 'hero-watch-text', text: tr('detail.watch') });
+    const watch = h('span', { class: 'hero-action primary focusable' }, h('span', { html: ICONS.play }), this.heroWatchText);
     const details = h('span', { class: 'hero-action focusable' }, tr('detail.more'));
     this.heroButtons = [watch, details];
     this.heroButtons.forEach((button, i) => {
@@ -498,6 +506,7 @@ export class HomeScreen extends MainScreen {
     this.heroButtons[1].style.display = hasDetails ? '' : 'none';
     this.heroButtons[1].classList.toggle('focusable', hasDetails);
     if (!hasDetails && this.heroFocus === 1) this.heroFocus = 0;
+    this.heroWatchText.textContent = heroWatchLabel(it);
     releaseImages(this.heroBg);
     this.heroBg.textContent = '';
     this.heroCategory.textContent = it.kind === 'live' ? tr('nav.live') : it.kind === 'series' ? tr('nav.series') : tr('nav.movies');

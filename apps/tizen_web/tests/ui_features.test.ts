@@ -11,7 +11,7 @@ import { ResumeStore } from '../src/core/resume';
 import { MemoryKV, Store } from '../src/core/storage';
 import type { Item } from '../src/types';
 import { cardOfContinue, resolveContinueItem } from '../src/ui/cards';
-import { formatHomeSync, heroKey, metaOf, runHeroAction, showHomeSkeleton } from '../src/ui/screens/home';
+import { formatHomeSync, heroKey, heroWatchLabel, metaOf, runHeroAction, showHomeSkeleton } from '../src/ui/screens/home';
 import { computeRailIndicator } from '../src/ui/rail';
 import { detectDeviceLang, fmtNumber, mapLocaleToLang, resolveInitialLangState, setLang } from '../src/ui/strings';
 import { resolveTheme } from '../src/ui/theme';
@@ -49,6 +49,14 @@ describe('metadados da Início', () => {
     expect(ctx.playItem).toHaveBeenCalledWith('ep', 'resume');
     runHeroAction(ctx, { item: series }, 0);
     expect(ctx.openDetail).toHaveBeenCalledWith(series);
+  });
+  it('o botão do destaque diz se vai continuar, assistir ou abrir os episódios', () => {
+    setLang('pt-BR');
+    const film: Item = { id: 'v', kind: 'vod', name: 'Filme' };
+    const series: Item = { id: 's', kind: 'series', name: 'Série' };
+    expect(heroWatchLabel({ item: film })).toBe('Assistir');
+    expect(heroWatchLabel({ item: series })).toBe('Ver episódios');
+    expect(heroWatchLabel({ item: series, entry: { pos: 225 } })).toBe('Continuar de 3:45');
   });
   it('omite a categoria repetida e a duração abaixo de um minuto', () => {
     setLang('pt-BR');
