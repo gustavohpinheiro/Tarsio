@@ -6,7 +6,7 @@ import { announcementText } from '../announcements';
 import type { AccountDevice } from '../api';
 import { chooseLang, getLang, t, type Lang } from '../i18n';
 import { rerender, state } from '../state';
-import { emptyState, h, icon, segmented } from '../ui';
+import { button, emptyState, h, icon, segmented } from '../ui';
 
 export { mascotUrl };
 
@@ -58,18 +58,29 @@ export function announcements(): HTMLElement | null {
 
 export function banner(): HTMLElement | null {
   if (!state.banner) return null;
-  const close = h('button', { type: 'button', class: 'banner-close', 'aria-label': t('common.close'), text: '×' });
+  const close = h('button', { type: 'button', class: 'banner-close', 'aria-label': t('common.close') }, icon('close'));
   close.addEventListener('click', () => {
     state.banner = null;
     rerender();
   });
-  return h(
+  const { kind, text, action, toast, hold } = state.banner;
+  const el = h(
     'div',
-    { class: `banner ${state.banner.kind}` },
-    icon(state.banner.kind === 'ok' ? 'check' : 'alert'),
-    h('span', { class: 'banner-text', text: state.banner.text }),
+    { class: toast ? `banner ${kind} toast` : `banner ${kind}` },
+    icon(kind === 'ok' ? 'check' : 'alert'),
+    h('span', { class: 'banner-text', text }),
+    action ? button(action.label, action.run, { id: 'banner-action' }) : null,
     close
   );
+  if (hold) {
+    // O ponteiro pode não estar mais sobre o aviso redesenhado; se estiver, o navegador avisa de novo.
+    hold('pointer', false);
+    el.addEventListener('focusin', () => hold('focus', true));
+    el.addEventListener('focusout', () => hold('focus', false));
+    el.addEventListener('pointerenter', () => hold('pointer', true));
+    el.addEventListener('pointerleave', () => hold('pointer', false));
+  }
+  return el;
 }
 
 export function pageHead(title: string, sub?: string, action?: HTMLElement | null): HTMLElement {
@@ -90,6 +101,8 @@ export function selectedTv(): AccountDevice | null {
 
 export function tvPicker(): HTMLElement {
   const devices = state.session?.index.devices || [];
+  // Com uma TV só não há o que escolher.
+  if (devices.length === 1) return h('p', { class: 'muted tv-single', text: t('tv.single', devices[0].name) });
   return segmented(
     t('tv.choose'),
     state.selectedTvId,

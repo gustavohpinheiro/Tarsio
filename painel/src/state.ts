@@ -6,6 +6,7 @@
 import { refreshPanelSession, type DrawerHistoryEntry, type PanelSession, type WasmCore } from './api';
 import type { Announcement } from './announcements';
 import { hasText, t } from './i18n';
+import { confirmDialog, fieldErrors, type ConfirmOptions } from './ui';
 
 export type AuthTab = 'signin' | 'create' | 'recover';
 export type Page = 'tvs' | 'lists' | 'profiles' | 'transfer' | 'account' | 'history' | 'privacy';
@@ -13,6 +14,13 @@ export type Page = 'tvs' | 'lists' | 'profiles' | 'transfer' | 'account' | 'hist
 export interface Banner {
   kind: 'ok' | 'err';
   text: string;
+  action?: { label: string; run: (event?: MouseEvent) => void };
+  /** O foco vai para a ação no próximo desenho (quem usou o teclado não a perde). */
+  focusAction?: boolean;
+  /** Para o relógio do aviso enquanto ele tiver foco ou ponteiro em cima. */
+  hold?: (source: 'focus' | 'pointer', on: boolean) => void;
+  /** Aviso passageiro, visível onde a pessoa estiver. */
+  toast?: boolean;
 }
 
 export const state: {
@@ -27,6 +35,8 @@ export const state: {
   /** Muda a cada saída: o que uma ação iniciada antes devolver é descartado. */
   epoch: number;
   addingTv: boolean;
+  /** Campo a focar no próximo desenho, depois de um erro nele. */
+  focusField: string | null;
   /** Valores dos formulários, para não se perderem quando a tela é redesenhada. */
   form: Record<string, string>;
   remember: boolean;
@@ -43,6 +53,7 @@ export const state: {
   busy: null,
   epoch: 0,
   addingTv: false,
+  focusField: null,
   form: {},
   remember: false,
   rememberSupported: false,
@@ -69,6 +80,49 @@ export function setBanner(kind: 'ok' | 'err', err: unknown): void {
   state.banner = { kind, text: kind === 'ok' ? String(err) : errorText(err) };
 }
 
+export function clearFieldErrors(): void {
+  for (const key of Object.keys(fieldErrors)) delete fieldErrors[key];
+  state.focusField = null;
+}
+
+/** Erro de preenchimento: aparece sob o campo, que recebe o foco. */
+export function invalid(key: string, message: string): void {
+  clearFieldErrors();
+  fieldErrors[key] = t(message);
+  state.focusField = key;
+  state.banner = null;
+  rerender();
+}
+
+export const UNDO_MS = 8000;
+
+/** Aviso com "Desfazer", que some sozinho. */
+export function offerUndo(text: string, label: string, undo: (event?: MouseEvent) => void, focusAction = false): void {
+  const held = new Set<string>();
+  let timer: ReturnType<typeof setTimeout>;
+  const expire = (): void => {
+    if (state.banner !== banner) return;
+    state.banner = null;
+    // só tira o aviso: redesenhar a tela moveria o cursor de quem está digitando
+    document.querySelector?.('.banner.toast')?.remove?.();
+  };
+  const hold = (source: 'focus' | 'pointer', on: boolean): void => {
+    if (on === held.has(source)) return;
+    if (on) held.add(source);
+    else held.delete(source);
+    clearTimeout(timer);
+    if (!held.size) timer = setTimeout(expire, UNDO_MS);
+  };
+  const banner: Banner = { kind: 'ok', text, action: { label, run: undo }, toast: true, focusAction, hold };
+  state.banner = banner;
+  timer = setTimeout(expire, UNDO_MS);
+}
+
+/** Pergunta antes de agir; a resposta só vale se a mesma sessão continuar aberta. */
+export async function confirmFor(session: PanelSession, opts: ConfirmOptions): Promise<boolean> {
+  return (await confirmDialog(opts)) && state.session === session;
+}
+
 /** Executa uma ação que fala com o servidor, mostrando o andamento e o resultado. */
 export async function run(label: string, action: (alive: () => boolean) => Promise<string | void>): Promise<void> {
   if (state.busy) return;
@@ -76,6 +130,7 @@ export async function run(label: string, action: (alive: () => boolean) => Promi
   const alive = (): boolean => state.epoch === epoch;
   state.busy = label;
   state.banner = null;
+  clearFieldErrors();
   rerender();
   try {
     const done = await action(alive);
@@ -120,12 +175,14 @@ export function resetSession(): void {
   state.addingTv = false;
   state.history = { items: [], loading: false };
   state.remember = false;
+  clearFieldErrors();
 }
 
 export function go(page: Page): void {
   state.page = page;
   state.banner = null;
   state.addingTv = false;
+  clearFieldErrors();
   rerender();
   if (typeof document !== 'undefined') document.getElementById('page-title')?.focus?.();
 }

@@ -14,7 +14,7 @@ async function load(language = 'en', { languages, choice, upload = false, hash =
   const page = new URL('https://relay.example/' + (hash ? '#room=' + room + '&key=' + base64url(seed) + (upload ? '&file=1' : '') : ''));
   const elements = new Map(), keys = [], linked = [];
   const element = id => { if (!elements.has(id)) elements.set(id, { value: '', textContent: '', dataset: {}, setAttribute() {}, addEventListener(type, fn) { this[type] = fn; } }); return elements.get(id); };
-  for (const key of ['up', 'ok', 'back', 'play_pause', 'ch_up']) keys.push({ dataset: { key }, addEventListener(type, fn) { this.click = fn; } });
+  for (const key of ['up', 'ok', 'back', 'play_pause', 'ch_up']) keys.push({ dataset: { key }, addEventListener(type, fn) { this[type] = fn; } });
   const saved = new Map(), sockets = [];
   class FakeSocket {
     static OPEN = 1;
@@ -137,7 +137,7 @@ it('does not lose pending text queued on a new connection when an older task fin
   await vi.waitFor(() => expect(ctx.sockets[1].sent.length).toBe(1));
   const tv = await ctx.tv();
   expect(await tv.decrypt(ctx.sockets[1].sent[0])).toEqual({ type: 'text', text: 'new' });
-  expect(ctx.element('status').textContent).toBe('Connected');
+  expect(ctx.element('status').textContent).toBe('Connected to the TV');
 });
 
 it('drops keys beyond the per-minute budget instead of queueing stale commands', async () => {
@@ -305,7 +305,7 @@ it('says it does not know whether the TV got it when the connection drops before
   await vi.waitFor(() => expect(ctx.sockets.length).toBe(2));
   ctx.sockets[1].readyState = 1;
   ctx.sockets[1].onopen();
-  expect(ctx.element('status').textContent).toBe('Connected');
+  expect(ctx.element('status').textContent).toBe('Connected to the TV');
   expect(ctx.element('help').textContent).toContain('check on the TV');
 });
 
@@ -359,6 +359,8 @@ it('reopens on the view last picked for this pairing, over the playlist history'
   const third = await reopen(JSON.stringify({ ...stored, listSent: true }));
   expect(third.element('listPane').hidden).toBe(false);
   third.element('forget').onclick();
+  expect(third.saved.has('tarsio.relay.pair.v1')).toBe(true);
+  third.element('forgetYes').onclick();
   expect(third.saved.has('tarsio.relay.pair.v1')).toBe(false);
   // A new QR starts a new pairing: no view carries over.
   vi.resetModules();
@@ -371,4 +373,264 @@ it('names the view switcher in the three languages', () => {
   const script = readFileSync(new URL('../public/phone.js', import.meta.url), 'utf8');
   expect(page).toContain('id="views" role="group" data-i18n-label="viewsLabel"');
   expect(script.match(/viewsLabel: '[^']+'/g)).toHaveLength(3);
+});
+
+it('asks before forgetting the TV', async () => {
+  const ctx = await load();
+  await open(ctx);
+  ctx.element('forget').onclick();
+  expect(ctx.element('forgetBox').hidden).toBe(false);
+  ctx.element('forgetNo').onclick();
+  expect(ctx.element('forgetBox').hidden).toBe(true);
+  expect(ctx.saved.has('tarsio.relay.pair.v1')).toBe(true);
+});
+
+it('repeats a held arrow every 600 ms until it is released, and vibrates', async () => {
+  const ctx = await load();
+  const vibrate = vi.fn();
+  navigator.vibrate = vibrate;
+  await open(ctx);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const [up, ok] = ctx.keys;
+  expect(ok.pointerdown).toBeUndefined();
+  up.pointerdown();
+  vi.advanceTimersByTime(399);
+  expect(vibrate).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  vi.advanceTimersByTime(599);
+  expect(vibrate).toHaveBeenCalledTimes(1);
+  vi.advanceTimersByTime(1);
+  expect(vibrate).toHaveBeenCalledTimes(2);
+  up.pointerup();
+  up.click({ detail: 1 });
+  vi.advanceTimersByTime(3000);
+  expect(vibrate).toHaveBeenCalledTimes(2);
+  up.click({ detail: 1 });
+  expect(vibrate).toHaveBeenCalledTimes(3);
+  up.pointerdown();
+  ctx.sockets[0].readyState = 3;
+  ctx.sockets[0].onclose({ code: 1006, reason: '' });
+  vi.advanceTimersByTime(3000);
+  expect(vibrate).toHaveBeenCalledTimes(3);
+});
+
+it('labels Back and places it right under the arrows, with a round OK', () => {
+  const page = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  expect(page).toMatch(/<\/div>\n<button class="back" data-key="back"[^\n]*<span data-i18n="back"><\/span><\/button>\n<div class="keys">/);
+  expect(page).toContain('justify-self:center;width:80px;height:80px');
+});
+
+it('holds the send button until the TV answers, then offers the remote', async () => {
+  const ctx = await load();
+  await open(ctx);
+  ctx.element('sent').hidden = true;
+  const button = ctx.element('sendM3u');
+  button.id = 'sendM3u';
+  ctx.element('m3u').value = 'https://example.invalid/list.m3u';
+  button.onclick();
+  expect(button.disabled).toBe(true);
+  expect(button.textContent).toBe('Sending…');
+  const tv = await ctx.tv();
+  for (const frame of await tv.encrypt({ type: 'ack', of: 'source', ok: true })) ctx.sockets[0].onmessage({ data: frame });
+  await vi.waitFor(() => expect(button.disabled).toBe(false));
+  expect(button.textContent).toBe('Send playlist');
+  expect(ctx.element('sent').hidden).toBe(false);
+  ctx.element('goRemote').onclick();
+  expect(ctx.element('remotePane').hidden).toBe(false);
+});
+
+it('gives the send button back after 15 seconds or when the link drops', async () => {
+  const ctx = await load();
+  await open(ctx);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const button = ctx.element('sendM3u');
+  button.id = 'sendM3u';
+  ctx.element('m3u').value = 'https://example.invalid/list.m3u';
+  button.onclick();
+  await vi.waitFor(() => expect(ctx.sockets[0].sent.length).toBe(1));
+  vi.advanceTimersByTime(15000);
+  expect(button.disabled).toBe(false);
+  button.onclick();
+  await vi.waitFor(() => expect(ctx.sockets[0].sent.length).toBe(2));
+  ctx.sockets[0].readyState = 3;
+  ctx.sockets[0].onclose({ code: 1006, reason: '' });
+  expect(button.textContent).toBe('Send playlist');
+});
+
+it('tells how to get past a refusal and returns to the connected card after six seconds', async () => {
+  const ctx = await load();
+  await open(ctx);
+  const tv = await ctx.tv();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  for (const frame of await tv.encrypt({ type: 'ack', of: 'source', ok: false, reason: 'blocked' })) ctx.sockets[0].onmessage({ data: frame });
+  await vi.waitFor(() => expect(ctx.element('status').textContent).toContain('adult profile'));
+  vi.advanceTimersByTime(6000);
+  expect(ctx.element('status').textContent).toBe('Connected to the TV');
+  expect(ctx.element('help').textContent).toContain('adult profile');
+});
+
+it('uses the menu names shown by the TV to explain pairing', () => {
+  const script = readFileSync(new URL('../public/phone.js', import.meta.url), 'utf8');
+  const tv = readFileSync(new URL('../../tizen_web/src/ui/strings.ts', import.meta.url), 'utf8');
+  for (const key of ['relay.title', 'relay.pair']) {
+    const [, pt, en, es] = tv.match(new RegExp(`'${key.replace('.', '\\.')}': \\['([^']+)', '([^']+)', '([^']+)'\\]`));
+    for (const name of [pt, en, es]) expect(script).toContain(name);
+  }
+});
+
+it('words the password rule without symbols', () => {
+  const script = readFileSync(new URL('../public/phone.js', import.meta.url), 'utf8');
+  expect(script.match(/'account\.weak': '[^']*12 [^']*4 [^']*'/g)).toHaveLength(3);
+});
+
+it('shows the chosen file name under its own button', async () => {
+  const ctx = await load('en', { upload: true });
+  expect(ctx.element('fileName').textContent).toBe('No file chosen');
+  ctx.element('file').files = [{ name: 'channels.m3u' }];
+  ctx.element('file').onchange();
+  expect(ctx.element('fileName').textContent).toBe('channels.m3u');
+});
+
+it('drops the previous result from the card while the next one is pending', async () => {
+  const ctx = await load();
+  await open(ctx);
+  const tv = await ctx.tv();
+  ctx.element('text').value = 'um'; ctx.element('sendText').onclick();
+  await vi.waitFor(() => expect(ctx.sockets[0].sent.length).toBe(1));
+  for (const frame of await tv.encrypt({ type: 'ack', of: 'text', ok: true })) ctx.sockets[0].onmessage({ data: frame });
+  await vi.waitFor(() => expect(ctx.element('status').textContent).toBe('Text sent'));
+  ctx.element('text').value = 'dois'; ctx.element('sendText').onclick();
+  expect(ctx.element('status').textContent).toBe('Connected to the TV');
+  expect(ctx.element('help').textContent).toContain('Waiting for the TV');
+  await vi.waitFor(() => expect(ctx.sockets[0].sent.length).toBe(2));
+});
+
+const SENDS = ['sendM3u', 'sendXtream', 'sendFile', 'sendAccount'];
+const answer = async (ctx, tv, message) => {
+  for (const frame of await tv.encrypt(message)) ctx.sockets[0].onmessage({ data: frame });
+  await new Promise(resolve => setTimeout(resolve, 20));
+};
+
+it('allows one playlist or account send at a time, locked before the file is read', async () => {
+  const ctx = await load('en', { upload: true });
+  await open(ctx);
+  let read;
+  ctx.element('file').files = [{ size: 10, text: () => new Promise(resolve => { read = resolve; }) }];
+  const pending = ctx.element('sendFile').onclick();
+  for (const id of SENDS) expect(ctx.element(id).disabled, id).toBe(true);
+  ctx.element('m3u').value = 'https://example.invalid/list.m3u';
+  ctx.element('sendM3u').onclick();
+  read('#EXTM3U\n');
+  await pending;
+  await vi.waitFor(() => expect(ctx.sockets[0].sent.length).toBe(1));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(ctx.sockets[0].sent).toHaveLength(1);
+  const tv = await ctx.tv();
+  // An answer about something else does not free the buttons nor wipe what was typed.
+  await answer(ctx, tv, { type: 'ack', of: 'account', ok: true });
+  for (const id of SENDS) expect(ctx.element(id).disabled, id).toBe(true);
+  await answer(ctx, tv, { type: 'ack', of: 'source', ok: true });
+  for (const id of SENDS) expect(ctx.element(id).disabled, id).toBe(false);
+});
+
+it('starts the unlock deadline when the last frame leaves, not at the tap', async () => {
+  const ctx = await load();
+  await open(ctx);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const origEncrypt = webcrypto.subtle.encrypt.bind(webcrypto.subtle);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  vi.spyOn(webcrypto.subtle, 'encrypt').mockImplementation(async (...args) => { await gate; return origEncrypt(...args); });
+  ctx.element('m3u').value = 'https://example.invalid/list.m3u';
+  ctx.element('sendM3u').onclick();
+  await vi.advanceTimersByTimeAsync(61000);
+  expect(ctx.element('sendM3u').disabled).toBe(true);
+  release();
+  await vi.waitFor(() => expect(ctx.sockets[0].sent.filter(frame => typeof frame !== 'string').length).toBe(1));
+  await vi.advanceTimersByTimeAsync(14000);
+  expect(ctx.element('sendM3u').disabled).toBe(true);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(ctx.element('sendM3u').disabled).toBe(false);
+});
+
+it('frees the buttons when the file cannot be read or the link drops while reading', async () => {
+  const ctx = await load('en', { upload: true });
+  await open(ctx);
+  ctx.element('file').files = [{ size: 10, text: async () => { throw Error('gone'); } }];
+  await ctx.element('sendFile').onclick();
+  expect(ctx.element('status').textContent).toContain('Could not read');
+  for (const id of SENDS) expect(ctx.element(id).disabled, id).toBe(false);
+  let read;
+  ctx.element('file').files = [{ size: 10, text: () => new Promise(resolve => { read = resolve; }) }];
+  const pending = ctx.element('sendFile').onclick();
+  ctx.sockets[0].readyState = 3;
+  ctx.sockets[0].onclose({ code: 1006, reason: '' });
+  expect(ctx.element('sendFile').textContent).toBe('Send file');
+  read('#EXTM3U\n');
+  await pending;
+  expect(ctx.element('status').textContent).toContain('Disconnected');
+});
+
+it('keeps the next key after a long press that ended without a click', async () => {
+  const ctx = await load();
+  const vibrate = vi.fn();
+  navigator.vibrate = vibrate;
+  await open(ctx);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const [up, ok] = ctx.keys;
+  up.pointerdown();
+  vi.advanceTimersByTime(400);
+  up.pointercancel();
+  ok.click({ detail: 1 });
+  expect(vibrate).toHaveBeenCalledTimes(2);
+  up.click({ detail: 0 });
+  expect(vibrate).toHaveBeenCalledTimes(3);
+});
+
+it('stops repeating a held arrow with room left in the minute for other commands', async () => {
+  const ctx = await load();
+  const vibrate = vi.fn();
+  navigator.vibrate = vibrate;
+  await open(ctx);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const [up, ok] = ctx.keys;
+  up.pointerdown();
+  vi.advanceTimersByTime(400 + 600 * 120);
+  expect(vibrate).toHaveBeenCalledTimes(80);
+  ok.click({ detail: 1 });
+  expect(vibrate).toHaveBeenCalledTimes(81);
+  expect(ctx.element('status').textContent).toBe('Connected to the TV');
+});
+
+it('moves focus with the forget question and wipes what was typed on forgetting', async () => {
+  const ctx = await load();
+  await open(ctx);
+  const focused = [];
+  for (const id of ['forget', 'forgetNo']) ctx.element(id).focus = () => focused.push(id);
+  ctx.element('forget').onclick();
+  ctx.element('forgetNo').onclick();
+  expect(focused).toEqual(['forgetNo', 'forget']);
+  const secrets = ['m3u', 'url', 'username', 'password', 'accUser', 'accPass', 'accDevice', 'text', 'file'];
+  for (const id of secrets) ctx.element(id).value = 'secret';
+  ctx.element('forgetYes').onclick();
+  for (const id of secrets) expect(ctx.element(id).value, id).toBe('');
+});
+
+it('does not let an earlier refusal cut the next one short', async () => {
+  const ctx = await load();
+  await open(ctx);
+  const tv = await ctx.tv();
+  const refuse = async () => {
+    for (const frame of await tv.encrypt({ type: 'ack', of: 'text', ok: false, reason: 'blocked' })) ctx.sockets[0].onmessage({ data: frame });
+    await vi.waitFor(() => expect(ctx.element('status').textContent).toContain('refused'));
+  };
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  await refuse();
+  vi.advanceTimersByTime(4000);
+  ctx.element('status').textContent = '';
+  await refuse();
+  vi.advanceTimersByTime(3000);
+  expect(ctx.element('status').textContent).toContain('refused');
+  vi.advanceTimersByTime(3000);
+  expect(ctx.element('status').textContent).toBe('Connected to the TV');
 });

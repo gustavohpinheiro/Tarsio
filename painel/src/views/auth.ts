@@ -14,8 +14,8 @@ import {
 } from '../api';
 import { t } from '../i18n';
 import { forgetSession, rememberSession } from '../remember';
-import { go, rerender, run, setBanner, state, type AuthTab } from '../state';
-import { button, field, h, segmented } from '../ui';
+import { clearFieldErrors, go, invalid, rerender, run, setBanner, state, type AuthTab } from '../state';
+import { busyLabel, button, field, h, segmented } from '../ui';
 import { announcements, banner, brand, languagePicker, mascotUrl } from './common';
 
 export function strengthMeter(wasm: WasmCore, pwInput: HTMLInputElement, userInput: HTMLInputElement | null): HTMLElement {
@@ -56,16 +56,14 @@ function submit(wasm: WasmCore, relayUrl: string): void {
   const username = (state.form['auth.user'] || '').trim();
   const password = state.form['auth.pw'] || '';
   const code = (state.form['auth.code'] || '').trim();
-  const fail = (key: string): void => {
-    setBanner('err', new Error(key));
-    rerender();
-  };
   if (!relayUrl) return;
-  if (!username || !password || (tab === 'recover' && !code)) return fail('auth.missing');
+  if (tab === 'recover' && !code) return invalid('auth.code', 'auth.field_missing');
+  if (!username) return invalid('auth.user', 'auth.field_missing');
+  if (!password) return invalid('auth.pw', 'auth.field_missing');
   if (tab !== 'signin') {
-    if (password !== (state.form['auth.pw2'] || '')) return fail('auth.mismatch');
     const strength = JSON.parse(wasm.account_password_strength(password, username)) as PasswordStrength;
-    if (!strength.accepted) return fail('auth.weak');
+    if (!strength.accepted) return invalid('auth.pw', 'auth.weak');
+    if (password !== (state.form['auth.pw2'] || '')) return invalid('auth.pw2', 'auth.mismatch');
   }
   const remember = state.rememberSupported && state.remember;
   void run(t(`auth.working_${tab}`), async (alive) => {
@@ -82,7 +80,12 @@ function submit(wasm: WasmCore, relayUrl: string): void {
     } catch (e) {
       // Na recuperação, "conta não encontrada" significa código errado.
       if (tab === 'recover' && e instanceof Error && !e.message.startsWith('account.') && e.message !== 'auth.rate_limit') {
-        throw new Error('auth.bad_code');
+        if (alive()) invalid('auth.code', 'auth.bad_code');
+        return;
+      }
+      if (tab === 'signin' && e instanceof Error && e.message === 'auth.invalid_cred') {
+        if (alive()) invalid('auth.pw', 'auth.invalid_cred');
+        return;
       }
       throw e;
     }
@@ -94,6 +97,7 @@ function authForm(wasm: WasmCore, relayUrl: string): HTMLElement {
   const pick = (value: string): void => {
     state.authTab = value as AuthTab;
     state.banner = null;
+    clearFieldErrors();
     delete state.form['auth.pw'];
     delete state.form['auth.pw2'];
     rerender();
@@ -145,7 +149,11 @@ function authForm(wasm: WasmCore, relayUrl: string): HTMLElement {
     tab !== 'signin' ? strengthMeter(wasm, pw.input, user.input) : null,
     pw2?.el,
     remember,
-    h('button', { type: 'submit', id: 'auth-submit', class: 'btn primary wide', disabled: !relayUrl, text: t(`auth.${tab}`) }),
+    h(
+      'button',
+      { type: 'submit', id: 'auth-submit', class: 'btn primary wide', disabled: !relayUrl },
+      ...(state.busy ? busyLabel(state.busy) : [t(`auth.${tab}`)])
+    ),
     link
   );
   form.addEventListener('submit', (event) => {
@@ -214,16 +222,51 @@ export function recoveryView(): HTMLElement {
     void run(t('common.loading'), (alive) => enter(session, remember, alive));
   }, { kind: 'primary', id: 'rec-continue', disabled: !ack.checked });
   done.className = 'btn primary wide';
+  const needAck = h('p', { class: 'hint', id: 'rec-need-ack', text: t('recovery.need_ack') });
+  if (ack.checked) needAck.setAttribute('hidden', '');
+  if (state.busy) {
+    done.disabled = true;
+    done.innerHTML = '';
+    for (const part of busyLabel(state.busy)) done.appendChild(part);
+  }
   ack.addEventListener('change', () => {
     state.form['rec.ack'] = ack.checked ? '1' : '';
     done.disabled = !ack.checked;
+    if (ack.checked) needAck.setAttribute('hidden', '');
+    else needAck.removeAttribute('hidden');
+    card.className = ack.checked ? 'card recovery acked' : 'card recovery';
   });
   const copy = button(t('recovery.copy'), () => {
-    void navigator.clipboard?.writeText(pending.code).then(() => {
-      setBanner('ok', t('recovery.copied'));
+    void (async () => {
+      try {
+        if (!navigator.clipboard) throw new Error('unsupported');
+        await navigator.clipboard.writeText(pending.code);
+        setBanner('ok', t('recovery.copied'));
+      } catch {
+        setBanner('err', new Error('recovery.copy_failed'));
+      }
       rerender();
-    });
-  });
+    })();
+  }, { id: 'rec-copy' });
+  const download = button(t('recovery.download'), () => {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([pending.code + '\n'], { type: 'text/plain' }));
+    link.download = 'tarsio-codigo-de-recuperacao.txt';
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(link.href), 1500);
+  }, { id: 'rec-download' });
+  const card = h(
+    'div',
+    { class: ack.checked ? 'card recovery acked' : 'card recovery' },
+    h('h1', { id: 'page-title', tabindex: '-1', text: t('recovery.title') }),
+    h('p', { class: 'warn-text', text: t('recovery.warn') }),
+    h('p', { class: 'code', text: pending.code }),
+    h('div', { class: 'actions rec-actions' }, copy, download),
+    qr,
+    h('label', { class: 'check', for: 'ack' }, ack, h('span', { text: t('recovery.ack') })),
+    done,
+    needAck
+  );
   return h(
     'div',
     { class: 'welcome' },
@@ -232,17 +275,7 @@ export function recoveryView(): HTMLElement {
       'main',
       { class: 'narrow' },
       banner(),
-      h(
-        'div',
-        { class: 'card recovery' },
-        h('h1', { id: 'page-title', tabindex: '-1', text: t('recovery.title') }),
-        h('p', { class: 'warn-text', text: t('recovery.warn') }),
-        h('p', { class: 'code', text: pending.code }),
-        copy,
-        qr,
-        h('label', { class: 'check', for: 'ack' }, ack, h('span', { text: t('recovery.ack') })),
-        done
-      )
+      card
     )
   );
 }
