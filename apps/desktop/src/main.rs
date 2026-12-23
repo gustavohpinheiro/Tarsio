@@ -442,6 +442,20 @@ fn save_geometry(window: &tauri::Window, file: &Path) {
     window_state::save(file, geometry);
 }
 
+/// Tells the user why there is no window, then quits. On a thread of its own: `setup` runs on the
+/// window thread, which has to stay free to show the dialog it would be waiting for.
+fn report_start_failure(app: AppHandle, error: String) {
+    std::thread::spawn(move || {
+        let t = texts(Lang::from_tag("en"));
+        app.dialog()
+            .message(format!("{}\n\n{error}", t.start_failed))
+            .title("Tarsio")
+            .kind(MessageDialogKind::Error)
+            .blocking_show();
+        app.exit(1);
+    });
+}
+
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
     // an explicit data folder, for portable use and tests
@@ -463,13 +477,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     ) {
         Ok(engine) => engine,
         Err(error) => {
-            let t = texts(Lang::from_tag("en"));
-            app.dialog()
-                .message(format!("{}\n\n{error}", t.start_failed))
-                .title("Tarsio")
-                .kind(MessageDialogKind::Error)
-                .blocking_show();
-            return Err(error.into());
+            report_start_failure(handle, error.to_string());
+            return Ok(());
         }
     };
 
