@@ -647,6 +647,9 @@ export class App implements Ctx {
     window.addEventListener('keydown', (e) => this.onKeyDown(e));
     window.addEventListener('pointerdown', () => { this.lastInteraction = performance.now(); }, { passive: true });
     window.addEventListener('resize', () => this.fit());
+    // the computer shell asks before using letters as shortcuts (search, catalog and dialogs take them)
+    (window as unknown as { __tnTextExpected?: () => boolean }).__tnTextExpected = () =>
+      this.modal.open || !!(this.screen as { typeChar?: unknown } | null)?.typeChar;
     // mouse / ponteiro (PC e controle com ponteiro da Samsung): clique direito = voltar
     window.addEventListener(
       'mousemove',

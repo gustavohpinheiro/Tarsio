@@ -52,8 +52,10 @@
   function sound(state) {
     if (state) badge(state.muted ? '\uD83D\uDD07' : '\uD83D\uDD0A ' + Math.round(state.volume) + '%');
   }
+  // a text field has the focus, or the page takes typed letters (search, catalog, dialogs)
   function typing(target) {
-    return !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+    if (!!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return true;
+    return !!window.__tnTextExpected && window.__tnTextExpected() === true;
   }
 
   // capture phase: these keys reach the shell before the page maps them as a remote control
