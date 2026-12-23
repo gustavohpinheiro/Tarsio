@@ -336,10 +336,7 @@ html.desktop .next-episode-card, html.desktop .intro-skip-hint { font-size: 14px
 /* ---------- janela estreita: a barra lateral vira só ícones ---------- */
 @media (max-width: 1100px) {
   html.desktop { --side-w: 56px; }
-  html.desktop .menu-item span,
-  html.desktop .screen.compact-menu:not(.menu-open) .menu-item span,
-  html.desktop .screen.compact-menu:not(.menu-open) .brand-words,
-  html.desktop .brand-words { display: none; }
+  html.desktop .menu-item span, html.desktop .brand-words { display: none !important; }
   html.desktop .menu-item,
   html.desktop .screen.compact-menu:not(.menu-open) .menu-item { justify-content: center; padding: 0; }
   html.desktop .brand, html.desktop .screen.compact-menu:not(.menu-open) .brand { justify-content: center; padding-left: 0; padding-right: 0; }
