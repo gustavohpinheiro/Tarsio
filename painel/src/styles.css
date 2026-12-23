@@ -17,7 +17,7 @@
   --raised: #243d60;
   --hover: #2d4a73;
   --hair: rgba(232, 237, 242, 0.1);
-  --line: #496a92;
+  --line: #5a7ca6;
   --text: #e8edf2;
   --muted: #aebdce;
   --accent: #00c2ff;
@@ -49,6 +49,9 @@ h2 { font-size: 1.125rem; font-weight: 600; line-height: 1.4; }
 h3 { font-size: 0.9375rem; font-weight: 600; }
 strong, legend { font-weight: 600; }
 h1:focus { outline: none; }
+/* nenhuma palavra sozinha na última linha */
+h1, h2, h3, .muted, .hint, .lead, li { text-wrap: balance; }
+p { text-wrap: pretty; }
 .muted { color: var(--muted); }
 .small { font-size: 0.875rem; }
 .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
@@ -290,7 +293,7 @@ select.lang option { background: var(--panel); color: var(--text); }
 .choice > span { display: flex; flex-direction: column; }
 .transfer .btn.wide { max-width: 20rem; }
 
-.prose { gap: 12px; }
+.prose { gap: 12px; max-width: 40rem; }
 .plain { display: block; }
 
 /* andamento */
