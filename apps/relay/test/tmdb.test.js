@@ -40,6 +40,14 @@ describe('TMDb proxy', () => {
     env.TMDB_LIMIT.limit.mockResolvedValue({ success: false });
     expect((await tmdb(request('/movie/1'), env)).status).toBe(429);
   });
+  it('answers the computer app origins and refuses any other', async () => {
+    const from = origin => tmdb(new Request('https://relay.invalid/tmdb/nada', { method: 'POST', headers: { Origin: origin } }), {});
+    for (const shell of ['http://tarsio.localhost', 'tarsio://localhost']) {
+      const res = await from(shell);
+      expect([res.status, res.headers.get('Access-Control-Allow-Origin')]).toEqual([405, shell]);
+    }
+    expect((await from('https://evil.invalid')).status).toBe(403);
+  });
   it('probes upstream for configuration', async () => {
     const { env, fetch } = setup();
     expect((await tmdb(request('/configuration'), env)).status).toBe(200);

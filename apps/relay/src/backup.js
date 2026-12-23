@@ -32,6 +32,9 @@ const TV_ORIGINS = [
   'null',
   'file://',
   'https://appassets.androidplatform.net',
+  // computer app (Windows; Linux and macOS)
+  'http://tarsio.localhost',
+  'tarsio://localhost',
 ];
 const BACKUP_ID = /^\/backup\/([23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{10})$/;
 const ACCOUNT_ID = /^\/backup\/([23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{32})$/;

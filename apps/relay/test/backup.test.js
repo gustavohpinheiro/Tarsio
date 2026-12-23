@@ -93,6 +93,12 @@ describe('Cloud backup Worker', () => {
     expect(optAndroid.status).toBe(204);
     expect(optAndroid.headers.get('Access-Control-Allow-Origin')).toBe('https://appassets.androidplatform.net');
 
+    for (const shell of ['http://tarsio.localhost', 'tarsio://localhost']) {
+      const computer = await worker.fetch(req('OPTIONS', VALID_ID, { origin: shell, token: null }), env);
+      expect(computer.status).toBe(204);
+      expect(computer.headers.get('Access-Control-Allow-Origin')).toBe(shell);
+    }
+
     const badOrigin = await worker.fetch(req('OPTIONS', VALID_ID, { origin: 'https://evil.invalid', token: null }), env);
     expect(badOrigin.status).toBe(403);
   });
