@@ -1,0 +1,17 @@
+{
+  "name": "tarsio-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "author": "gustavohpinheiro",
+  "description": "Tarsio for Windows, Linux and macOS (Tauri shell over the web interface and the native core).",
+  "scripts": {
+    "libmpv": "node scripts/fetch-libmpv.mjs",
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1"
+  }
+}

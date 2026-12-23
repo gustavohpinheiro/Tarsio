@@ -1,0 +1,463 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
+//! `window.TarsioNative`: the same player contract the Android shell offers the page
+//! (`apps/tizen_web/src/player/android.ts`), implemented with libmpv. Events go back to
+//! `window.__tnNative.onPlayer`, tagged with the generation of the open request.
+//!
+//! One instance and one `loadfile ... replace` at a time: libmpv closes the previous stream before
+//! opening the next one, so there is never a second connection to the provider.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use crate::audio;
+use crate::mpv::{self, Event, Mpv};
+
+/// The window side of the player.
+pub trait Stage: Send + Sync {
+    /// Handle libmpv should draw into; `None` = a window of its own.
+    fn video_window(&self) -> Option<isize>;
+    fn set_video_visible(&self, visible: bool);
+    /// Places the video, in CSS pixels of a viewport `css_width` wide.
+    fn set_video_rect(&self, x: f64, y: f64, width: f64, height: f64, css_width: f64);
+    /// Runs JavaScript in the page.
+    fn run_script(&self, script: String);
+    /// Playback started or stopped (keeps the computer awake).
+    fn set_awake(&self, awake: bool);
+}
+
+#[derive(Default)]
+struct Session {
+    generation: u64,
+    active: bool,
+    live: bool,
+    loaded: bool,
+    state: &'static str,
+    tracks: String,
+    subtitle: String,
+    size: (u32, u32),
+    http_error: Option<u32>,
+}
+
+pub struct Player {
+    stage: Arc<dyn Stage>,
+    exe_dir: PathBuf,
+    session: Arc<Mutex<Session>>,
+    engine: Mutex<Option<(Arc<Mpv>, JoinHandle<()>)>>,
+    closing: Arc<AtomicBool>,
+    audio_filter: Mutex<String>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Only network streams: a playlist must not be able to make the player read local files or devices.
+pub fn playable_url(url: &str) -> bool {
+    let scheme = url.split_once("://").map(|(scheme, _)| scheme.to_ascii_lowercase());
+    matches!(scheme.as_deref(), Some("http" | "https" | "rtmp" | "rtmps" | "rtsp" | "rtp" | "udp"))
+}
+
+fn emit(stage: &dyn Stage, generation: u64, mut event: Value) {
+    event["g"] = json!(generation);
+    let literal = event.to_string().replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029");
+    stage.run_script(format!(
+        "window.__tnNative&&window.__tnNative.onPlayer&&window.__tnNative.onPlayer({literal})"
+    ));
+}
+
+/// `HTTP error 403 Forbidden` in an mpv log line; the line itself may hold a URL and is never kept.
+pub fn http_status(log: &str) -> Option<u32> {
+    let rest = &log[log.find("HTTP error ")? + 11..];
+    rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+}
+
+/// The `TrackInfo` list of the page from the mpv `track-list` property.
+pub fn page_tracks(track_list: &str) -> Vec<Value> {
+    let list: Vec<Value> = serde_json::from_str(track_list).unwrap_or_default();
+    list.iter()
+        .filter(|t| matches!(t["type"].as_str(), Some("audio" | "sub")))
+        .enumerate()
+        .map(|(index, t)| {
+            let language = t["lang"].as_str().unwrap_or("");
+            json!({
+                "index": index,
+                "kind": if t["type"] == "audio" { "audio" } else { "subtitle" },
+                "lang": language,
+                "label": t["title"].as_str().unwrap_or(language),
+                "selected": t["selected"].as_bool().unwrap_or(false),
+            })
+        })
+        .collect()
+}
+
+/// mpv id of the track the page calls `index`.
+pub fn mpv_track_id(track_list: &str, index: usize) -> Option<i64> {
+    let list: Vec<Value> = serde_json::from_str(track_list).unwrap_or_default();
+    list.iter()
+        .filter(|t| matches!(t["type"].as_str(), Some("audio" | "sub")))
+        .nth(index)
+        .and_then(|t| t["id"].as_i64())
+}
+
+fn options(window: Option<isize>) -> Vec<(&'static str, String)> {
+    let mut options: Vec<(&'static str, String)> = [
+        ("config", "no"),
+        ("load-scripts", "no"),
+        ("osc", "no"),
+        ("ytdl", "no"),
+        ("terminal", "no"),
+        ("input-default-bindings", "no"),
+        ("input-vo-keyboard", "no"),
+        ("input-cursor", "no"),
+        ("audio-display", "no"),
+        ("idle", "yes"),
+        ("hwdec", "auto-safe"),
+        ("stop-screensaver", "yes"),
+        ("network-timeout", "30"),
+        ("demuxer-max-bytes", "64MiB"),
+        ("demuxer-max-back-bytes", "16MiB"),
+    ]
+    .iter()
+    .map(|(name, value)| (*name, value.to_string()))
+    .collect();
+    match window {
+        Some(window) => options.push(("wid", window.to_string())),
+        None => {
+            // a window of its own, with mpv's default keys so it can be driven and closed
+            options.retain(|(name, _)| !matches!(*name, "osc" | "input-default-bindings" | "input-vo-keyboard" | "input-cursor"));
+            options.push(("title", "Tarsio".to_string()));
+        }
+    }
+    options
+}
+
+impl Player {
+    pub fn new(stage: Arc<dyn Stage>, exe_dir: PathBuf) -> Self {
+        Self {
+            stage,
+            exe_dir,
+            session: Arc::default(),
+            engine: Mutex::new(None),
+            closing: Arc::default(),
+            audio_filter: Mutex::default(),
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        lock(&self.session).active
+    }
+
+    fn current(&self) -> Option<Arc<Mpv>> {
+        lock(&self.engine).as_ref().map(|(mpv, _)| Arc::clone(mpv))
+    }
+
+    fn engine(&self) -> Result<Arc<Mpv>, String> {
+        let mut engine = lock(&self.engine);
+        if let Some((mpv, _)) = engine.as_ref() {
+            return Ok(Arc::clone(mpv));
+        }
+        let candidates = mpv::library_candidates(&self.exe_dir);
+        let mpv = Arc::new(Mpv::open(&candidates, &options(self.stage.video_window()))?);
+        let events = EventLoop {
+            mpv: Arc::clone(&mpv),
+            stage: Arc::clone(&self.stage),
+            session: Arc::clone(&self.session),
+            closing: Arc::clone(&self.closing),
+        };
+        let thread = std::thread::spawn(move || events.run());
+        *engine = Some((Arc::clone(&mpv), thread));
+        Ok(mpv)
+    }
+
+    /// One `playerX(args)` call of the page. Returns what the page gets back.
+    pub fn call(&self, method: &str, args: &[Value]) -> Value {
+        let text = |i: usize| args.get(i).and_then(Value::as_str).unwrap_or_default();
+        let number = |i: usize| args.get(i).and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(0.0);
+        match method {
+            "playerOpen" => self.open(number(0).max(0.0) as u64, text(1), text(2)),
+            "playerPlay" => self.with(|mpv| mpv.set("pause", "no")),
+            "playerPause" => self.with(|mpv| mpv.set("pause", "yes")),
+            "playerStop" | "playerSuspend" => self.stop(),
+            "playerSeek" => {
+                let seconds = format!("{:.3}", number(0).max(0.0) / 1000.0);
+                self.with(|mpv| {
+                    let _ = mpv.command(&["seek", &seconds, "absolute"]);
+                });
+            }
+            "playerRect" => self.stage.set_video_rect(number(0), number(1), number(2), number(3), number(4)),
+            "playerSelectTrack" => self.select_track(text(0), number(1)),
+            "playerAudio" => {
+                let filter = audio::filter(text(0));
+                *lock(&self.audio_filter) = filter.clone();
+                self.with(|mpv| mpv.set("af", &filter));
+            }
+            "toggleMute" => {
+                if let Some(mpv) = self.current() {
+                    let _ = mpv.command(&["cycle", "mute"]);
+                    return json!({ "muted": mpv.flag("mute"), "volume": mpv.number("volume") });
+                }
+            }
+            "changeVolume" => {
+                if let Some(mpv) = self.current() {
+                    let volume = (mpv.number("volume").unwrap_or(100.0) + number(0)).clamp(0.0, 130.0);
+                    mpv.set("volume", &volume.to_string());
+                    mpv.set("mute", "no");
+                    return json!({ "muted": false, "volume": volume });
+                }
+            }
+            "changeSpeed" => {
+                if let Some(mpv) = self.current() {
+                    if !lock(&self.session).live {
+                        let speed = (mpv.number("speed").unwrap_or(1.0) + number(0)).clamp(0.25, 3.0);
+                        mpv.set("speed", &speed.to_string());
+                        return json!({ "speed": speed });
+                    }
+                }
+            }
+            _ => {}
+        }
+        Value::Null
+    }
+
+    fn with(&self, action: impl FnOnce(&Mpv)) {
+        if let Some(mpv) = self.current() {
+            action(&mpv);
+        }
+    }
+
+    fn open(&self, generation: u64, url: &str, options_json: &str) {
+        let options: Value = serde_json::from_str(options_json).unwrap_or_default();
+        let live = options["live"].as_bool().unwrap_or(false);
+        *lock(&self.session) = Session { generation, active: true, live, state: "loading", ..Session::default() };
+        let failure = if !playable_url(url) {
+            Some("unsupported address".to_string())
+        } else {
+            match self.engine() {
+                Ok(mpv) => {
+                    self.configure(&mpv, &options, live);
+                    self.stage.set_video_visible(true);
+                    mpv.command(&["loadfile", url, "replace"]).err()
+                }
+                Err(e) => Some(e),
+            }
+        };
+        match failure {
+            Some(message) => {
+                emit(&*self.stage, generation, json!({ "t": "state", "v": "error" }));
+                emit(&*self.stage, generation, json!({ "t": "error", "msg": message }));
+            }
+            None => {
+                self.stage.set_awake(true);
+                emit(&*self.stage, generation, json!({ "t": "state", "v": "loading" }));
+            }
+        }
+    }
+
+    fn configure(&self, mpv: &Mpv, options: &Value, live: bool) {
+        let agent = options["userAgent"].as_str().filter(|a| !a.is_empty()).unwrap_or("Tarsio/0.1");
+        mpv.set("user-agent", agent);
+        let start = options["startMs"].as_f64().unwrap_or(0.0) / 1000.0;
+        mpv.set("start", &if start > 0.0 { format!("{start:.3}") } else { "none".into() });
+        mpv.set("pause", "no");
+        mpv.set("speed", "1");
+        mpv.set("aid", "auto");
+        mpv.set("sid", "auto");
+        // stretch like the Android surface does, once the page knows the video size (see `quality`)
+        mpv.set("keepaspect", "yes");
+        let buffer = options["bufferMs"].as_f64().unwrap_or(0.0).clamp(0.0, 60_000.0) / 1000.0;
+        let wait = if live && buffer > 0.0 { buffer.max(1.0) } else { 1.0 };
+        mpv.set("cache-pause-initial", if live { "yes" } else { "no" });
+        mpv.set("cache-pause-wait", &format!("{wait:.1}"));
+        let passthrough = options["passthrough"].as_bool().unwrap_or(false);
+        mpv.set("audio-spdif", if passthrough { "ac3,eac3,dts" } else { "" });
+        mpv.set("af", &lock(&self.audio_filter));
+    }
+
+    fn stop(&self) {
+        {
+            let mut session = lock(&self.session);
+            session.active = false;
+            session.generation += 1;
+        }
+        self.with(|mpv| {
+            let _ = mpv.command(&["stop"]);
+        });
+        self.stage.set_video_visible(false);
+        self.stage.set_awake(false);
+    }
+
+    fn select_track(&self, kind: &str, index: f64) {
+        let property = if kind == "audio" { "aid" } else { "sid" };
+        self.with(|mpv| {
+            if index < 0.0 {
+                mpv.set(property, "no");
+            } else if let Some(id) = mpv.get("track-list").and_then(|list| mpv_track_id(&list, index as usize)) {
+                mpv.set(property, &id.to_string());
+            }
+        });
+    }
+
+    /// Stops playback, closes the connection and releases libmpv. Call away from the window thread:
+    /// libmpv needs that thread to answer while it destroys its video window.
+    pub fn shutdown(&self) {
+        self.stop();
+        self.closing.store(true, Ordering::SeqCst);
+        let engine = lock(&self.engine).take();
+        if let Some((mpv, thread)) = engine {
+            let _ = mpv.command(&["quit"]);
+            let _ = thread.join();
+        }
+    }
+}
+
+struct EventLoop {
+    mpv: Arc<Mpv>,
+    stage: Arc<dyn Stage>,
+    session: Arc<Mutex<Session>>,
+    closing: Arc<AtomicBool>,
+}
+
+impl EventLoop {
+    fn run(self) {
+        let mut last_time = Instant::now();
+        while !self.closing.load(Ordering::SeqCst) {
+            let event = self.mpv.wait(0.2);
+            if event == Event::Shutdown {
+                break;
+            }
+            let mut session = lock(&self.session);
+            if !session.active {
+                continue;
+            }
+            let generation = session.generation;
+            let send = |value: Value| emit(&*self.stage, generation, value);
+            match event {
+                Event::Log(line) => session.http_error = http_status(&line).or(session.http_error),
+                Event::FileLoaded => {
+                    session.loaded = true;
+                    send(json!({ "t": "ready" }));
+                }
+                Event::Ended { error } => {
+                    session.loaded = false;
+                    session.active = false;
+                    match error {
+                        None => send(json!({ "t": "state", "v": "ended" })),
+                        Some(error) => {
+                            let status = session.http_error.map(|c| format!(" HTTP {c}")).unwrap_or_default();
+                            send(json!({ "t": "state", "v": "error" }));
+                            send(json!({ "t": "error", "msg": format!("{error}{status}") }));
+                        }
+                    }
+                    self.stage.set_awake(false);
+                    continue;
+                }
+                _ => {}
+            }
+            if !session.loaded {
+                continue;
+            }
+            let position = (self.mpv.number("time-pos").unwrap_or(0.0).max(0.0) * 1000.0) as u64;
+
+            let state = if self.mpv.flag("paused-for-cache") || self.mpv.flag("seeking") {
+                "buffering"
+            } else if self.mpv.flag("pause") {
+                "paused"
+            } else {
+                "playing"
+            };
+            if state != session.state {
+                session.state = state;
+                self.stage.set_awake(state != "paused");
+                send(json!({ "t": "state", "v": state }));
+            }
+
+            let track_list = self.mpv.get("track-list").unwrap_or_default();
+            let tracks = Value::Array(page_tracks(&track_list)).to_string();
+            if tracks != session.tracks {
+                session.tracks = tracks.clone();
+                send(json!({ "t": "tracks", "list": page_tracks(&track_list) }));
+            }
+
+            // text subtitles are drawn by the page; image subtitles stay on the video
+            let text_subtitles = !matches!(
+                self.mpv.get("current-tracks/sub/codec").as_deref(),
+                Some("hdmv_pgs_subtitle" | "dvd_subtitle" | "dvb_subtitle")
+            );
+            self.mpv.set("sub-visibility", if text_subtitles { "no" } else { "yes" });
+            let subtitle = self.mpv.get("sub-text").filter(|_| text_subtitles).unwrap_or_default();
+            if subtitle != session.subtitle {
+                session.subtitle = subtitle.clone();
+                let list: Vec<&str> = subtitle.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+                let list = if list.is_empty() { vec![] } else { vec![list.join("\n")] };
+                send(json!({ "t": "cues", "p": position, "list": list }));
+            }
+
+            let size = (
+                self.mpv.number("video-params/w").unwrap_or(0.0) as u32,
+                self.mpv.number("video-params/h").unwrap_or(0.0) as u32,
+            );
+            if size.0 > 0 && size != session.size {
+                session.size = size;
+                self.mpv.set("keepaspect", "no");
+                send(json!({
+                    "t": "quality", "w": size.0, "h": size.1,
+                    "sar": self.mpv.number("video-params/par").unwrap_or(1.0),
+                    "bitrate": self.mpv.number("video-bitrate").unwrap_or(0.0).round(),
+                    "codec": self.mpv.get("current-tracks/video/codec").unwrap_or_default(),
+                    "dropped": self.mpv.number("frame-drop-count").unwrap_or(0.0),
+                }));
+            }
+
+            if last_time.elapsed() >= Duration::from_millis(500) {
+                last_time = Instant::now();
+                let duration = if session.live { 0.0 } else { self.mpv.number("duration").unwrap_or(0.0) };
+                send(json!({
+                    "t": "time", "p": position, "d": (duration * 1000.0) as u64,
+                    "b": (self.mpv.number("demuxer-cache-duration").unwrap_or(0.0).max(0.0) * 1000.0) as u64,
+                    "dr": self.mpv.number("frame-drop-count").unwrap_or(0.0),
+                }));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_network_streams_are_opened() {
+        for url in ["http://a/b.ts", "HTTPS://a/b.m3u8", "rtmp://a/b", "udp://239.0.0.1:1234"] {
+            assert!(playable_url(url), "{url}");
+        }
+        for url in ["file:///etc/passwd", "C:\\video.ts", "av://lavfi:testsrc", "memory://x", "edl://a", ""] {
+            assert!(!playable_url(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn reads_the_http_status_of_a_log_line() {
+        assert_eq!(http_status("http: HTTP error 403 Forbidden"), Some(403));
+        assert_eq!(http_status("Failed to open."), None);
+    }
+
+    #[test]
+    fn tracks_are_listed_and_selected_by_the_page_index() {
+        let list = r#"[{"id":1,"type":"video"},{"id":1,"type":"audio","lang":"por","selected":true},
+            {"id":2,"type":"audio","lang":"eng","title":"English"},{"id":1,"type":"sub","lang":"spa"}]"#;
+        let tracks = page_tracks(list);
+        assert_eq!(tracks.len(), 3);
+        assert_eq!(tracks[1]["label"], "English");
+        assert_eq!(tracks[2]["kind"], "subtitle");
+        assert_eq!(mpv_track_id(list, 1), Some(2));
+        assert_eq!(mpv_track_id(list, 2), Some(1));
+        assert_eq!(mpv_track_id(list, 3), None);
+    }
+}

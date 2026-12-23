@@ -1,0 +1,560 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
+//! Tarsio for computers: a thin shell, the same model as the Android one. The page is the web
+//! interface of `apps/tizen_web`, the core is the native `iptv_ffi` engine and the player is libmpv.
+//! Everything the page reaches is served on its own origin (`tarsio`), so the web view gets no
+//! Tauri IPC permission at all.
+
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod audio;
+mod layout;
+mod mpv;
+mod player;
+mod power;
+mod proxy;
+mod secrets;
+mod strings;
+mod surface;
+mod window_state;
+
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use iptv_ffi::{AccessListener, AppSnapshot, Engine, EngineEvent, StateListener};
+use serde_json::{json, Value};
+use tauri::http::{Method, Request, Response};
+use tauri::menu::{Menu, MenuItem, Submenu};
+use tauri::{AppHandle, DragDropEvent, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+use crate::player::{Player, Stage};
+use crate::strings::{texts, Lang};
+
+const WINDOW: &str = "main";
+const START_URL: &str = "tarsio://localhost/index.html";
+const MAX_PLAYLIST_BYTES: u64 = 512 * 1024 * 1024;
+
+/// State of the running app.
+struct Shell {
+    engine: Arc<Engine>,
+    player: Player,
+    stage: Arc<WindowStage>,
+    proxy: proxy::Proxy,
+    geometry_file: PathBuf,
+    closing: AtomicBool,
+}
+
+struct WindowStage {
+    app: AppHandle,
+    plane: OnceLock<surface::Plane>,
+    rect: Mutex<Option<layout::StageRect>>,
+    /// Last real client size: a minimized window reports zero.
+    size: Mutex<(u32, u32)>,
+}
+
+impl WindowStage {
+    fn window(&self) -> Option<WebviewWindow> {
+        self.app.get_webview_window(WINDOW)
+    }
+
+    fn on_window_thread(&self, action: impl FnOnce() + Send + 'static) {
+        // only fails when the app is already going away
+        let _ = self.app.run_on_main_thread(action);
+    }
+
+    fn client_size(&self) -> Option<(u32, u32)> {
+        let mut last = self.size.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(Ok(size)) = self.window().map(|w| w.inner_size()) {
+            if size.width > 0 && size.height > 0 {
+                *last = (size.width, size.height);
+            }
+        }
+        (last.0 > 0).then_some(*last)
+    }
+
+    /// Follows the window size: the backdrop covers it and the video keeps its place on the stage.
+    fn relayout(&self) {
+        let (Some(plane), Some((client_width, client_height))) = (self.plane.get().copied(), self.client_size()) else {
+            return;
+        };
+        let (width, height) = (f64::from(client_width), f64::from(client_height));
+        surface::place(plane.backdrop, 0, 0, client_width as i32, client_height as i32);
+        if let Some(rect) = *self.rect.lock().unwrap_or_else(|e| e.into_inner()) {
+            let (x, y, w, h) = layout::from_stage(rect, width, height);
+            surface::place(plane.video, x, y, w, h);
+        }
+    }
+}
+
+impl Stage for WindowStage {
+    fn video_window(&self) -> Option<isize> {
+        self.plane.get().map(|plane| plane.video)
+    }
+
+    fn set_video_visible(&self, visible: bool) {
+        let Some(plane) = self.plane.get().copied() else { return };
+        self.on_window_thread(move || surface::show(plane.video, visible));
+    }
+
+    fn set_video_rect(&self, x: f64, y: f64, width: f64, height: f64, css_width: f64) {
+        let Some((client_width, client_height)) = self.client_size() else { return };
+        if css_width <= 0.0 {
+            return;
+        }
+        let factor = f64::from(client_width) / css_width;
+        let rect = layout::to_stage(
+            x * factor,
+            y * factor,
+            width * factor,
+            height * factor,
+            f64::from(client_width),
+            f64::from(client_height),
+        );
+        *self.rect.lock().unwrap_or_else(|e| e.into_inner()) = Some(rect);
+        let app = self.app.clone();
+        self.on_window_thread(move || {
+            if let Some(shell) = app.try_state::<Shell>() {
+                shell.stage.relayout();
+            }
+        });
+    }
+
+    fn run_script(&self, script: String) {
+        if let Some(window) = self.window() {
+            let _ = window.eval(script);
+        }
+    }
+
+    fn set_awake(&self, awake: bool) {
+        self.on_window_thread(move || power::keep_awake(awake));
+    }
+}
+
+/// Engine events the page has to know about, as in the Android shell.
+struct Listener {
+    app: AppHandle,
+}
+
+impl Listener {
+    fn run_script(&self, script: &str) {
+        if let Some(window) = self.app.get_webview_window(WINDOW) {
+            let _ = window.eval(script);
+        }
+    }
+}
+
+impl StateListener for Listener {
+    fn on_state(&self, _state: AppSnapshot) {}
+
+    fn on_event(&self, event: EngineEvent) {
+        if matches!(event, EngineEvent::SourceRefreshed { .. } | EngineEvent::SourceRefreshFailed { .. }) {
+            if let Some(shell) = self.app.try_state::<Shell>() {
+                shell.engine.web_call("invalidate".into(), "[]".into());
+                self.run_script("window.__tnThinChanged&&window.__tnThinChanged()");
+            }
+        }
+    }
+}
+
+impl AccessListener for Listener {
+    fn before_access_change(&self) -> bool {
+        true
+    }
+
+    fn after_access_change(&self, _revision: u64, changed: bool) {
+        let Some(shell) = self.app.try_state::<Shell>() else { return };
+        if changed {
+            let profile = shell.engine.pending_profile_id().unwrap_or_else(|| shell.engine.snapshot().profile_id);
+            self.run_script(&format!(
+                "window.__tnThinAccessChanged&&window.__tnThinAccessChanged('{profile}')"
+            ));
+        }
+    }
+}
+
+fn language(app: &AppHandle) -> Lang {
+    app.try_state::<Shell>().map_or(Lang::En, |shell| Lang::from_tag(&shell.engine.snapshot().language))
+}
+
+fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let t = texts(language(app));
+    let open = MenuItem::with_id(app, "open", t.open_playlist, true, Some("CmdOrCtrl+O"))?;
+    let quit = MenuItem::with_id(app, "quit", t.quit, true, Some("CmdOrCtrl+Q"))?;
+    let fullscreen = MenuItem::with_id(app, "fullscreen", t.fullscreen, true, None::<&str>)?;
+    let file = Submenu::with_items(app, t.file, true, &[&open, &quit])?;
+    let view = Submenu::with_items(app, t.view, true, &[&fullscreen])?;
+    Menu::with_items(app, &[&file, &view])
+}
+
+fn refresh_menu(app: &AppHandle) {
+    if let Ok(menu) = build_menu(app) {
+        let _ = app.set_menu(menu);
+    }
+}
+
+fn set_fullscreen(app: &AppHandle, fullscreen: bool) {
+    let Some(window) = app.get_webview_window(WINDOW) else { return };
+    let _ = window.set_fullscreen(fullscreen);
+    let _ = if fullscreen { window.hide_menu() } else { window.show_menu() };
+}
+
+fn is_fullscreen(app: &AppHandle) -> bool {
+    app.get_webview_window(WINDOW).and_then(|w| w.is_fullscreen().ok()).unwrap_or(false)
+}
+
+fn is_playlist(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("m3u") || e.eq_ignore_ascii_case("m3u8"))
+}
+
+fn read_playlist(path: &Path) -> Result<Vec<u8>, String> {
+    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if size > MAX_PLAYLIST_BYTES {
+        return Err("file too large".into());
+    }
+    std::fs::read(path).map_err(|e| e.to_string())
+}
+
+/// Imports a playlist file chosen or dropped by the user and makes it the active source.
+fn import_playlist(app: AppHandle, path: PathBuf) {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(shell) = app.try_state::<Shell>() else { return };
+        let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("M3U").to_string();
+        let imported = read_playlist(&path)
+            .and_then(|bytes| shell.engine.add_source_m3u_bytes(name, bytes).map_err(|e| e.to_string()));
+        match imported {
+            Ok(id) => {
+                shell.engine.set_active_source(id);
+                shell.engine.web_call("invalidate".into(), "[]".into());
+                if let Some(window) = app.get_webview_window(WINDOW) {
+                    let _ = window.eval("window.__tnThinChanged&&window.__tnThinChanged()");
+                }
+            }
+            Err(error) => {
+                let t = texts(language(&app));
+                app.dialog()
+                    .message(format!("{}\n\n{error}", t.open_failed))
+                    .title("Tarsio")
+                    .kind(MessageDialogKind::Error)
+                    .show(|_| {});
+            }
+        }
+    });
+}
+
+fn choose_playlist(app: &AppHandle) {
+    let t = texts(language(app));
+    let handle = app.clone();
+    let mut dialog = app.dialog().file().add_filter(t.playlist_files, &["m3u", "m3u8"]);
+    if let Some(window) = app.get_webview_window(WINDOW) {
+        dialog = dialog.set_parent(&window);
+    }
+    dialog.pick_file(move |file| {
+        if let Some(path) = file.and_then(|f| f.into_path().ok()) {
+            import_playlist(handle, path);
+        }
+    });
+}
+
+/// `window.TarsioCore.call(method, argsJson)`.
+fn core_call(app: &AppHandle, shell: &Shell, body: &[u8]) -> String {
+    let (method, args): (String, String) = match serde_json::from_slice(body) {
+        Ok(call) => call,
+        Err(_) => return "u".into(),
+    };
+    match method.as_str() {
+        "device_profile" => "snormal".into(),
+        // timing marks and the Android home screen have no meaning here
+        "mark" | "home_refresh" | "discard_home_link" | "take_home_link" | "resolve_home_link" => "u".into(),
+        _ => {
+            let language_may_change = method == "dispatch" && args.contains("set_language");
+            let reply = shell.engine.web_call(method, args);
+            if language_may_change {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || refresh_menu(&handle));
+            }
+            if let Some(error) = reply.strip_prefix('e') {
+                eprintln!("core: {}", error.chars().take(120).collect::<String>());
+                return "u".into();
+            }
+            reply
+        }
+    }
+}
+
+/// `window.TarsioNative` and the shortcuts of the shell.
+fn native_call(app: &AppHandle, shell: &Shell, body: &[u8]) -> Value {
+    let call: Vec<Value> = serde_json::from_slice(body).unwrap_or_default();
+    let Some((method, args)) = call.split_first() else { return Value::Null };
+    match method.as_str().unwrap_or_default() {
+        "isPlaying" => json!(shell.player.is_active()),
+        "toggleFullscreen" => {
+            set_fullscreen(app, !is_fullscreen(app));
+            Value::Null
+        }
+        "leaveFullscreen" => {
+            let was = is_fullscreen(app);
+            if was {
+                set_fullscreen(app, false);
+            }
+            json!(was)
+        }
+        "openPlaylist" => {
+            choose_playlist(app);
+            Value::Null
+        }
+        "exitApp" => {
+            if let Some(window) = app.get_webview_window(WINDOW) {
+                let _ = window.close();
+            }
+            Value::Null
+        }
+        method => shell.player.call(method, args),
+    }
+}
+
+fn content_security_policy() -> String {
+    // the server configured for the build, so that pairing and the account can reach it
+    let server = option_env!("VITE_RELAY_URL")
+        .and_then(|raw| url::Url::parse(raw).ok())
+        .and_then(|u| u.host_str().map(|host| match u.port() {
+            Some(port) => format!(" https://{host}:{port} wss://{host}:{port}"),
+            None => format!(" https://{host} wss://{host}"),
+        }))
+        .unwrap_or_default();
+    format!(
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
+         font-src 'self'; media-src 'self' blob:; worker-src 'self' blob:; connect-src 'self'{server}; \
+         frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none'"
+    )
+}
+
+fn respond(status: u16, content_type: &str, body: Vec<u8>) -> Response<Cow<'static, [u8]>> {
+    Response::builder()
+        .status(status)
+        .header("Content-Type", content_type)
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Content-Security-Policy", content_security_policy())
+        .body(Cow::Owned(body))
+        .unwrap_or_else(|_| Response::new(Cow::Owned(Vec::new())))
+}
+
+fn serve(app: &AppHandle, request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+    let path = request.uri().path();
+    let shell = app.try_state::<Shell>();
+    match (request.method(), path, shell) {
+        (&Method::POST, "/__core", Some(shell)) => {
+            respond(200, "text/plain; charset=utf-8", core_call(app, &shell, request.body()).into_bytes())
+        }
+        (&Method::POST, "/__native", Some(shell)) => respond(
+            200,
+            "application/json",
+            native_call(app, &shell, request.body()).to_string().into_bytes(),
+        ),
+        (&Method::GET, "/__proxy", Some(shell)) => {
+            let answer = shell.proxy.fetch(request.uri().query().unwrap_or_default());
+            respond(answer.status, &answer.content_type, answer.body)
+        }
+        (&Method::GET, _, _) => match app.asset_resolver().get(path.to_string()) {
+            Some(asset) => respond(200, &asset.mime_type, asset.bytes),
+            None => respond(404, "text/plain", Vec::new()),
+        },
+        _ => respond(405, "text/plain", Vec::new()),
+    }
+}
+
+/// The page may only be the app itself.
+fn is_app_url(url: &url::Url) -> bool {
+    match url.scheme() {
+        "tarsio" => url.host_str() == Some("localhost"),
+        "http" => url.host_str() == Some("tarsio.localhost"),
+        _ => false,
+    }
+}
+
+fn restore_geometry(window: &WebviewWindow, file: &Path) {
+    let Some(saved) = window_state::load(file) else { return };
+    let on_screen = window.available_monitors().unwrap_or_default().iter().any(|m| {
+        let (position, size) = (m.position(), m.size());
+        window_state::visible_on(saved, (position.x, position.y, size.width, size.height))
+    });
+    if !on_screen {
+        return;
+    }
+    let _ = window.set_size(tauri::PhysicalSize::new(saved.width, saved.height));
+    let _ = window.set_position(tauri::PhysicalPosition::new(saved.x, saved.y));
+    if saved.maximized {
+        let _ = window.maximize();
+    }
+}
+
+fn save_geometry(window: &tauri::Window, file: &Path) {
+    if window.is_fullscreen().unwrap_or(true) || window.is_minimized().unwrap_or(true) {
+        return;
+    }
+    let maximized = window.is_maximized().unwrap_or(false);
+    // keep the restored size of a maximized window
+    let previous = window_state::load(file).filter(|_| maximized);
+    let (Ok(position), Ok(size)) = (window.outer_position(), window.inner_size()) else { return };
+    let geometry = previous.map_or(
+        window_state::Geometry { x: position.x, y: position.y, width: size.width, height: size.height, maximized },
+        |p| window_state::Geometry { maximized, ..p },
+    );
+    window_state::save(file, geometry);
+}
+
+fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let handle = app.handle().clone();
+    // an explicit data folder, for portable use and tests
+    let custom_data = std::env::var_os("TARSIO_DATA_DIR").map(PathBuf::from);
+    let data = match &custom_data {
+        Some(dir) => dir.clone(),
+        None => app.path().app_data_dir()?,
+    };
+    std::fs::create_dir_all(&data)?;
+    let exe_dir = std::env::current_exe()?.parent().map(Path::to_path_buf).unwrap_or_default();
+    let resources = app.path().resource_dir().unwrap_or_else(|_| exe_dir.clone());
+    let library_dir = if resources.join("libmpv-2.dll").is_file() { resources } else { exe_dir };
+
+    let vault_ready = secrets::Vault::available();
+    let engine = match Engine::new(
+        data.join("core").to_string_lossy().into_owned(),
+        Arc::new(secrets::Vault),
+        format!("Tarsio/{}", env!("CARGO_PKG_VERSION")),
+    ) {
+        Ok(engine) => engine,
+        Err(error) => {
+            let t = texts(Lang::from_tag("en"));
+            app.dialog()
+                .message(format!("{}\n\n{error}", t.start_failed))
+                .title("Tarsio")
+                .kind(MessageDialogKind::Error)
+                .blocking_show();
+            return Err(error.into());
+        }
+    };
+
+    let stage = Arc::new(WindowStage { app: handle.clone(), plane: OnceLock::new(), rect: Mutex::default(), size: Mutex::default() });
+    let geometry_file = data.join("window.json");
+    app.manage(Shell {
+        engine: Arc::clone(&engine),
+        player: Player::new(Arc::clone(&stage) as Arc<dyn Stage>, library_dir),
+        stage: Arc::clone(&stage),
+        proxy: proxy::Proxy::new(),
+        geometry_file: geometry_file.clone(),
+        closing: AtomicBool::new(false),
+    });
+    engine.set_listener(Some(Arc::new(Listener { app: handle.clone() })));
+    engine.set_access_listener(Some(Arc::new(Listener { app: handle.clone() })));
+
+    let start: url::Url = START_URL.parse()?;
+    let mut builder = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::CustomProtocol(start))
+        .title("Tarsio")
+        .inner_size(1280.0, 720.0)
+        .min_inner_size(640.0, 360.0)
+        .visible(false)
+        .menu(build_menu(&handle)?)
+        .initialization_script(include_str!("shell.js"))
+        .on_navigation(is_app_url)
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
+    if let Some(dir) = &custom_data {
+        builder = builder.data_directory(dir.join("webview"));
+    }
+    // Windows ignores the alpha for the window (opaque black) and honours it for the web view, which
+    // is what lets the video plane show through; `transparent(true)` would leave the window without
+    // a surface of its own. Elsewhere the video has its own window and the page stays opaque.
+    let alpha = if cfg!(windows) { 0 } else { 255 };
+    builder = builder.background_color(tauri::window::Color(0, 0, 0, alpha));
+    let window = builder.build()?;
+    #[cfg(windows)]
+    if let Some(plane) = surface::create(window.hwnd()?.0 as isize) {
+        let _ = stage.plane.set(plane);
+    }
+    restore_geometry(&window, &geometry_file);
+    stage.relayout();
+    window.show()?;
+
+    if !vault_ready {
+        let t = texts(language(&handle));
+        app.dialog()
+            .message(t.vault_missing)
+            .title(t.vault_title)
+            .kind(MessageDialogKind::Warning)
+            .show(|_| {});
+    }
+    // "open with" or a path on the command line
+    if let Some(path) = std::env::args_os().skip(1).map(PathBuf::from).find(|p| is_playlist(p) && p.is_file()) {
+        import_playlist(handle, path);
+    }
+    Ok(())
+}
+
+fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
+    let app = window.app_handle();
+    let Some(shell) = app.try_state::<Shell>() else { return };
+    match event {
+        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => shell.stage.relayout(),
+        WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
+            if let Some(path) = paths.iter().find(|p| is_playlist(p)) {
+                import_playlist(app.clone(), path.clone());
+            }
+        }
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            if !shell.closing.swap(true, Ordering::SeqCst) {
+                save_geometry(window, &shell.geometry_file);
+                let _ = window.hide();
+                // away from the window thread, which libmpv needs while it closes its video window
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    if let Some(shell) = app.try_state::<Shell>() {
+                        shell.player.shutdown();
+                    }
+                    app.exit(0);
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
+fn main() {
+    let result = tauri::Builder::default()
+        // one instance: two would share the database and could open two streams
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if let Some(window) = app.get_webview_window(WINDOW) {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+            if let Some(path) = args.iter().skip(1).map(PathBuf::from).find(|p| is_playlist(p) && p.is_file()) {
+                import_playlist(app.clone(), path);
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .register_asynchronous_uri_scheme_protocol("tarsio", |context, request, responder| {
+            let app = context.app_handle().clone();
+            tauri::async_runtime::spawn_blocking(move || responder.respond(serve(&app, &request)));
+        })
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "open" => choose_playlist(app),
+            "fullscreen" => set_fullscreen(app, !is_fullscreen(app)),
+            "quit" => {
+                if let Some(window) = app.get_webview_window(WINDOW) {
+                    let _ = window.close();
+                }
+            }
+            _ => {}
+        })
+        .on_window_event(on_window_event)
+        .setup(setup)
+        .run(tauri::generate_context!());
+    if let Err(error) = result {
+        eprintln!("tarsio: {error}");
+        std::process::exit(1);
+    }
+}
