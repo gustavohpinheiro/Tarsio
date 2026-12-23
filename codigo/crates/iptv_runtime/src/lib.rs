@@ -960,6 +960,8 @@ impl Runtime {
             let mut channels = Vec::new();
             let mut by_ch: HashMap<String, Vec<iptv_core::model::Programme>> = HashMap::new();
             let mut failure: Option<RuntimeError> = None;
+            let max_programmes = http.config().max_decoded.programmes;
+            let mut kept = 0usize;
             let parsed = xmltv::for_each(&mut r, |item| {
                 if failure.is_some() {
                     return;
@@ -978,6 +980,13 @@ impl Runtime {
                             if d.chars().count() > 240 {
                                 *d = d.chars().take(240).collect();
                             }
+                        }
+                        // acima do teto o guia inteiro é recusado: um guia parcial não troca o que já existe
+                        kept += 1;
+                        if kept > max_programmes {
+                            failure = Some(RuntimeError::Io(iptv_core::epg::epg_err::TOO_LARGE.into()));
+                            by_ch = HashMap::new();
+                            return;
                         }
                         by_ch.entry(p.channel_id.clone()).or_default().push(p);
                     }

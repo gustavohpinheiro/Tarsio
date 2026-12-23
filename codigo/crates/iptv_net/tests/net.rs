@@ -592,6 +592,7 @@ fn bomba_de_descompressao_por_tipo_de_recurso_falha_com_erro_claro() {
             xmltv: 2 * 1024 * 1024,
             m3u: 1024 * 1024,
             json: 1024 * 1024,
+            ..Default::default()
         },
         ..NetConfig::default()
     };

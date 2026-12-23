@@ -606,7 +606,7 @@ fn bomba_de_descompressao_no_guia_nao_publica_nada_e_devolve_epg_too_large() {
         connect_timeout: Duration::from_secs(5),
         body_timeout: Duration::from_secs(10),
         idle_timeout: Duration::from_secs(10),
-        max_decoded: DecodedLimits { xmltv: 1024 * 1024, m3u: 1024 * 1024, json: 1024 * 1024 },
+        max_decoded: DecodedLimits { xmltv: 1024 * 1024, m3u: 1024 * 1024, json: 1024 * 1024, ..Default::default() },
         ..NetConfig::default()
     };
     let rt = Runtime::open(&Runtime::db_path_in(dir.path()), Arc::new(MemorySecretStore::new()), cfg).unwrap();
@@ -623,4 +623,28 @@ fn bomba_de_descompressao_no_guia_nao_publica_nada_e_devolve_epg_too_large() {
     let src = rt.read(|st| st.epg_source(&id).unwrap().unwrap());
     assert_eq!(src.channel_count, 0);
     assert_eq!(src.programme_count, 0);
+}
+
+#[test]
+fn guia_com_programas_demais_e_recusado_sem_trocar_o_que_existe() {
+    use iptv_core::limits::DecodedLimits;
+    let dir = tempfile::tempdir().unwrap();
+    let guide = start(xml(), false);
+    guide.open_gate();
+    let first = runtime(dir.path());
+    let id = add(&first, &guide.url);
+    first.import_epg_source_blocking(&id, &Arc::new(AtomicBool::new(false))).unwrap();
+    drop(first);
+    let cfg = NetConfig { max_decoded: DecodedLimits { programmes: 10, ..Default::default() }, ..NetConfig::default() };
+    let rt = Runtime::open(&Runtime::db_path_in(dir.path()), Arc::new(MemorySecretStore::new()), cfg).unwrap();
+    let again = start(xml(), false);
+    again.open_gate();
+    let second = add(&rt, &again.url);
+    *guide.etag.lock().unwrap() = "\"v2\"".into();
+    for source in [&id, &second] {
+        let err = rt.import_epg_source_blocking(source, &Arc::new(AtomicBool::new(false))).unwrap_err();
+        assert!(matches!(err, RuntimeError::Io(ref code) if code == iptv_core::epg::epg_err::TOO_LARGE), "{err:?}");
+    }
+    assert_eq!(rt.read(|st| st.epg_source(&id).unwrap().unwrap().programme_count), CHANNELS as u64);
+    assert_eq!(rt.read(|st| st.epg_source(&second).unwrap().unwrap().programme_count), 0);
 }
