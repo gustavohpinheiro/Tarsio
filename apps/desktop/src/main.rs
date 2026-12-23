@@ -419,11 +419,16 @@ fn serve(app: &AppHandle, request: &Request<Vec<u8>>) -> Response<Cow<'static, [
     }
 }
 
-/// The bundle is a classic script (IIFE) and resolves its images from `document.currentScript`,
-/// which a module script does not have. The Tizen packaging makes the same swap.
+/// The page as the computer needs it. The bundle is a classic script (IIFE) that resolves its images
+/// from `document.currentScript`, which a module script does not have (the Tizen packaging makes the
+/// same swap); the two lines that only a Samsung TV uses are dropped, as they only log errors here.
 fn classic_scripts(html: &[u8]) -> Vec<u8> {
     String::from_utf8_lossy(html)
         .replace(r#"<script type="module" crossorigin src="#, "<script defer src=")
+        .lines()
+        .filter(|line| !line.contains("$WEBAPIS/") && !line.contains("application/avplayer"))
+        .collect::<Vec<_>>()
+        .join("\n")
         .into_bytes()
 }
 
@@ -678,6 +683,14 @@ mod tests {
     fn module_scripts_become_classic() {
         let html = br#"<head><script type="module" crossorigin src="./assets/a.js"></script></head>"#;
         assert_eq!(classic_scripts(html), br#"<head><script defer src="./assets/a.js"></script></head>"#);
+    }
+
+    #[test]
+    fn the_samsung_only_lines_of_the_page_are_dropped() {
+        let html = include_str!("../../tizen_web/index.html");
+        let served = String::from_utf8(classic_scripts(html.as_bytes())).expect("utf-8");
+        assert!(html.contains("$WEBAPIS/") && !served.contains("$WEBAPIS/") && !served.contains("avplayer"));
+        assert!(served.contains(r#"<div id="app"></div>"#));
     }
 
     #[test]
