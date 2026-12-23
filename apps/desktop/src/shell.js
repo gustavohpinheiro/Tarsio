@@ -27,6 +27,13 @@
   });
   window.TarsioNative = bridge;
 
+  // every load of the page starts without video: a reload would otherwise leave it playing behind
+  native('pageStarted', []);
+  window.addEventListener('contextmenu', function (event) {
+    // the web view's menu offers "reload"; text fields keep it for copy and paste
+    if (!typing(event.target)) event.preventDefault();
+  });
+
   var badgeTimer = 0;
   function badge(text) {
     var element = document.getElementById('desktop-badge');

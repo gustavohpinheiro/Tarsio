@@ -304,6 +304,12 @@ fn native_call(app: &AppHandle, shell: &Shell, body: &[u8]) -> Value {
     let Some((method, args)) = call.split_first() else { return Value::Null };
     match method.as_str().unwrap_or_default() {
         "isPlaying" => json!(shell.player.is_active()),
+        "pageStarted" => {
+            if shell.player.is_active() {
+                shell.player.call("playerStop", &[]);
+            }
+            Value::Null
+        }
         "toggleFullscreen" => {
             set_fullscreen(app, !is_fullscreen(app));
             Value::Null
@@ -482,6 +488,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .visible(false)
         .menu(build_menu(&handle)?)
         .initialization_script(include_str!("shell.js"))
+        // no F5, Ctrl+R, zoom or print shortcuts of the browser underneath
+        .browser_accelerator_keys(false)
         .on_navigation(is_app_url)
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
     if let Some(dir) = &custom_data {
