@@ -23,6 +23,7 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use iptv_ffi::{AccessListener, AppSnapshot, Engine, EngineEvent, StateListener};
 use serde_json::{json, Value};
@@ -36,6 +37,7 @@ use crate::strings::{texts, Lang};
 
 const WINDOW: &str = "main";
 const START_URL: &str = "tarsio://localhost/index.html";
+const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
 const MAX_PLAYLIST_BYTES: u64 = 512 * 1024 * 1024;
 
 /// State of the running app.
@@ -86,6 +88,16 @@ impl WindowStage {
             surface::place(plane.video, x, y, w, h);
         }
     }
+}
+
+/// Runs `work` on its own thread and says whether it ended within `limit`.
+fn within(limit: Duration, work: impl FnOnce() + Send + 'static) -> bool {
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        work();
+        let _ = done.send(());
+    });
+    ended.recv_timeout(limit).is_ok()
 }
 
 /// The size `read` reports, or the last real one (a minimized window reports zero).
@@ -558,8 +570,16 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
                 // away from the window thread, which libmpv needs while it closes its video window
                 let app = app.clone();
                 std::thread::spawn(move || {
-                    if let Some(shell) = app.try_state::<Shell>() {
-                        shell.player.shutdown();
+                    let player = app.clone();
+                    let released = within(SHUTDOWN_LIMIT, move || {
+                        if let Some(shell) = player.try_state::<Shell>() {
+                            shell.player.shutdown();
+                        }
+                    });
+                    if !released {
+                        // a broken stream can leave libmpv stuck while it closes: the window is
+                        // already gone, so no process may stay behind
+                        std::process::exit(0);
                     }
                     app.exit(0);
                 });
@@ -631,6 +651,14 @@ mod tests {
         assert_eq!(playlist_argument(arguments(), &folder), Some(folder.join("list.m3u")));
         assert_eq!(playlist_argument(arguments(), Path::new("")), None);
         let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_shutdown_that_hangs_is_given_up_on() {
+        assert!(within(Duration::from_secs(5), || {}));
+        let started = std::time::Instant::now();
+        assert!(!within(Duration::from_millis(100), || std::thread::sleep(Duration::from_secs(30))));
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
