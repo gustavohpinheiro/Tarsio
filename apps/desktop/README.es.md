@@ -22,7 +22,9 @@ superficie OpenGL bajo el WebView, que todavía no está escrita.
 
 Los Mac Intel quedan fuera: no hay un libmpv fijado para ellos (Homebrew no publica paquetes Intel del mpv actual).
 Fuera de Windows, al buscar en una película la conexión nueva puede abrirse justo antes de cerrar la anterior (HTTP de
-FFmpeg); con un proveedor que admite una sola conexión la búsqueda puede rechazarse. En directo no se busca.
+FFmpeg); con un proveedor que admite una sola conexión la búsqueda puede rechazarse. En directo no se busca. HLS y DASH se
+descargan un segmento cada vez; una lista maestra HLS puede usar dos conexiones mientras abre, y una con audio separado
+usa dos todo el tiempo.
 
 Todavía no hay: grabación (oculta), Chromecast, búsqueda por voz.
 
@@ -74,6 +76,13 @@ Los paquetes no están firmados con un certificado de pago.
 - **Windows:** SmartScreen muestra "Windows protegió su PC". Elija *Más información* > *Ejecutar de todas formas*.
 - **macOS:** Gatekeeper no deja abrir la app. Muévala a Aplicaciones, intente abrirla y después use *Ajustes del
   Sistema* > *Privacidad y seguridad* > *Abrir igualmente*.
+
+## Desinstalar (Windows)
+
+El desinstalador conserva sus datos, salvo que marque la casilla que los borra. En ambos casos las contraseñas ya
+guardadas siguen en el Credential Manager (entradas de `io.github.gustavohpinheiro.tarsio`): bórrelas allí si ya no las
+quiere. La versión `.zip` usa la misma carpeta de datos que la instalada, así que borrar los datos también elimina sus
+fuentes y ajustes. Una carpeta indicada con `TARSIO_DATA_DIR` no se toca nunca.
 
 ## Seguridad
 

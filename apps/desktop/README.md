@@ -22,7 +22,9 @@ view, which is not written yet.
 
 Intel Macs are not covered: there is no pinned libmpv for them (Homebrew publishes no Intel bottles of the current mpv).
 Outside Windows, seeking in a movie may open the new connection just before closing the old one (FFmpeg's HTTP);
-with a provider that allows a single connection the seek can be refused. Live streams are never sought.
+with a provider that allows a single connection the seek can be refused. Live streams are never sought. HLS and DASH are fetched one
+segment at a time; an HLS master playlist can use two connections while it opens, and one with a separate audio
+rendition uses two throughout.
 
 Not available yet: recording (hidden), Chromecast, voice search.
 
@@ -73,6 +75,13 @@ The packages are not signed with a paid certificate.
 - **Windows:** SmartScreen shows "Windows protected your PC". Choose *More info* > *Run anyway*.
 - **macOS:** Gatekeeper refuses to open the app. Move it to Applications, try to open it, then use *System
   Settings* > *Privacy & Security* > *Open Anyway*.
+
+## Uninstalling (Windows)
+
+The uninstaller keeps your data unless you tick the box that deletes it. Either way, passwords already saved stay in
+Credential Manager (entries of `io.github.gustavohpinheiro.tarsio`): remove them there if you no longer want them. The
+`.zip` version uses the same data folder as the installed one, so deleting the data also removes its sources and
+settings. A folder set with `TARSIO_DATA_DIR` is never touched.
 
 ## Security
 
