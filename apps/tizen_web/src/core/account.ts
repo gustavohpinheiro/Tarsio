@@ -114,6 +114,14 @@ export type SyncOutcome =
     }
   | { kind: 'device_removed' };
 
+/**
+ * Chave de texto para uma falha ao sincronizar uma TV já conectada: credencial recusada ali costuma ser senha trocada
+ * em outro aparelho, não erro de digitação.
+ */
+export function syncErrorKey(error: unknown): string | null {
+  return error instanceof Error && error.message === 'account.invalid_cred' ? 'account.password_changed' : null;
+}
+
 /** TV que acabou de entrar e não tem nada próprio: o que chegar não sobrescreve nada dela. */
 export function isFreshTv(lastSyncedVersion: number, sourceCount: number, profileCount: number): boolean {
   return lastSyncedVersion === 0 && sourceCount === 0 && profileCount <= 1;

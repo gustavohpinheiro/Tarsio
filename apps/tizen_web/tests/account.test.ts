@@ -12,6 +12,7 @@ import {
   evaluateAccountPassword,
   finishTvSignInDevice,
   isFreshTv,
+  syncErrorKey,
   registerTvAsNewDevice,
   hasAccountSession,
   markAccountDirty,
@@ -595,6 +596,15 @@ describe('TV preparada pelo painel', () => {
       ? new Response(new Uint8Array([1]), { status: 200, headers: { 'X-Drawer-Version': '4', 'X-Drawer-Clock': '9' } })
       : new Response(JSON.stringify({ envelope: '{}', version: 1, drawers: [{ drawer_id: 'D' }] }), { status: 200 })));
     await expect(syncTvAccountNow(native, store, RELAY, '{}', '')).rejects.toThrow('account.rollback');
+  });
+
+  it('TV conectada com credencial recusada sugere que a senha mudou', async () => {
+    const { tv, store } = await synced();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 401 })));
+    const error = await syncTvAccountNow(tv, store, RELAY, '{}', '').catch((e: unknown) => e);
+    expect(syncErrorKey(error)).toBe('account.password_changed');
+    expect(tr(syncErrorKey(error)!)).toBe('A senha da conta pode ter mudado. Saia da conta e entre de novo; suas listas continuam na TV.');
+    expect(syncErrorKey(new Error('account.network'))).toBeNull();
   });
 
   it('quem nunca sincronizou pode recusar o conteúdo e entrar como aparelho novo, sem tocar no preparado', async () => {

@@ -33,6 +33,7 @@ import {
   createTvAccount,
   evaluateAccountPassword,
   finishTvSignInDevice,
+  syncErrorKey,
   registerTvAsNewDevice,
   isFreshTv,
   isNativeAccountVault,
@@ -2701,7 +2702,8 @@ export class SettingsScreen extends MainScreen {
         },
       });
     } catch (e) {
-      this.ctx.toast(this.accountErrorText(e));
+      const key = syncErrorKey(e);
+      this.ctx.toast(key ? tr(key) : this.accountErrorText(e), key ? 12_000 : undefined);
     }
   }
 
