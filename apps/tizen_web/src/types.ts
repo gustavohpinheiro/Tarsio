@@ -786,6 +786,8 @@ export interface EngineApi {
   account_session_auth?(pin?: string): string;
   account_session_update?(metaJson: string, pin?: string): void;
   account_session_mark_dirty?(dirty: boolean): void;
+  /** Cofre nativo: grava a conta ou o aparelho que o servidor acabou de aceitar. */
+  account_session_commit?(pin?: string): void;
   account_session_clear?(pin?: string): boolean;
   account_tv_create?(username: string, password: string, deviceName: string, nowSecs: number, pin?: string): string;
   account_tv_unlock?(username: string, password: string, envelopeJson: string, pin?: string): string;

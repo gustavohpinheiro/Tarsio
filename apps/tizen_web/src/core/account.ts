@@ -512,6 +512,7 @@ export async function createTvAccount(
     recovery_id: created.recovery_id,
     recovery_token: created.recovery_token,
   });
+  raw.account_session_commit?.(pin);
   const normUser = raw.account_normalize_username ? raw.account_normalize_username(username) : username.trim().toLowerCase();
   const dekB64 = created.dek_b64 || '';
   const secretsJson = nativeVault(raw) ? '{}' : JSON.stringify(cleanSecretsForDrawer(store));
@@ -617,6 +618,7 @@ export async function finishTvSignInDevice(
   await putAccountRemote(relayUrl, unlocked.account_id, unlocked.write_token, bound.envelope, {
     expected_version: unlocked.remoteVersion,
   });
+  raw.account_session_commit?.(pin);
   if (!nativeVault(raw)) {
     saveLocalSession(
       store,
@@ -965,6 +967,7 @@ export async function recoverTvAccountByCode(
       remember
     );
   } else {
+    raw.account_session_commit?.(pin);
     updateStoredMeta(raw, store, {
       account_id: rewrapped.new_account_id,
       write_token: rewrapped.new_write_token,
@@ -999,6 +1002,7 @@ export async function renameTvAccountDevice(
     raw.account_tv_bind_device(JSON.stringify(remote.envelope), s.dek_b64, s.device_id, trimmed, now, pin)
   ) as { envelope: AccountEnvelopeDoc; device_name: string };
   await putAccountRemote(relayUrl, s.account_id, s.write_token, bound.envelope, { expected_version: remote.version });
+  raw.account_session_commit?.(pin);
   // o nome novo precisa subir: conta como um ajuste, sem perder o que já se viu do servidor (mesma limpeza de
   // `markAccountDirty` para a sessão antiga já pendente)
   const pending = s.dirty && (s.max_seen_clock || 0) >= (s.logical_clock || 0);
@@ -1035,6 +1039,7 @@ export async function registerTvAsNewDevice(
     await putAccountRemote(relayUrl, s.account_id, s.write_token, next.envelope, { expected_version: remote.version });
     return next;
   });
+  raw.account_session_commit?.(pin);
   updateStoredMeta(raw, store, {
     device_id: bound.device_id,
     device_name: bound.device_name,

@@ -568,6 +568,35 @@ describe('TV preparada pelo painel', () => {
     expect((await syncTvAccountNow(tv, store, RELAY, '{}', '')).kind).toBe('pushed');
   });
 
+  it('cofre nativo: renomear grava relógio e visto explícitos, e só confirma depois do servidor', async () => {
+    const vault = { account_id: 'a'.repeat(32), write_token: 't', device_id: 'D', logical_clock: 10, max_seen_clock: 10, dirty: false };
+    const calls: unknown[] = [];
+    const native = {
+      account_has_session: () => true,
+      account_session_auth: () => JSON.stringify(vault),
+      account_session_update: (patch: string) => calls.push(JSON.parse(patch)),
+      account_session_commit: () => calls.push('commit'),
+      account_tv_bind_device: () => JSON.stringify({ envelope: {}, device_name: 'Sala' }),
+    } as unknown as EngineApi;
+    let status = 500;
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => init?.method === 'PUT'
+      ? new Response('{"version":2}', { status })
+      : new Response(JSON.stringify({ envelope: '{}', version: 1 }), { status: 200 })));
+    const store = new Store(new MemoryKV());
+    await expect(renameTvAccountDevice(native, store, RELAY, 'Sala', '')).rejects.toThrow();
+    expect(calls).toEqual([]);
+    status = 200;
+    await renameTvAccountDevice(native, store, RELAY, 'Sala', '');
+    expect(calls).toEqual(['commit', { device_name: 'Sala', dirty: true, logical_clock: 11, max_seen_clock: 10 }]);
+    // o cofre renomeado recusa uma gaveta mais antiga que a já vista
+    Object.assign(vault, { logical_clock: 11, dirty: true, last_synced_version: 3 });
+    Object.assign(native, { account_tv_seal_drawer: () => '{}', account_tv_preview_drawer: () => '{}', account_resolve_conflict: () => 'push_local' });
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url.endsWith('/D')
+      ? new Response(new Uint8Array([1]), { status: 200, headers: { 'X-Drawer-Version': '4', 'X-Drawer-Clock': '9' } })
+      : new Response(JSON.stringify({ envelope: '{}', version: 1, drawers: [{ drawer_id: 'D' }] }), { status: 200 })));
+    await expect(syncTvAccountNow(native, store, RELAY, '{}', '')).rejects.toThrow('account.rollback');
+  });
+
   it('quem nunca sincronizou pode recusar o conteúdo e entrar como aparelho novo, sem tocar no preparado', async () => {
     const t = await prepare();
     const { tv, store } = await join(t.deviceId);
