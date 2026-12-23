@@ -97,7 +97,7 @@ export function accountView(wasm: WasmCore, session: PanelSession): HTMLElement 
   }, { kind: 'danger', id: 'delete-account' });
 
   const card = (title: string, text: string, action: HTMLElement): HTMLElement =>
-    h('section', { class: 'card' }, h('h2', { text: title }), h('p', { class: 'muted', text }), action);
+    h('section', { class: 'section' }, h('h2', { text: title }), h('p', { class: 'muted', text }), action);
 
   return h(
     'div',

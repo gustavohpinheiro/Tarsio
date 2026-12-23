@@ -16,7 +16,7 @@ import {
 } from '../api';
 import { t } from '../i18n';
 import { formatDate, go, rerender, run, setBanner, state } from '../state';
-import { button, confirmDialog, emptyState, field, h, icon, technicalDetails } from '../ui';
+import { button, confirmDialog, emptyState, field, h, technicalDetails } from '../ui';
 import { mascotUrl, pageHead, selectedTv } from './common';
 
 const count = (n: number, key: string): string => (n === 1 ? t(`${key}_one`) : t(key, n));
@@ -66,20 +66,20 @@ function tvCard(wasm: WasmCore, session: PanelSession, dev: AccountDevice): HTML
 
   return h(
     'article',
-    { class: 'card tv', 'aria-label': dev.name },
+    { class: 'tv', 'aria-label': dev.name },
     h(
       'div',
-      { class: 'tv-head' },
-      h('span', { class: 'tv-icon' }, icon('tv')),
-      h(
-        'div',
-        { class: 'tv-title' },
-        h('h2', { text: dev.name }),
-        h('span', { class: waiting ? 'chip wait' : 'chip ok', text: waiting ? t('tv.waiting') : t('tv.linked') })
-      )
+      { class: 'tv-info' },
+      h('div', { class: 'tv-title' }, h('h2', { text: dev.name }), h('span', { class: waiting ? 'status wait' : 'status', text: waiting ? t('tv.waiting') : t('tv.linked') })),
+      h('p', { text: unreadable ? t('tv.unreadable') : `${count(lists, 'tv.counts_lists')} · ${count(profiles, 'tv.counts_profiles')}` }),
+      h('p', { class: 'muted small', text: waiting ? t('tv.not_linked') : t('tv.updated', formatDate(updated)) })
     ),
-    h('p', { class: 'tv-counts', text: unreadable ? t('tv.unreadable') : `${count(lists, 'tv.counts_lists')} · ${count(profiles, 'tv.counts_profiles')}` }),
-    h('p', { class: 'muted small', text: waiting ? t('tv.not_linked') : t('tv.updated', formatDate(updated)) }),
+    h(
+      'div',
+      { class: 'tv-actions' },
+      button(t('tv.manage_lists'), () => openTv(dev.id, 'lists'), { icon: 'lists', id: `lists-${dev.id}` }),
+      button(t('tv.manage_profiles'), () => openTv(dev.id, 'profiles'), { icon: 'profiles', id: `profiles-${dev.id}` })
+    ),
     waiting
       ? h(
           'div',
@@ -90,22 +90,16 @@ function tvCard(wasm: WasmCore, session: PanelSession, dev: AccountDevice): HTML
       : null,
     h(
       'div',
-      { class: 'tv-actions' },
-      button(t('tv.manage_lists'), () => openTv(dev.id, 'lists'), { kind: 'primary', icon: 'lists', id: `lists-${dev.id}` }),
-      button(t('tv.manage_profiles'), () => openTv(dev.id, 'profiles'), { icon: 'profiles', id: `profiles-${dev.id}` })
-    ),
-    h(
-      'div',
       { class: 'tv-more' },
       button(t('tv.history'), () => openHistory(wasm, session, dev.id), { kind: 'ghost', icon: 'history', id: `history-${dev.id}` }),
-      button(t('tv.remove'), () => void remove(), { kind: 'ghost', icon: 'trash', id: `remove-${dev.id}` })
-    ),
-    technicalDetails([
-      [t('tv.tech_id'), dev.id],
-      [t('tv.tech_version'), String(drawer?.version || 0)],
-      [t('tv.tech_clock'), String(drawer?.logical_clock || 0)],
-      [t('tv.tech_created'), formatDate(dev.created_at)],
-    ])
+      button(t('tv.remove'), () => void remove(), { kind: 'ghost', icon: 'trash', id: `remove-${dev.id}` }),
+      technicalDetails([
+        [t('tv.tech_id'), dev.id],
+        [t('tv.tech_version'), String(drawer?.version || 0)],
+        [t('tv.tech_clock'), String(drawer?.logical_clock || 0)],
+        [t('tv.tech_created'), formatDate(dev.created_at)],
+      ])
+    )
   );
 }
 
@@ -156,17 +150,18 @@ export function tvsView(wasm: WasmCore, session: PanelSession): HTMLElement {
       return t('common.updated');
     });
   }, { icon: 'refresh', id: 'refresh' });
-  const add = button(t('tv.add'), startAdding, { kind: 'primary', icon: 'plus', id: 'add-tv' });
+  // Com o formulário aberto, a ação principal é a dele.
+  const add = button(t('tv.add'), startAdding, { kind: state.addingTv ? undefined : 'primary', icon: 'plus', id: 'add-tv' });
   return h(
     'div',
     null,
-    pageHead(t('tv.heading'), t('tv.sub'), h('div', { class: 'actions' }, refresh, devices.length ? add : null)),
+    pageHead(t('tv.heading'), t('tv.sub'), h('div', { class: 'actions' }, refresh, devices.length && !state.addingTv ? add : null)),
     state.addingTv ? addTvForm(wasm, session) : null,
     devices.length === 0
       ? state.addingTv
         ? null
         : emptyState(mascotUrl, t('tv.empty_title'), t('tv.empty'), add)
-      : h('div', { class: 'tv-grid' }, ...devices.map((d) => tvCard(wasm, session, d)))
+      : h('div', { class: 'tv-list' }, ...devices.map((d) => tvCard(wasm, session, d)))
   );
 }
 
@@ -191,7 +186,6 @@ export function historyView(wasm: WasmCore, session: PanelSession): HTMLElement 
               return h(
                 'li',
                 { class: 'row-item' },
-                h('span', { class: 'row-icon' }, icon('history')),
                 h('div', { class: 'row-main' }, h('strong', { text: t('history.item', when) })),
                 button(t('history.restore'), () => {
                   void confirmDialog({
