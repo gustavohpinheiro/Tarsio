@@ -850,7 +850,8 @@ export class App implements Ctx {
     if (this.modal.open || !this.prefs().reopenLastLive || snap.screen !== 'home' || snap.sources.length === 0) return;
     const l = this.resume.lastLive();
     if (!l || !this.core.item(l.id)) return;
-    this.modal.confirm(tr('resume.reopen_live', l.name), () => this.playItem(l.id), tr('resume.open'));
+    // reabrir não destrói nada: botão de ação, com o foco ainda em "Cancelar" para não abrir conexão sem querer
+    this.modal.confirm(tr('resume.reopen_live', l.name), () => this.playItem(l.id), tr('resume.open'), false, tr('common.cancel'), false);
   }
 
   private fitKey = '';

@@ -1085,6 +1085,7 @@ body.pointer .poster:hover .card-x {
   opacity: 0.85;
 }
 /* canal: a logo inteira, no tamanho dela (só encolhe se não couber), sobre a superfície lisa */
+.hero-bg.logo-art { width: 38%; }
 .hero-bg.logo-art::after { display: none; }
 .hero-bg.logo-art .hero-photo { box-sizing: border-box; padding: 32px; object-fit: scale-down; opacity: 1; }
 .hero-info {

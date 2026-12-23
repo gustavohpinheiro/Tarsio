@@ -78,10 +78,10 @@ export class ModalHost {
 
   // ---------------------------------------------------------------- atalhos
 
-  confirm(text: string, onYes: () => void, yesLabel = tr('common.ok'), defaultYes = false, noLabel = tr('common.cancel')): void {
+  confirm(text: string, onYes: () => void, yesLabel = tr('common.ok'), defaultYes = false, noLabel = tr('common.cancel'), destructive = !defaultYes): void {
     const items = [yesLabel, noLabel];
     let idx = defaultYes ? 0 : 1; // padrão: cancelar (ação destrutiva exige escolher)
-    const btns = items.map((t, i) => h('span', { class: 'btn focusable' + (i === 0 && !defaultYes ? ' danger' : i === 0 ? ' primary' : ''), text: t }));
+    const btns = items.map((t, i) => h('span', { class: 'btn focusable' + (i === 0 ? (destructive ? ' danger' : ' primary') : ''), text: t }));
     const paint = () => btns.forEach((b, i) => b.classList.toggle('focus', i === idx));
     const act = () => {
       this.closeTop();
