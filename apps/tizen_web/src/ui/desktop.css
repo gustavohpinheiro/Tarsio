@@ -111,12 +111,19 @@ html.desktop .pc-badge { width: 24px; height: 24px; top: 6px; left: 6px; font-si
 html.desktop .card-w, html.desktop .card-x, html.desktop .card-i { width: 28px; height: 28px; top: 34px; right: 6px; font-size: 14px; }
 html.desktop .card-x.card-x-paired, html.desktop .card-i { right: 38px; }
 html.desktop .card-i.card-i-paired { right: 70px; }
-html.desktop .cover-ph-title { font-size: 14px; margin-top: 8px; padding: 0 8px; }
 html.desktop .cover-ph-icon { font-size: 28px; }
+html.desktop .cover-ph.peek .cover-ph-icon { font-size: 18px; top: 8px; left: 8px; }
+html.desktop .logo-box .cover-ph-icon, html.desktop .detail-ep-thumbbox .cover-ph-icon, html.desktop .rec-thumb .cover-ph-icon { font-size: 20px; }
 
 /* controles */
 html.desktop .btn { height: 36px; padding: 0 16px; font-size: 14px; margin-right: 8px; justify-content: center; }
 html.desktop .btn > * + * { margin-left: 8px; }
+html.desktop .btn > span[aria-hidden] { margin-right: 8px; }
+html.desktop .btn svg { width: 18px; height: 18px; }
+/* o nome do botão só de ícone aparece sob o mouse, ou no foco do teclado */
+html.desktop .btn > .btn-tip { font-size: 12px; margin-top: 6px; z-index: 7; border: 1px solid var(--line); }
+html.desktop:not(.by-key) .btn.focus > .btn-tip { display: none; }
+html.desktop:not(.by-key) .btn:hover > .btn-tip, html.desktop .btn:hover > .btn-tip { display: block; }
 html.desktop .chip { height: 32px; padding: 0 12px; font-size: 13px; border-radius: 8px; }
 html.desktop .search-bar { padding: 0; margin-bottom: 8px; }
 html.desktop .search-bar > * + * { margin-left: 8px; }
@@ -126,7 +133,8 @@ html.desktop .sf-input { font-size: 14px; }
 html.desktop .sf-clear { font-size: 13px; cursor: pointer; }
 html.desktop .bar-count, html.desktop .empty-inline { font-size: 12px; }
 html.desktop .empty-state { font-size: 14px; margin-top: 80px; }
-html.desktop .empty-art { font-size: 64px; }
+html.desktop .empty-mascot .brand-mascot { width: 128px; height: 128px; }
+html.desktop .empty-state h2 { font-size: 20px; margin-top: 12px; }
 html.desktop .hint-line { font-size: 12px; margin: 4px 0 8px; }
 html.desktop .key { height: 36px; font-size: 14px; }
 
@@ -139,7 +147,7 @@ html.desktop .hero-info, html.desktop .home-has-summary .hero-info, html.desktop
 html.desktop .hero-title, html.desktop .home-has-summary .hero-title { font-size: 32px; line-height: 1.15; max-height: 74px; }
 html.desktop .hero-meta { font-size: 13px; min-height: 18px; margin-top: 4px; }
 html.desktop .hero-plot, html.desktop .home-has-summary .hero-plot { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; font-size: 14px; max-height: 60px; margin-top: 8px; }
-html.desktop .hero-category { font-size: 12px; padding: 2px 10px; margin-bottom: 8px; font-weight: 600; }
+html.desktop .hero-category { font-size: 12px; margin-bottom: 4px; }
 html.desktop .hero-actions { margin-top: 12px; }
 html.desktop .hero-action { height: 36px; padding: 0 16px; font-size: 14px; margin-right: 8px; border: 2px solid transparent; }
 html.desktop .rails-view, html.desktop .home-has-summary .rails-view { height: auto; margin-top: 20px; overflow: visible; }
@@ -147,7 +155,7 @@ html.desktop .rails-stack { transition: none; will-change: auto; }
 html.desktop .rail-block { height: auto; margin-bottom: 16px; }
 html.desktop .rail-head { margin: 0 0 4px; }
 html.desktop .rail-title { font-size: 16px; height: auto; line-height: 24px; }
-html.desktop .rail-title::before, html.desktop .hrail::after { content: none; }
+html.desktop .hrail::after { content: none; }
 html.desktop .rail-pos { font-size: 12px; }
 html.desktop .hrail { width: 100%; }
 html.desktop .hrail-track { left: 0; }
@@ -217,6 +225,9 @@ html.desktop .tmdb-credit-url { font-size: 11px; }
 html.desktop .sec-title { font-size: 12px; text-transform: none; letter-spacing: 0; margin: 16px 0 8px 4px; }
 html.desktop .settings-track { width: 4px; right: 2px; }
 html.desktop .settings-thumb { width: 4px; }
+/* há barra de rolagem: a faixa "há mais abaixo" é da TV */
+html.desktop .settings-column.more .settings-more { display: none; }
+html.desktop .pair-qr { width: 240px; height: 240px; }
 
 /* ---------- diálogos e avisos ---------- */
 html.desktop .modal, html.desktop .news-modal { width: min(560px, 92vw); max-height: 86vh; overflow: auto; padding: 20px 24px; border-radius: 12px; }
@@ -245,8 +256,9 @@ html.desktop .detail-screen .content { padding-top: 8px; }
 html.desktop .detail .btn.focusable { margin-bottom: 8px; }
 html.desktop .detail > * + * { margin-left: 24px; }
 html.desktop .detail .cover { width: clamp(200px, 22vw, 320px); height: clamp(300px, 33vw, 480px); }
-html.desktop .detail .info { padding: 8px 0; background: none; border: 0; max-width: 880px; overflow: auto; }
-html.desktop .detail .info::before { content: none; }
+html.desktop .detail .info { padding: 8px 0; max-width: 880px; overflow: auto; }
+html.desktop .detail .btns .btn { padding: 0 14px; margin-right: 8px; font-size: 14px; }
+html.desktop .detail .btns .btn.icon-only { width: 40px; padding: 0; }
 html.desktop .detail .meta { font-size: 13px; }
 html.desktop .watched-tag { font-size: 12px; font-weight: 600; padding: 2px 8px; }
 html.desktop .detail .plot { font-size: 14px; max-height: none; margin: 12px 0 16px -10px; max-width: 70ch; }

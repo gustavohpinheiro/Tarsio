@@ -1268,7 +1268,7 @@ export class SettingsScreen extends MainScreen {
       if (viewport.scrollTop > top) viewport.scrollTop = top;
       return;
     }
-    viewport.scrollTop = scrollPositionForFocus(viewport.scrollTop, viewport.clientHeight - MORE_H, top, target.offsetHeight);
+    viewport.scrollTop = scrollPositionForFocus(viewport.scrollTop, viewport.clientHeight - (isDesktopUi() ? 0 : MORE_H), top, target.offsetHeight);
   }
 
   private updateThumb(viewport: HTMLElement, thumb: HTMLElement): void {

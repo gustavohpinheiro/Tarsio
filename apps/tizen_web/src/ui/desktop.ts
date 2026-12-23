@@ -25,7 +25,7 @@ export const DESKTOP_STRINGS: Record<string, [string, string, string]> = {
   'favorites.organize_hint': ['F2: selecionar · Enter: marcar · F4: organizar', 'F2: select · Enter: mark · F4: organize', 'F2: seleccionar · Enter: marcar · F4: organizar'],
   'cont.hint': ['Clique retoma · I: detalhes · F1 remove · F4 desfaz', 'Click resumes · I: details · F1 removes · F4 undoes', 'Clic reanuda · I: detalles · F1 elimina · F4 deshace'],
   'rec.hint': ['Clique abre as opções · F1 ou F3 apaga', 'Click opens options · F1 or F3 deletes', 'Clic abre opciones · F1 o F3 elimina'],
-  'favorites.empty': ['Nenhum favorito ainda. Abra os detalhes de um título para favoritar.', 'No favorites yet. Open a title to add it to favorites.', 'Aún no hay favoritos. Abre los detalles de un título para marcarlo.'],
+  'favorites.empty': ['Abra os detalhes de um título para favoritar.', 'Open a title to add it to favorites.', 'Abre los detalles de un título para marcarlo.'],
   'detail.trailer_no_youtube': ['YouTube não encontrado neste computador.', 'YouTube not found on this computer.', 'No se encontró YouTube en este equipo.'],
   'audio.none_help': ['Neste computador o app não processa o áudio. Para igualar o volume, use os ajustes de som do sistema.', 'On this computer the app does not process audio. To even out the volume, use the system sound settings.', 'En este equipo la app no procesa el audio. Para igualar el volumen, usa los ajustes de sonido del sistema.'],
   'onb.lang_hint': ['Clique no idioma.', 'Click a language.', 'Haz clic en un idioma.'],
