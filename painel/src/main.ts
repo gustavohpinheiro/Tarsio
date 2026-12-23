@@ -131,6 +131,7 @@ function view(wasm: WasmCore): HTMLElement {
 
 /** Aviso para leitores de tela: a região fica fora de `#app`, que é recriado a cada desenho. */
 let lastAnnounced = '';
+let shownError: object | null = null;
 function announce(text: string): void {
   if (text === lastAnnounced) return;
   lastAnnounced = text;
@@ -142,11 +143,30 @@ function draw(root: HTMLElement, wasm: WasmCore): void {
   const focused = document.activeElement?.id;
   root.innerHTML = '';
   root.appendChild(view(wasm));
-  if (state.busy) {
+  // Antes de entrar, o andamento aparece dentro do próprio botão.
+  if (state.busy && state.session) {
     root.appendChild(h('div', { class: 'working' }, h('span', { class: 'spinner', 'aria-hidden': 'true' }), h('span', { text: state.busy })));
   }
-  announce(state.busy || state.banner?.text || '');
+  const notice = state.banner;
+  // o leitor de tela precisa saber que há uma ação ("Desfazer", "Tentar de novo")
+  announce(state.busy || (notice?.action ? `${notice.text} ${notice.action.label}` : notice?.text) || '');
   if (focused) document.getElementById(focused)?.focus?.({ preventScroll: true });
+  if (state.busy) return;
+  if (state.banner?.focusAction) {
+    state.banner.focusAction = false;
+    // só se o botão que tinha o foco sumiu
+    if (!focused || !document.getElementById(focused)) document.getElementById('banner-action')?.focus?.();
+  }
+  if (state.focusField) {
+    const input = document.getElementById('f-' + state.focusField.replace(/\./g, '-'));
+    state.focusField = null;
+    input?.focus?.({ preventScroll: true });
+    input?.scrollIntoView?.({ block: 'center' });
+  } else if (state.banner?.kind === 'err' && state.banner !== shownError) {
+    // erro do servidor: a mensagem fica no topo e precisa ser vista
+    shownError = state.banner;
+    document.querySelector?.('.banner')?.scrollIntoView?.({ block: 'nearest' });
+  }
 }
 
 export async function render(): Promise<void> {

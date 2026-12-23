@@ -60,6 +60,7 @@ import { isAndroidShell, isDesktopShell } from '../../core/net';
 import { exportPlayerPrefs, importPlayerPrefs, randomSalt, readBlobArrayBuffer, REFRESH_ON_OPEN, type Secrets } from '../../core/storage';
 import { fmtBytes, RECORDING_LIMIT_OPTIONS_MB } from '../../core/recorder';
 import type { Ctx } from '../ctx';
+import type { FormField } from '../modal';
 import { EQ_PRESETS, GAIN_STEPS, NORMALIZATIONS, type AudioPrefs } from '../../core/audio';
 import type { ModalBase } from '../modal';
 import { clear, h, ICONS } from '../dom';
@@ -95,6 +96,10 @@ interface Row {
   color?: Partial<Record<LogicalKey, () => void>>;
   /** Texto corrido (instruções): quebra linha e não recebe foco. */
   note?: boolean;
+  /** Linha que recebe o foco ao entrar na seção (no lugar da primeira acionável). */
+  first?: boolean;
+  /** Nota que é título de um bloco de linhas. */
+  title?: boolean;
   loading?: boolean;
   disabled?: boolean;
 }
@@ -128,6 +133,20 @@ const moreHint = (): HTMLElement => h('div', { class: 'settings-more', html: ICO
 
 function newId(): string {
   return 's' + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36);
+}
+
+/** Intervalo de atualização como escolha (OK troca a opção). */
+function refreshField(value: number): FormField {
+  const hours = [REFRESH_ON_OPEN, 6, 12, 24, 48, 0];
+  if (hours.indexOf(value) < 0) hours.push(value);
+  return {
+    key: 'hours', label: tr('form.refresh'), type: 'select', value: String(value),
+    options: hours.map((h) => ({ value: String(h), label: h === 0 ? tr('set.refresh_manual') : h === REFRESH_ON_OPEN ? tr('set.refresh_on_open') : tr('set.refresh_every', h) })),
+  };
+}
+
+function cleartextWarning(url: string): string | undefined {
+  return isHttp(url) ? tr('form.cleartext') : undefined;
 }
 
 function isHttp(url: string): boolean {
@@ -212,6 +231,12 @@ export function aboutRows(
   return rows;
 }
 
+/** Onde o foco pousa ao entrar numa seção: a linha preferida, senão a primeira acionável. */
+export function entryRow(rows: Row[]): number {
+  const preferred = rows.findIndex((r) => r.first);
+  return Math.max(0, preferred >= 0 ? preferred : rows.findIndex((r) => r.run));
+}
+
 export class SettingsScreen extends MainScreen {
   private pairing = false;
   private pairPhone(): void {
@@ -272,9 +297,10 @@ export class SettingsScreen extends MainScreen {
   private recStorages: import('../../types').RecordingStorageRoot[] = [];
   private recSummaryText = '';
 
-  constructor(ctx: Ctx, section?: SectionId) {
+  constructor(ctx: Ctx, section?: string) {
     super(ctx, 'settings');
-    if (section) this.secIdx = Math.max(0, SECTIONS.findIndex((s) => s.id === section));
+    const shortcut = this.shortcutSection(section);
+    if (shortcut >= 0) this.secIdx = shortcut;
     const list = this.list;
     list.addEventListener('scroll', () => this.updateThumb(list, this.sectionThumb));
     this.panel.addEventListener('scroll', () => this.updateThumb(this.panel, this.rowThumb));
@@ -294,7 +320,7 @@ export class SettingsScreen extends MainScreen {
         this.buildRows();
         if (this.rows.some((r) => r.run)) {
           this.area = 'rows';
-          this.rowIdx = Math.max(0, this.rows.findIndex((r) => r.run));
+          this.rowIdx = entryRow(this.rows);
         }
         this.paint();
       });
@@ -304,6 +330,11 @@ export class SettingsScreen extends MainScreen {
     this.content.appendChild(h('h1', { text: tr('nav.settings') }));
     this.content.appendChild(h('div', { class: 'cols settings-cols' }, h('div', { class: 'settings-column', style: { width: '420px' } }, list, h('div', { class: 'settings-track' }, this.sectionThumb), moreHint()), h('div', { class: 'settings-column', style: { flex: '1', minWidth: '0' } }, this.panel, h('div', { class: 'settings-track' }, this.rowThumb), moreHint())));
     this.buildRows();
+    // quem chegou por um atalho já quer mexer na seção, não escolhê-la
+    if (shortcut >= 0 && this.rows.some((r) => r.run)) {
+      this.area = 'rows';
+      this.rowIdx = entryRow(this.rows);
+    }
     this.paint();
   }
 
@@ -447,7 +478,7 @@ export class SettingsScreen extends MainScreen {
       case 'profiles': {
         if (this.ctx.core.raw.anonymous && this.ctx.core.raw.set_anonymous) rows.push({ label: tr('anonymous.mode'), value: tr(this.ctx.core.raw.anonymous() ? 'common.on' : 'common.off'), run: () => {
           const enabled = !this.ctx.core.raw.anonymous?.();
-          if (enabled) this.ctx.modal.confirm(tr('anonymous.description'), () => { this.ctx.setAnonymous?.(true); this.refresh(); }, undefined, true);
+          if (enabled) this.ctx.modal.confirm(tr('anonymous.confirm_title'), () => { this.ctx.setAnonymous?.(true); this.refresh(); }, undefined, true, undefined, tr('anonymous.description'));
           else { this.ctx.setAnonymous?.(false); this.refresh(); }
         } });
         if (this.ctx.core.raw.clear_history) rows.push({ label: tr('history.clear'), run: () => {
@@ -643,7 +674,7 @@ export class SettingsScreen extends MainScreen {
         });
         rows.push({ label: tr('set.epg_status', snap.counts.epg_matched), note: true });
 
-        rows.push({ label: tr('epg.sources_title'), note: true });
+        rows.push({ label: tr('epg.sources_title'), note: true, title: true });
         rows.push({ label: tr('epg.sources_hint'), note: true });
         rows.push({
           label: tr('epg.add_source'),
@@ -698,7 +729,7 @@ export class SettingsScreen extends MainScreen {
           rows.push({ label: tr('epg.source_empty'), note: true });
         }
 
-        rows.push({ label: tr('epg.wishlist_title'), note: true });
+        rows.push({ label: tr('epg.wishlist_title'), note: true, title: true });
         rows.push({ label: tr('epg.wishlist_hint'), note: true });
         rows.push({
           label: tr('epg.wishlist_add'),
@@ -749,7 +780,6 @@ export class SettingsScreen extends MainScreen {
           rows.push({
             label: tr(im.meta.updatedAt > 0 ? 'imdb.update' : 'imdb.fetch'),
             value: this.imdbEstimate(false),
-            hint: tr('imdb.attribution'),
             run: () => this.runImdb(false),
           });
           rows.push({
@@ -1187,7 +1217,7 @@ export class SettingsScreen extends MainScreen {
             else this.importConfig(j);
           },
         });
-        rows.push({ label: tr('set.backup_note') });
+        rows.push({ label: tr('set.backup_note'), note: true });
         break;
       }
       case 'news': {
@@ -1220,6 +1250,12 @@ export class SettingsScreen extends MainScreen {
     );
     this.lastSec = this.secIdx;
     this.rows = rows;
+  }
+
+  /** Índice da seção pedida por atalho; -1 se não há pedido ou se o perfil não a mostra. */
+  private shortcutSection(section?: string): number {
+    const i = SECTIONS.findIndex((s) => s.id === section);
+    return i >= 0 && !this.sectionHidden(i) ? i : -1;
   }
 
   private sectionHidden(i: number): boolean {
@@ -1285,7 +1321,7 @@ export class SettingsScreen extends MainScreen {
   /** Linha de configuração com ponteiro: passar por cima foca, clicar executa. */
   private rowEl(r: Row, i: number): HTMLElement {
     if (r.loading) return h('div', { class: 'setting-loading' }, loadingIndicator(r.label, true));
-    if (r.note) return h('div', { class: 'note', text: r.label });
+    if (r.note) return h('div', { class: r.title ? 'note note-title' : 'note', text: r.label });
     const focused = this.zone === 'content' && this.area === 'rows' && i === this.rowIdx;
     const line = r.logo
       ? h(
@@ -1413,7 +1449,9 @@ export class SettingsScreen extends MainScreen {
       ? (rec.secret_ref ? { [rec.secret_ref]: '*' } : {})
       : this.ctx.store.load<Secrets>('secrets', {});
     const hasPass = !!(rec.secret_ref && stored[rec.secret_ref]);
-    const fields = editFields(rec, hasPass, (this.ctx.prefs().altServers ?? {})[id]).map((f) => ({ key: f.key, label: tr(f.labelKey), type: f.type, value: f.value, required: f.required }));
+    const fields: FormField[] = editFields(rec, hasPass, (this.ctx.prefs().altServers ?? {})[id]).map((f) => f.key === 'hours'
+      ? refreshField(Number(f.value))
+      : { key: f.key, label: tr(f.labelKey), type: f.type, value: f.value, required: f.required, advanced: f.key === 'ua' || f.key === 'alt', warn: f.key === 'url' ? cleartextWarning : undefined });
     this.ctx.modal.form(`${tr('set.edit_source')} — ${rec.name}`, fields, tr('common.save'), (v) => {
       const r = applyEdit(rec, v, isThinShell() ? stored : this.ctx.store.load<Secrets>('secrets', {}));
       if ('error' in r) return tr(r.error);
@@ -1522,10 +1560,10 @@ export class SettingsScreen extends MainScreen {
       tr('set.add_m3u_url'),
       [
         { key: 'name', label: tr('form.name'), required: true },
-        { key: 'url', label: tr('form.url'), type: 'url', required: true },
-        { key: 'ua', label: tr('form.ua') },
-        { key: 'hours', label: tr('form.refresh'), type: 'number', value: String(REFRESH_ON_OPEN) },
-        { key: 'alt', label: tr('form.alt') },
+        { key: 'url', label: tr('form.url'), type: 'url', required: true, warn: cleartextWarning },
+        refreshField(REFRESH_ON_OPEN),
+        { key: 'ua', label: tr('form.ua'), advanced: true },
+        { key: 'alt', label: tr('form.alt'), advanced: true },
       ],
       tr('form.submit'),
       (v) => {
@@ -1546,7 +1584,6 @@ export class SettingsScreen extends MainScreen {
           refresh_hours: Number(v.hours),
         });
       },
-      isHttp('http://') ? tr('form.cleartext') : undefined,
     );
   }
 
@@ -1594,11 +1631,11 @@ export class SettingsScreen extends MainScreen {
       tr('set.add_xtream'),
       [
         { key: 'name', label: tr('form.name'), required: true },
-        { key: 'server', label: tr('form.server'), type: 'url', required: true },
+        { key: 'server', label: tr('form.server'), type: 'url', required: true, warn: cleartextWarning },
         { key: 'user', label: tr('form.user'), required: true },
         { key: 'pass', label: tr('form.pass'), type: 'password', required: true },
-        { key: 'hours', label: tr('form.refresh'), type: 'number', value: String(REFRESH_ON_OPEN) },
-        { key: 'alt', label: tr('form.alt') },
+        refreshField(REFRESH_ON_OPEN),
+        { key: 'alt', label: tr('form.alt'), advanced: true },
       ],
       tr('form.submit'),
       (v) => {
@@ -1817,7 +1854,6 @@ export class SettingsScreen extends MainScreen {
       rows.push({
         label: tr('cloud_backup.title'),
         value: tr('cloud_backup.disabled_badge'),
-        hint: tr('cloud_backup.no_server'),
         disabled: true,
         run: () => this.ctx.toast(tr('cloud_backup.no_server')),
       });
@@ -1826,17 +1862,15 @@ export class SettingsScreen extends MainScreen {
     }
     const hasCode = this.hasCloudBackupCode();
     const meta = hasCode ? this.ctx.store.load<CloudBackupMeta | null>('cloud_backup', null) : null;
-    rows.push({ label: tr('cloud_backup.title'), note: true });
+    rows.push({ label: tr('cloud_backup.title'), note: true, title: true });
     rows.push({
       label: tr(hasCode ? 'cloud_backup.update' : 'cloud_backup.now'),
       value: meta?.updatedAt ? new Date(meta.updatedAt * 1000).toLocaleDateString() : undefined,
-      hint: tr('cloud_backup.warning'),
       run: () => this.cloudBackupNow(),
     });
     if (hasCode) {
       rows.push({
         label: tr('cloud_backup.view_code'),
-        hint: tr('cloud_backup.warning'),
         run: () => this.viewCloudBackupCode(),
       });
     }
@@ -2110,7 +2144,7 @@ export class SettingsScreen extends MainScreen {
           if (this.rows.length > 0) {
             this.area = 'rows';
             this.buildRows();
-            this.rowIdx = Math.max(0, this.rows.findIndex((r) => r.run)); // sempre começa na primeira linha acionável
+            this.rowIdx = entryRow(this.rows); // sempre começa na primeira linha acionável
           }
           break;
         default:
@@ -2201,12 +2235,8 @@ export class SettingsScreen extends MainScreen {
       const synced = info.last_sync_at > 0
         ? tr('account.status_synced', new Date(info.last_sync_at * 1000).toLocaleString())
         : tr('account.status_dirty');
-      rows.push({
-        label: tr('account.status_on', info.username_display || 'Tarsio', info.device_name || info.device_id),
-        hint: info.dirty ? tr('account.status_dirty') : synced,
-        disabled: true,
-        run: () => {},
-      });
+      rows.push({ label: tr('account.status_on', info.username_display || 'Tarsio', info.device_name || info.device_id), note: true });
+      rows.push({ label: info.dirty ? tr('account.status_dirty') : synced, note: true });
       rows.push({
         label: tr('account.sync_now'),
         hint: relayUrl ? undefined : tr('cloud_backup.no_server'),
@@ -2242,12 +2272,8 @@ export class SettingsScreen extends MainScreen {
         run: () => this.confirmAccountSignOut(),
       });
     } else {
-      rows.push({
-        label: tr('account.status_off'),
-        hint: !isNativeAccountVault(this.ctx.core.raw) ? tr('account.tizen_storage_warn') : undefined,
-        disabled: true,
-        run: () => {},
-      });
+      rows.push({ label: tr('account.status_off'), note: true });
+      if (!isNativeAccountVault(this.ctx.core.raw)) rows.push({ label: tr('account.tizen_storage_warn'), note: true });
       rows.push({
         label: tr('account.create'),
         hint: relayUrl ? tr('account.rule_hint') : tr('cloud_backup.no_server'),
@@ -2268,6 +2294,7 @@ export class SettingsScreen extends MainScreen {
         rows.push({
           label: tr('account.via_phone'),
           hint: tr('account.via_phone_sub'),
+          first: true,
           run: () => this.pairPhone(),
         });
       }

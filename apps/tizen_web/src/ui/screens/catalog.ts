@@ -53,6 +53,7 @@ export class CatalogScreen extends MainScreen {
   private buildTimer: ReturnType<typeof setTimeout> | undefined;
   private sub: Sub = 'grid';
   private catId = '';
+  private catTitle: HTMLElement;
   private field: SearchField;
   private toggle: HTMLElement;
   private filterChip: HTMLElement;
@@ -75,6 +76,7 @@ export class CatalogScreen extends MainScreen {
   ) {
     super(ctx, kind === 'vod' ? 'movies' : 'series', false, true);
     this.scoped = new ScopedSearch({ page: (k, c, o, l) => ctx.core.page(k, c, o, l), search: (q, l) => ctx.core.search(q, l) }, kind);
+    this.catTitle = h('div', { class: 'col-title ell' });
     this.catView = new VirtualView<CatRow>({
       rowH: 76,
       desktop: { rowH: 36 },
@@ -83,7 +85,7 @@ export class CatalogScreen extends MainScreen {
         el.className = 'vcell row focusable';
         el.textContent = '';
         if (!c) return;
-        el.className = 'vcell row cat-row focusable';
+        el.className = 'vcell row cat-row focusable' + (c.id === this.catId ? ' current' : '');
         el.title = c.name;
         el.appendChild(h('span', { class: 'name cat-name', text: c.name }));
         if (c.locked) el.appendChild(h('span', { class: 'badge tag-locked', text: '🔒' }));
@@ -161,7 +163,7 @@ export class CatalogScreen extends MainScreen {
     this.loading = new CatalogLoading(kind, () => this.ctx.snap().counts[kind]);
     const bar = h('div', { class: 'search-bar' }, this.field.el, this.toggle, this.sortChip, this.filterChip, this.countEl);
     watchToggleClick(this.grid.el, (n) => this.grid.indexOf(n), (i) => this.toggleAt(i));
-    const left = h('div', { class: 'col', style: { width: '456px' } }, h('div', { class: 'col-title', text: tr(kind === 'vod' ? 'nav.movies' : 'nav.series') }), this.catView.el);
+    const left = h('div', { class: 'col', style: { width: '456px' } }, this.catTitle, this.catView.el);
     const right = h('div', { class: 'col col-grid', style: { flex: '1', padding: '12px 0' } }, bar, this.grid.el, this.loading.el, this.empty);
     this.content.appendChild(h('div', { class: 'cols' }, left, right));
     this.build();
@@ -200,6 +202,10 @@ export class CatalogScreen extends MainScreen {
     clearTimeout(this.buildTimer);
     this.buildTimer = undefined;
     this.catId = id;
+    const section = tr(this.kind === 'vod' ? 'nav.movies' : 'nav.series');
+    const name = this.cats.find((c) => c.id === id)?.name;
+    this.catTitle.textContent = name ? `${section}  ·  ${name}` : section;
+    this.catView.refreshVisible();
     const [sortKey, min10] = sortParams(this.sort);
     const cache = new PageCache<Item>((o, l, cursor) =>
       this.sort === 'default' ? this.ctx.core.page(this.kind, id, o, l, cursor) : this.ctx.core.pageSorted(this.kind, id, o, l, sortKey, min10, cursor),

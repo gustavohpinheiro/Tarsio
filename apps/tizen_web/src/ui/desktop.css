@@ -106,6 +106,9 @@ html.desktop .row.cat-row { font-size: 13px; }
 html.desktop .poster { margin: 8px; }
 html.desktop .poster .pc-cap, html.desktop .pc-cap { height: auto; display: block; padding: 6px 8px 0; font-size: 13px; line-height: 18px; }
 html.desktop .pc-sub { font-size: 12px; line-height: 16px; padding: 0 8px; }
+/* duas linhas de título e o ano, nas medidas do computador */
+html.desktop .poster.pcard .pc-cap, html.desktop .hrail-track .pcard .pc-cap { display: -webkit-box; padding: 4px 8px 0; font-size: 13px; line-height: 16px; max-height: 36px; }
+html.desktop .poster.pcard .pc-sub, html.desktop .hrail-track .pcard .pc-sub { margin-top: 0; line-height: 14px; }
 html.desktop .q-pill { font-size: 10px; padding: 1px 5px; border-radius: 4px; }
 html.desktop .pc-imdb { font-size: 11px; padding: 1px 6px; top: 6px; right: 6px; }
 html.desktop .pc-badge { width: 24px; height: 24px; top: 6px; left: 6px; font-size: 14px; }
@@ -136,6 +139,7 @@ html.desktop .bar-count, html.desktop .empty-inline { font-size: 12px; }
 html.desktop .empty-state { font-size: 14px; margin-top: 80px; }
 html.desktop .empty-mascot .brand-mascot { width: 128px; height: 128px; }
 html.desktop .empty-state h2 { font-size: 20px; margin-top: 12px; }
+html.desktop .empty-state p { font-size: 14px; }
 html.desktop .hint-line { font-size: 12px; margin: 4px 0 8px; }
 html.desktop .key { height: 36px; font-size: 14px; }
 
@@ -192,6 +196,13 @@ html.desktop .epg-card { font-size: 13px; overflow: auto; }
 html.desktop .screen-live .epg-card { padding: 12px 8px 8px; }
 html.desktop .epg-bind-meta { font-size: 12px; }
 html.desktop .epg-card .t { font-size: 16px; }
+html.desktop .epg-card .epg-label, html.desktop .epg-card .epg-time, html.desktop .epg-card .epg-next, html.desktop .epg-card .epg-next-label { font-size: 13px; }
+html.desktop .epg-card .epg-title { font-size: 16px; }
+html.desktop .epg-card .epg-next-label { margin-top: 12px; }
+/* textos que na TV são maiores para a leitura à distância */
+html.desktop .detail-noplot, html.desktop .modal .modal-body, html.desktop .note.note-title { font-size: 14px; }
+html.desktop .detail-noplot { margin: 8px 0 16px; }
+html.desktop .field-warn, html.desktop .osd .hints, html.desktop .modal .hint { font-size: 12px; }
 html.desktop .epg-pick-btn { font-size: 13px; }
 
 /* ---------- guia ---------- */
@@ -205,7 +216,7 @@ html.desktop .guide-slots { left: 208px; }
 html.desktop .slot { display: flex; flex-direction: column; justify-content: center; font-size: 13px; padding: 0 8px; line-height: 17px; cursor: pointer; }
 html.desktop:not(.by-key) body .guide-row.focus { background: transparent; }
 /* a linha do agora é posicionada a partir da grade; o cabeçalho começa depois da coluna dos canais */
-html.desktop .now-line { top: 28px; bottom: auto; height: 100vh; margin-left: -208px; pointer-events: none; }
+html.desktop .now-line { pointer-events: none; }
 html.desktop .guide { overflow: hidden; }
 html.desktop .slot .ts { font-size: 11px; }
 html.desktop .guide-tabs, html.desktop .guide-mods { margin-bottom: 4px; }
@@ -275,6 +286,8 @@ html.desktop .detail-cast-name { font-size: 12px; }
 html.desktop .detail-cast-char { font-size: 11px; }
 html.desktop .detail-cast-list { padding: 8px 0; }
 html.desktop .detail-seasons-col { width: 220px; }
+/* a lista de episódios não tem de onde herdar a altura: sem isto ela fica com zero */
+html.desktop .detail-episodes-col .vview.vfit { height: calc(100vh - 140px); min-height: 240px; }
 html.desktop .detail-series-wrap > * + * { margin-left: 16px; }
 html.desktop .detail-ep-thumb, html.desktop .detail-ep-thumbbox { width: 120px; height: 68px; }
 html.desktop .detail-ep-plot, html.desktop .detail-ep-rating, html.desktop .season-row .season-sub { font-size: 12px; }
@@ -288,13 +301,14 @@ html.desktop .first-run { justify-content: center; padding: var(--title-h) 32px 
 html.desktop .first-main { width: auto; max-width: 480px; }
 html.desktop .first-head { margin-bottom: 16px; }
 html.desktop .first-head h1 { font-size: 32px; }
+html.desktop .first-main .first-sub { margin: 4px 0 20px; font-size: 16px; }
 html.desktop .first-logo { margin-right: 12px; }
 html.desktop .first-logo .brand-mascot { width: 56px; height: 56px; }
 html.desktop .first-main .onboarding-steps { font-size: 15px; margin-bottom: 24px; }
 html.desktop .first-actions > .btn { width: 320px; height: 40px; margin: 0 0 8px; font-size: 14px; }
 html.desktop .first-more { flex-wrap: wrap; margin-top: 8px; }
 html.desktop .first-more > .btn { height: 32px; margin: 0 8px 8px 0; padding: 0 12px; font-size: 13px; }
-html.desktop .first-main .disclaimer { width: auto; margin-top: 16px; font-size: 12px; }
+html.desktop .first-main .disclaimer { width: 320px; margin-top: 16px; font-size: 12px; }
 html.desktop .first-mascot { width: auto; margin-left: 64px; }
 html.desktop .first-mascot .brand-mascot { width: clamp(180px, 24vw, 320px); height: auto; }
 html.desktop .first-phone { width: 320px; margin-left: 48px; padding: 20px 0; }

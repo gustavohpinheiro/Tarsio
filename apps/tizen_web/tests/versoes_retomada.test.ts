@@ -165,6 +165,15 @@ describe('retomada pelo objeto (versões do mesmo título)', () => {
     expect(cardBDone.ratio).toBe(0);
   });
 
+  it('o ano no fim do nome sai do título do cartão e vai para a legenda', () => {
+    const { rs } = setup();
+    const card = cardOfItem({ id: 'x', kind: 'vod', name: 'Big Buck Bunny (2008)' }, rs);
+    expect([card.name, card.sub]).toEqual(['Big Buck Bunny', '2008']);
+    const channel = cardOfItem({ id: 'y', kind: 'live', name: 'Canal (2008)' }, rs);
+    expect(channel.name).toBe('Canal (2008)');
+    expect(cardOfItem({ id: 'z', kind: 'vod', name: '(2012)' }, rs).name).toBe('(2012)');
+  });
+
   it('desmarcar uma irmã ou usar setWatchedMany preserva retomada em andamento de outra versão', () => {
     const { rs, clock } = setup();
     rs.save(meta('A1'), 150, 600);

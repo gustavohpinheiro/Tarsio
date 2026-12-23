@@ -430,9 +430,9 @@ export class App implements Ctx {
       onEpgUrls: (urls, sourceId) => {
         this.epg.forgetProviderCandidate(sourceId);
         this.epg.registerAutoSources(urls);
-        if (!isPlayingNow()) void this.epg.autoRefreshDue(false);
+        if (!isPlayingNow()) void this.epg.autoRefreshDue(false).catch(() => {});
       },
-      onProviderEpgUrl: (url, sourceId) => { void this.epg.registerProviderSource(url, sourceId); },
+      onProviderEpgUrl: (url, sourceId) => { void this.epg.registerProviderSource(url, sourceId).catch(() => {}); },
       onProviderEpgRemoved: (sourceId) => this.epg.forgetProviderCandidate(sourceId),
       isPlaying: isPlayingNow,
       isBusy: () => performance.now() - this.lastInteraction < 1200,
@@ -858,7 +858,7 @@ export class App implements Ctx {
     const l = this.resume.lastLive();
     if (!l || !this.core.item(l.id)) return;
     // reabrir não destrói nada: botão de ação, com o foco ainda em "Cancelar" para não abrir conexão sem querer
-    this.modal.confirm(tr('resume.reopen_live', l.name), () => this.playItem(l.id), tr('resume.open'), false, tr('common.cancel'), false);
+    this.modal.confirm(tr('resume.reopen_live', l.name), () => this.playItem(l.id), tr('resume.open'), false, tr('common.cancel'), undefined, false);
   }
 
   private fitKey = '';
@@ -1041,7 +1041,7 @@ export class App implements Ctx {
       this.wishlist?.dismiss();
     } else {
       if (this.wasPlaying) {
-        void this.epg?.autoRefreshDue(false);
+        void this.epg?.autoRefreshDue(false).catch(() => {});
       }
       this.wishlist?.poll(false);
     }
@@ -1126,7 +1126,7 @@ export class App implements Ctx {
           this.store.save('source_results', results);
           this.toast(tr('source.updated', src, e.diff.added[1], e.diff.added[2], e.diff.added[0]));
         } else this.toast(tr('status.done', src));
-        void this.epg?.rematch();
+        void this.epg?.rematch().catch(() => {});
       }
       this.refresh();
     } else if (e.phase === 'error') {
@@ -1237,15 +1237,18 @@ export class App implements Ctx {
     this.refresh();
   }
 
-  go(route: Route): void {
+  private settingsSection?: string;
+
+  go(route: Route, section?: string): void {
     if (route === 'settings' && !this.core.raw.sensitive_allowed()) {
       this.modal.pin(tr('set.pin_unlock'), pin => {
         const ok = this.unlockPin(pin);
         if (!ok) return tr('set.pin_wrong');
-        this.go(route);
+        this.go(route, section);
       }, 4, 8);
       return;
     }
+    this.settingsSection = section;
     const generation = ++this.navigationGeneration;
     this.detailPending = false;
     this.navigationOverlay?.remove();
@@ -2257,7 +2260,8 @@ export class App implements Ctx {
         s = new SearchScreen(this);
         break;
       case 'settings':
-        s = new SettingsScreen(this);
+        s = new SettingsScreen(this, this.settingsSection);
+        this.settingsSection = undefined;
         break;
       case 'player':
         s = this.playerScreen ?? (this.playerScreen = new PlayerScreen(this));

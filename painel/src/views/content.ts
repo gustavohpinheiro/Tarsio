@@ -23,8 +23,8 @@ import {
   type WasmCore,
 } from '../api';
 import { t } from '../i18n';
-import { errorText, go, reloadAfterConflict, rerender, run, setBanner, state } from '../state';
-import { button, confirmDialog, emptyState, field, h, icon, segmented, selectField } from '../ui';
+import { confirmFor, errorText, go, invalid, offerUndo, reloadAfterConflict, rerender, run, state } from '../state';
+import { button, emptyState, field, h, icon, segmented, selectField } from '../ui';
 import { mascotUrl, noTv, pageHead, selectedTv, tvPicker } from './common';
 
 function draftFor(session: PanelSession, dev: AccountDevice): DrawerPayload {
@@ -91,7 +91,7 @@ function hostOf(url: string): string {
 function sourceRow(wasm: WasmCore, session: PanelSession, dev: AccountDevice, source: ExportedSource): HTMLElement {
   const badge = source.kind === 'xtream' ? 'Xtream' : source.kind === 'm3u_file' ? t('list.kind_file') : 'M3U';
   const remove = button('', () => {
-    void confirmDialog({
+    void confirmFor(session, {
       title: t('list.delete_title', source.name),
       body: t(hasSynced(dev) ? 'list.delete_body' : 'list.delete_body_new'),
       confirm: t('common.delete'),
@@ -174,12 +174,9 @@ function addSourceForm(wasm: WasmCore, session: PanelSession, dev: AccountDevice
     event.preventDefault();
     const listName = (state.form['list.name'] || '').trim();
     const listUrl = (state.form['list.url'] || '').trim();
-    const problem = !listName || !listUrl ? 'list.need' : !/^https?:\/\/\S+$/i.test(listUrl) ? 'list.bad_url' : '';
-    if (problem) {
-      setBanner('err', new Error(problem));
-      rerender();
-      return;
-    }
+    if (!listName) return invalid('list.name', 'list.need_name');
+    if (!listUrl) return invalid('list.url', 'list.need_url');
+    if (!/^https?:\/\/\S+$/i.test(listUrl)) return invalid('list.url', 'list.bad_url');
     const password = state.form['list.pass'] || '';
     const username = xtream ? (state.form['list.user'] || '').trim() || null : null;
     // O id acompanha a mesma lista entre tentativas: repetir depois de uma falha atualiza, não duplica.
@@ -254,6 +251,53 @@ const favoriteKind = (kind: string): string => {
   return t('profile.fav_item');
 };
 
+type Favorite = DrawerProfile['favorites'][number];
+
+const sameFavorite = (a: Favorite, b: Favorite): boolean => a.id === b.id && a.source_id === b.source_id && a.kind === b.kind;
+
+/** Remove na hora e oferece "Desfazer", que devolve o favorito ao mesmo lugar. */
+function removeFavorite(wasm: WasmCore, session: PanelSession, dev: AccountDevice, profileId: string, favorite: Favorite, byKeyboard: boolean): void {
+  const draft = draftFor(session, dev);
+  const target = draft.profiles.find((p) => p.id === profileId);
+  const index = target ? target.favorites.findIndex((f) => sameFavorite(f, favorite)) : -1;
+  if (!target || index < 0) return;
+  target.favorites.splice(index, 1);
+  target.favorites_cleared = !target.favorites.length;
+
+  // Ainda a mesma conta, tela, TV e perfil, e o favorito continua faltando.
+  const canRestore = (): boolean =>
+    state.session === session &&
+    state.page === 'profiles' &&
+    selectedTv()?.id === dev.id &&
+    Boolean(session.drawers[dev.id]?.payload?.profiles.some((p) => p.id === profileId && !p.favorites.some((f) => sameFavorite(f, favorite))));
+  const undo = (event?: MouseEvent): void => {
+    if (!canRestore()) return;
+    const current = draftFor(session, dev);
+    const profile = current.profiles.find((p) => p.id === profileId)!;
+    profile.favorites.splice(index, 0, favorite);
+    profile.favorites_cleared = false;
+    let failed = false;
+    void run(t('common.saving'), async () => {
+      try {
+        await saveDrawerPayload(wasm, session, current.device_id, current);
+      } catch (e) {
+        failed = true;
+        throw e;
+      }
+      return t('del.undone');
+    }).then(() => {
+      // O erro já está no aviso; a oferta volta nele, sobre o conteúdo atual.
+      if (!failed || !state.banner || !canRestore()) return;
+      state.banner = { ...state.banner, toast: true, action: { label: t('del.undo'), run: undo }, focusAction: event?.detail === 0 };
+      rerender();
+    });
+  };
+  void run(t('common.saving'), async (alive) => {
+    await saveDrawerPayload(wasm, session, draft.device_id, draft);
+    if (alive()) offerUndo(t('profile.fav_removed', favorite.name || favorite.id), t('del.undo'), undo, byKeyboard);
+  });
+}
+
 function profileCard(wasm: WasmCore, session: PanelSession, dev: AccountDevice, profile: DrawerProfile, position: number): HTMLElement {
   const change = (mutate: (p: DrawerProfile, draft: DrawerPayload) => void, done: string): void => {
     const draft = draftFor(session, dev);
@@ -276,7 +320,7 @@ function profileCard(wasm: WasmCore, session: PanelSession, dev: AccountDevice, 
       h('span', { class: `avatar a${position % 4}`, 'aria-hidden': 'true', text: (profile.name.trim()[0] || '?').toUpperCase() }),
       h('div', { class: 'row-main' }, h('h2', { text: profile.name }), h('span', { class: 'muted small', text: n === 1 ? t('profile.favorites_one') : t('profile.favorites', n) })),
       button('', () => {
-        void confirmDialog({
+        void confirmFor(session, {
           title: t('profile.delete_title', profile.name),
           body: t(hasSynced(dev) ? 'profile.delete_body' : 'profile.delete_body_new'),
           confirm: t('common.delete'),
@@ -298,12 +342,12 @@ function profileCard(wasm: WasmCore, session: PanelSession, dev: AccountDevice, 
               h('span', { class: 'fav-star' }, icon('star')),
               h('span', { class: 'ell', text: fav.name || fav.id }),
               h('span', { class: 'muted small', text: favoriteKind(fav.kind) }),
-              button('×', () => {
-                change((p) => {
-                  p.favorites = p.favorites.filter((f) => !(f.id === fav.id && f.source_id === fav.source_id && f.kind === fav.kind));
-                  p.favorites_cleared = !p.favorites.length;
-                }, t('profile.saved'));
-              }, { kind: 'ghost', ariaLabel: t('profile.fav_remove', fav.name || fav.id) })
+              button('', (event) => removeFavorite(wasm, session, dev, profile.id, fav, event?.detail === 0), {
+                kind: 'ghost',
+                icon: 'close',
+                ariaLabel: t('profile.fav_remove', fav.name || fav.id),
+                id: `unfav-${profile.id}-${fav.id}`,
+              })
             )
           )
         )
@@ -322,12 +366,8 @@ export function profilesView(wasm: WasmCore, session: PanelSession): HTMLElement
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     const value = (state.form['profile.name'] || '').trim();
-    if (!value) return;
-    if (profiles.some((p) => p.name.trim().toLowerCase() === value.toLowerCase())) {
-      setBanner('err', new Error('profile.exists'));
-      rerender();
-      return;
-    }
+    if (!value) return invalid('profile.name', 'profile.need_name');
+    if (profiles.some((p) => p.name.trim().toLowerCase() === value.toLowerCase())) return invalid('profile.name', 'profile.exists');
     const draft = draftFor(session, dev);
     // recriar o perfil desiste de apagar o antigo de mesmo nome
     const old = pending.find((m) => m.name.trim().toLowerCase() === value.toLowerCase());
@@ -413,7 +453,7 @@ export function transferView(wasm: WasmCore, session: PanelSession): HTMLElement
     const source = devices.find((d) => d.id === state.form['tr.from']);
     const target = devices.find((d) => d.id === state.form['tr.to']);
     if (!source || !target) return;
-    void confirmDialog({
+    void confirmFor(session, {
       title: t('transfer.confirm_title', source.name, target.name),
       body: t(scopes.find((s) => s[0] === scope)![2]),
       confirm: t('transfer.run'),

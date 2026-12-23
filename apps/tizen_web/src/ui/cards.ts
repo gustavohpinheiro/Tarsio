@@ -8,7 +8,7 @@ import { parseQuality, type QualityBadge } from '../core/quality';
 import type { ResumeStore, ResumeEntry } from '../core/resume';
 import { episodeTag, ratioOf, seriesOfEpisodeId } from '../core/resume';
 import type { Item } from '../types';
-import { h } from './dom';
+import { h, ICONS } from './dom';
 import { appendCover, type CoverKind } from './cover';
 import { releaseImages } from './img';
 import { ratingText } from '../core/imdb';
@@ -51,7 +51,7 @@ export function sizePosterCell(el: HTMLElement, view: { cellWidth: number; rowHe
   const h = view.rowHeight - 16;
   el.style.width = `${w}px`;
   el.style.height = `${h}px`;
-  return { w, imgH: desktop ? h - DESKTOP_CAPTION_H : 336 };
+  return { w, imgH: desktop ? h - DESKTOP_CAPTION_H : 328 };
 }
 
 /** Preenche (ou reaproveita) o elemento do cartão. Idempotente: limpa o conteúdo anterior. */
@@ -76,16 +76,22 @@ export function fillCard(el: HTMLElement, d: CardData, o: CardOpts): void {
   if (d.watched) el.appendChild(h('span', { class: 'pc-badge', text: '✓', attrs: { title: tr('watched.badge'), 'aria-label': tr('watched.badge') } }));
   if (d.toggle) el.appendChild(h('span', { class: 'card-w', text: d.watched ? '↺' : '+', attrs: { title: d.watched ? tr('watched.unmark') : tr('watched.mark') } }));
   if (d.ratio && d.ratio > 0) el.appendChild(h('div', { class: 'mini-progress pc-prog' }, h('i', { style: { width: Math.round(Math.min(1, d.ratio) * 100) + '%' } })));
-  if (d.imdb) el.appendChild(h('span', { class: 'pc-imdb' }, h('b', { class: 'imdb-star', text: '★' }), ' ' + ratingText(d.imdb)));
+  if (d.imdb) el.appendChild(h('span', { class: 'pc-imdb' }, h('b', { class: 'imdb-star', html: ICONS.star }), ' ' + ratingText(d.imdb)));
   // sem subtítulo, o título pode usar as duas linhas da legenda (nas fileiras)
   const capClass = 'pc-cap ell' + (d.sub ? '' : ' wrap');
   const capText = (d.num ? d.num + '  ' : '') + d.name;
   el.appendChild(
     d.fav
-      ? h('div', { class: capClass }, h('b', { class: 'pc-fav', text: '★ ' }), capText)
+      ? h('div', { class: capClass }, h('b', { class: 'pc-fav', html: ICONS.star }), capText)
       : h('div', { class: capClass, text: capText }),
   );
   if (d.sub) el.appendChild(h('div', { class: 'pc-sub ell', text: d.sub }));
+}
+
+/** "Nome (2020)" vira nome e ano separados, só para exibir; busca e identidade seguem com o nome original. */
+function splitYear(title: string): { name: string; year: string } {
+  const m = /^(.*?\S)\s*\(((?:19|20)\d\d)\)$/.exec(title);
+  return m ? { name: m[1], year: m[2] } : { name: title, year: '' };
 }
 
 /** Dados de cartão de um item do núcleo (progresso vem do armazenamento de retomada, se houver). */
@@ -104,11 +110,13 @@ export function cardOfItem(it: Item, resume?: ResumeStore): CardData {
     if (!watched && n > 0) sub = t ? tr('watched.n_of', n, t) : tr('watched.n', n);
   }
   const q = parseQuality(it.name, it.cat);
+  const title = live ? { name: q.title, year: '' } : splitYear(q.title);
+  if (!sub) sub = title.year;
   return {
     watched,
     toggle: !live,
     id: it.id,
-    name: q.title,
+    name: title.name,
     img: live ? it.logo : it.cover || it.logo,
     logo: live,
     kind: live ? 'live' : it.kind === 'series' || it.kind === 'episode' ? 'series' : 'vod',
@@ -124,13 +132,14 @@ export function cardOfItem(it: Item, resume?: ResumeStore): CardData {
 /** Dados de cartão de uma entrada de "Continuar assistindo" (episódio mostra série e "S1E3"). */
 export function cardOfResume(e: ResumeEntry): CardData {
   const tag = episodeTag(e);
+  const title = splitYear(e.kind === 'episode' && e.series ? e.series : e.name);
   return {
     id: e.id,
-    name: e.kind === 'episode' && e.series ? e.series : e.name,
+    name: title.name,
     img: e.img,
     kind: e.kind === 'episode' ? 'series' : 'vod',
     ratio: ratioOf(e),
-    sub: tag ? `${tag} · ${e.name}` : '',
+    sub: tag ? `${tag} · ${e.name}` : title.year,
   };
 }
 

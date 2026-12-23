@@ -12,6 +12,7 @@
  */
 
 import { isDesktopShell } from './net';
+import { getLang } from '../ui/strings';
 import { androidBridge, type NativeBridge, type NativeRecEvent } from '../player/android';
 import type {
   Item,
@@ -98,9 +99,15 @@ export function sanitizeSlug(raw: string): string {
 export function fmtBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   if (bytes < 1024) return `${Math.round(bytes)} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (bytes < 1024 * 1024) return `${decimal(bytes / 1024, 1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${decimal(bytes / (1024 * 1024), 1)} MB`;
+  return `${decimal(bytes / (1024 * 1024 * 1024), 2)} GB`;
+}
+
+/** Separador decimal do idioma da interface. */
+function decimal(value: number, digits: number): string {
+  const text = value.toFixed(digits);
+  return getLang() === 'en' ? text : text.replace('.', ',');
 }
 
 export function fmtRecDuration(secs: number): string {

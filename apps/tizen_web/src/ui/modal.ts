@@ -17,6 +17,10 @@ export interface FormField {
   type?: 'text' | 'password' | 'number' | 'url' | 'select';
   options?: { value: string; label: string }[];
   required?: boolean;
+  /** Fica atrás de "Opções avançadas" (aberto de saída quando já preenchido). */
+  advanced?: boolean;
+  /** Aviso sob o campo, conforme o que está digitado. */
+  warn?: (value: string) => string | undefined;
 }
 
 export interface ModalBase {
@@ -78,7 +82,7 @@ export class ModalHost {
 
   // ---------------------------------------------------------------- atalhos
 
-  confirm(text: string, onYes: () => void, yesLabel = tr('common.ok'), defaultYes = false, noLabel = tr('common.cancel'), destructive = !defaultYes): void {
+  confirm(text: string, onYes: () => void, yesLabel = tr('common.ok'), defaultYes = false, noLabel = tr('common.cancel'), detail?: string, destructive = !defaultYes): void {
     const items = [yesLabel, noLabel];
     let idx = defaultYes ? 0 : 1; // padrão: cancelar (ação destrutiva exige escolher)
     const btns = items.map((t, i) => h('span', { class: 'btn focusable' + (i === 0 ? (destructive ? ' danger' : ' primary') : ''), text: t }));
@@ -99,7 +103,7 @@ export class ModalHost {
         act();
       });
     });
-    const el = h('div', { class: 'modal' }, h('h2', { text: text }), h('div', { class: 'btns' }, ...btns));
+    const el = h('div', { class: 'modal' }, h('h2', { text: text }), detail ? h('p', { class: 'modal-body', text: detail }) : null, h('div', { class: 'btns' }, ...btns));
     paint();
     this.show({
       el,
@@ -223,19 +227,45 @@ export class ModalHost {
         input = inp;
       }
       inputs.push(input);
-      wraps.push(h('div', { class: 'field' }, h('label', { text: f.label + (f.required ? ' *' : '') }), input));
+      const wrap = h('div', { class: 'field' }, h('label', { text: f.label + (f.required ? ' *' : '') }), input);
+      const warn = f.warn;
+      if (warn) {
+        const line = h('div', { class: 'field-warn', text: warn(f.value ?? '') ?? '' });
+        input.addEventListener('input', () => { line.textContent = warn(input.value) ?? ''; });
+        wrap.appendChild(line);
+      }
+      wraps.push(wrap);
     }
     const submitBtn = h('span', { class: 'btn primary focusable', text: submitLabel });
     const cancelBtn = h('span', { class: 'btn focusable', text: tr('common.cancel') });
     const msg = h('div', { class: 'warn' });
-    const total = fields.length + 2; // campos + enviar + cancelar
     let idx = Math.max(0, fields.findIndex((f) => f.key === initialKey));
+    // posições do foco: os campos, enviar (n), cancelar (n + 1) e o botão das opções avançadas (n + 2)
+    const toggleAt = fields.length + 2;
+    const hasAdvanced = fields.some((f) => f.advanced);
+    let expanded = fields.some((f) => f.advanced && (!!f.value || f.key === initialKey));
+    const toggleBtn = h('span', { class: 'btn focusable form-advanced' });
+    const paintAdvanced = () => {
+      toggleBtn.textContent = tr(expanded ? 'form.advanced_hide' : 'form.advanced');
+      wraps.forEach((w, i) => { if (fields[i].advanced) w.style.display = expanded ? '' : 'none'; });
+    };
+    const basic = fields.map((_, i) => i).filter((i) => !fields[i].advanced);
+    const extra = fields.map((_, i) => i).filter((i) => fields[i].advanced);
+    const order = () => basic.concat(hasAdvanced ? [toggleAt] : [], expanded ? extra : [], [fields.length, fields.length + 1]);
+    const step = (by: number) => {
+      const list = order();
+      idx = list[Math.max(0, Math.min(list.length - 1, list.indexOf(idx) + by))];
+    };
+    const toggle = () => { expanded = !expanded; paintAdvanced(); };
     let editing = false;
     const paint = () => {
       wraps.forEach((w, i) => w.classList.toggle('focus', i === idx));
       submitBtn.classList.toggle('focus', idx === fields.length);
       cancelBtn.classList.toggle('focus', idx === fields.length + 1);
+      toggleBtn.classList.toggle('focus', idx === toggleAt);
     };
+    toggleBtn.addEventListener('mouseenter', () => { if (!editing) { idx = toggleAt; paint(); } });
+    toggleBtn.addEventListener('click', () => { idx = toggleAt; toggle(); paint(); });
     const stopEditing = () => {
       if (editing) {
         (inputs[idx] as HTMLElement).blur();
@@ -294,11 +324,14 @@ export class ModalHost {
       { class: 'modal' },
       h('h2', { text: title }),
       note ? h('div', { class: 'muted', text: note }) : null,
-      ...wraps,
+      ...basic.map((i) => wraps[i]),
+      hasAdvanced ? toggleBtn : null,
+      ...extra.map((i) => wraps[i]),
       msg,
       h('div', { class: 'btns', style: { marginTop: '18px' } }, submitBtn, cancelBtn),
       h('div', { class: 'hint', text: tr('form.hint') }),
     );
+    paintAdvanced();
     paint();
     const modal: ModalBase = {
       el,
@@ -314,12 +347,15 @@ export class ModalHost {
             stopEditing();
           } else return false; // demais teclas vão ao <input>
         }
-        if (k === 'up') idx = Math.max(0, idx - 1);
-        else if (k === 'down') idx = Math.min(total - 1, idx + 1);
+        if (k === 'up') step(-1);
+        else if (k === 'down') step(1);
         else if (k === 'left' && idx === fields.length + 1) idx -= 1;
         else if (k === 'right' && idx === fields.length) idx += 1;
         else if (k === 'ok') {
-          if (idx < fields.length) {
+          if (idx === toggleAt) {
+            toggle();
+            paint();
+          } else if (idx < fields.length) {
             const input = inputs[idx];
             if (input instanceof HTMLSelectElement) {
               const opts = Array.prototype.slice.call(input.options) as HTMLOptionElement[];
@@ -342,44 +378,80 @@ export class ModalHost {
     this.show(modal);
   }
 
-  /** Entrada de PIN numérico (D-pad: dígitos do controle). */
+  /**
+   * PIN numérico: teclado 3×4 percorrido pelas setas (OK aperta a tecla), e os números do controle quando ele tem.
+   * Só ⌫ e Voltar apagam; Voltar sem nada digitado fecha.
+   */
   pin(title: string, onDone: (pin: string) => string | void, minLen = 4, maxLen = 8, onCancel?: () => void): void {
+    const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '⌫', '0', 'OK'];
     let value = '';
-    const box = h('div', { class: 'search-box', style: { justifyContent: 'center', letterSpacing: '12px' } });
+    let idx = 0;
+    const box = h('div', { class: 'search-box pin-slots' });
     const msg = h('div', { class: 'warn' });
-    const paint = () => (box.textContent = '•'.repeat(value.length) || '——');
+    const buttons = keys.map((label) => h('span', { class: 'key focusable', text: label }));
+    const paint = () => {
+      const slots = Math.max(minLen, value.length);
+      box.textContent = Array.from({ length: slots }, (_, i) => (i < value.length ? '●' : '○')).join(' ');
+      buttons.forEach((button, i) => button.classList.toggle('focus', i === idx));
+    };
+    const type = (digit: string) => {
+      if (value.length < maxLen) value += digit;
+      msg.textContent = '';
+    };
+    const erase = () => {
+      value = value.slice(0, -1);
+      msg.textContent = '';
+    };
+    const submit = () => {
+      if (value.length < minLen) {
+        msg.textContent = tr('pin.missing', minLen - value.length);
+        return;
+      }
+      const err = onDone(value);
+      if (typeof err === 'string' && err) {
+        msg.textContent = err;
+        value = '';
+        idx = 0;
+      } else this.closeTop();
+    };
+    const press = (label: string) => (label === 'OK' ? submit() : label === '⌫' ? erase() : type(label));
+    buttons.forEach((button, i) => {
+      button.addEventListener('mouseenter', () => { idx = i; paint(); });
+      button.addEventListener('click', () => { idx = i; press(keys[i]); paint(); });
+    });
+    const el = h('div', { class: 'modal pin-modal' }, h('h2', { text: title }), box, msg, h('div', { class: 'numpad' }, ...buttons), h('div', { class: 'hint', text: tr('pin.hint') }));
     paint();
-    const press = (k: LogicalKey) => modal.onKey(k);
-    const pad = h('div', { class: 'numpad' });
-    for (const d of ['1', '2', '3', '4', '5', '6', '7', '8', '9', '⌫', '0', 'OK']) {
-      const b = h('span', { class: 'key focusable', text: d });
-      b.addEventListener('click', () => press(d === '⌫' ? 'left' : d === 'OK' ? 'ok' : (d as LogicalKey)));
-      pad.appendChild(b);
-    }
-    const el = h('div', { class: 'modal' }, h('h2', { text: title }), box, msg, pad, h('div', { class: 'hint', text: `${minLen}–${maxLen} · OK` }));
-    const modal: ModalBase = {
+    this.show({
       el,
+      // o OK que abriu o diálogo, ainda segurado, não pode digitar
+      onRawKey: (e) => e.repeat && e.keyCode === 13,
       onKey: (k) => {
-        if (isDigit(k) && value.length < maxLen) value += k;
-        else if (k === 'left' || k === 'back') {
-          if (k === 'back' && value.length === 0) {
+        if (isDigit(k)) {
+          type(k);
+          idx = keys.length - 1; // quem digita nos números do controle confirma com o OK já em foco
+          paint();
+          return true;
+        }
+        if (k === 'ok') {
+          press(keys[idx]);
+          paint();
+          return true;
+        }
+        if (k === 'left') idx = idx % 3 ? idx - 1 : idx;
+        else if (k === 'right') idx = idx % 3 < 2 ? idx + 1 : idx;
+        else if (k === 'up') idx = idx >= 3 ? idx - 3 : idx;
+        else if (k === 'down') idx = idx + 3 < keys.length ? idx + 3 : idx;
+        else if (k === 'back') {
+          if (value.length === 0) {
             this.closeTop();
             onCancel?.();
             return true;
           }
-          value = value.slice(0, -1);
-        } else if (k === 'ok') {
-          if (value.length < minLen) return true;
-          const err = onDone(value);
-          if (typeof err === 'string' && err) {
-            msg.textContent = err;
-            value = '';
-          } else this.closeTop();
+          erase();
         }
         paint();
         return true;
       },
-    };
-    this.show(modal);
+    });
   }
 }

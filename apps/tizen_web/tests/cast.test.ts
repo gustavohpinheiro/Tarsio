@@ -341,6 +341,7 @@ describe('Chromecast: DetailScreen insere botão sem redesenhar e mantém o foco
     const prevRaf = (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
     (globalThis as { document: unknown }).document = {
       createElement: () => new DomStub(),
+      body: { classList: { contains: (name: string) => name === 'pointer' } }, // com ponteiro o Voltar é alcançável
       createTextNode: (s: string) => Object.assign(new DomStub(), { textContent: s }),
     };
     (globalThis as { requestAnimationFrame: unknown }).requestAnimationFrame = () => 0;
@@ -374,7 +375,7 @@ describe('Chromecast: DetailScreen insere botão sem redesenhar e mantém o foco
 
       const root = screen.el as unknown as DomStub;
       const btnsEl = root.querySelector('.btns')!;
-      // move foco para o último botão (Voltar: Assistir -> Marcar como assistido -> Favoritar -> Voltar)
+      // move foco para o último botão (Voltar: Assistir -> Favoritar -> Marcar como assistido -> Voltar)
       screen.onKey('right');
       screen.onKey('right');
       screen.onKey('right');

@@ -77,8 +77,8 @@ describe('interface de computador', () => {
   });
 
   it('a grade ganha colunas com a largura e a capa mantém 2:3', () => {
-    // 1200 / 170 = 7 colunas de 171 px; capa de 155 x 233 mais legenda (44) e margem (16)
-    expect(fitGrid(1200, 170)).toEqual({ cols: 7, cellW: 171, rowH: 293 });
+    // 1200 / 170 = 7 colunas de 171 px; capa de 155 x 233 mais legenda (52) e margem (16)
+    expect(fitGrid(1200, 170)).toEqual({ cols: 7, cellW: 171, rowH: 301 });
     expect(fitGrid(2200, 170).cols).toBe(12);
     expect(fitGrid(100, 170).cols).toBe(1);
   });

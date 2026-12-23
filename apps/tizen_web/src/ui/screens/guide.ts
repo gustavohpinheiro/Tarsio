@@ -63,7 +63,8 @@ export class GuideScreen extends MainScreen {
   private modBar: HTMLElement;
   private empty: HTMLElement;
   private topicEmpty: HTMLElement;
-  private nowLine: HTMLElement;
+  /** Posição da linha de agora dentro da grade; null quando fora da janela. */
+  private nowX: number | null = null;
   /** Largura da coluna dos canais e da linha do tempo (no computador, segue a janela). */
   private readonly channelColumn = isDesktopUi() ? 208 : 260;
   private slotsW = SLOTS_W;
@@ -85,7 +86,6 @@ export class GuideScreen extends MainScreen {
     this.cursor = now;
     this.cache = new PageCache<Item>((o, l) => ctx.core.page('live', '', o, l));
     this.head = h('div', { class: 'guide-head' });
-    this.nowLine = h('div', { class: 'now-line' });
     this.tabsBar = h('div', { class: 'guide-tabs' });
     this.modBar = h('div', { class: 'guide-mods' });
     this.empty = h('div', { class: 'muted', style: { fontSize: '26px', margin: '12px 0' }, text: tr('guide.no_epg') });
@@ -336,12 +336,8 @@ export class GuideScreen extends MainScreen {
       t.style.left = `${m * this.ppm}px`;
       this.head.appendChild(t);
     }
-    const now = this.ctx.nowSec();
-    const x = ((now - this.winStart) / 60) * this.ppm;
-    if (x >= 0 && x <= this.slotsW) {
-      this.nowLine.style.left = `${this.channelColumn + x}px`;
-      this.head.appendChild(this.nowLine);
-    }
+    const x = ((this.ctx.nowSec() - this.winStart) / 60) * this.ppm;
+    this.nowX = x >= 0 && x <= this.slotsW ? x : null;
   }
 
   private programmes(it: Item): ProgramInfo[] {
@@ -362,7 +358,7 @@ export class GuideScreen extends MainScreen {
     const focusedRow = this.view.focusIndex >= 0 && this.cache.get(this.view.focusIndex)?.id === it.id;
     const activeRow = focusedRow && this.zone === 'content' && this.focusArea === 'body';
     if (list.length === 0) {
-      const s = h('div', { class: 'slot focusable' + (activeRow ? ' focus' : ''), text: tr('guide.no_programme') });
+      const s = h('div', { class: 'slot focusable' + (activeRow ? ' focus' : '') }, h('div', { text: tr('guide.no_programme') }));
       s.style.left = '0px';
       s.style.width = `${this.slotsW - 4}px`;
       s.style.color = 'var(--muted)';
@@ -384,6 +380,12 @@ export class GuideScreen extends MainScreen {
       s.style.left = `${lay.left}px`;
       s.style.width = `${lay.width}px`;
       slots.appendChild(s);
+    }
+    // um trecho por canal: assim a linha passa sob o texto e acaba no último canal
+    if (this.nowX !== null) {
+      const line = h('div', { class: 'now-line' });
+      line.style.left = `${this.nowX}px`;
+      slots.appendChild(line);
     }
     el.appendChild(slots);
   }

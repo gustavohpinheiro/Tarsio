@@ -14,7 +14,7 @@
     <string name="relay_pair">Pair phone</string>
     <string name="relay_revoke">Revoke pairing</string>
     <string name="relay_scan">Scan the QR code with your phone</string>
-    <string name="relay_source">Source sent from phone</string>
+    <string name="relay_source">Playlist sent from phone</string>
     <string name="app_name">Tarsio</string>
     <string name="nav_home">Home</string>
     <string name="nav_live">Live</string>
@@ -27,7 +27,7 @@
     <string name="home_continue">Continue watching</string>
     <string name="home_favorites">Favorites</string>
     <string name="home_nothing">Nothing here yet.</string>
-    <string name="empty_add">Add source</string>
+    <string name="empty_add">Add playlist</string>
     <string name="loading">Loading…</string>
     <string name="back">Back</string>
     <string name="save">Save</string>
@@ -42,7 +42,7 @@
     <string name="live_press_ok">Press OK to watch</string>
     <string name="catalog_all">All</string>
     <string name="catalog_empty_title">Nothing to show</string>
-    <string name="catalog_empty_body">This catalogue is empty. Add or refresh a source in Settings.</string>
+    <string name="catalog_empty_body">This catalogue is empty. Add or refresh a playlist in Settings.</string>
     <string name="pin_title">Locked category: enter the PIN</string>
     <string name="pin_wrong">Wrong PIN</string>
     <string name="pin_unlock">Unlock</string>
@@ -75,15 +75,15 @@
     <string name="player_aspect">Aspect ratio</string>
     <string name="player_error">Playback failed</string>
     <string name="player_retry">Try again</string>
-    <string name="settings_sources">Sources</string>
-    <string name="settings_no_sources">No sources yet.</string>
+    <string name="settings_sources">Playlists</string>
+    <string name="settings_no_sources">No playlists yet.</string>
     <string name="settings_add_m3u">Add M3U playlist</string>
     <string name="settings_add_xtream">Add Xtream</string>
     <string name="settings_refresh">Refresh</string>
     <string name="settings_refresh_all">Refresh all</string>
     <string name="settings_remove">Remove</string>
     <string name="settings_updating">Updating…</string>
-    <string name="settings_added">Source added; updating.</string>
+    <string name="settings_added">Playlist added; updating.</string>
     <string name="settings_saved">Saved.</string>
     <string name="settings_epg">Guide (EPG)</string>
     <string name="settings_epg_url">XMLTV guide URL</string>
@@ -111,7 +111,7 @@
     <string name="settings_exported" formatted="true">Exported (no passwords) to %1$s</string>
     <string name="settings_import">Import configuration</string>
     <string name="settings_import_hint">JSON file path (empty = exported file)</string>
-    <string name="settings_imported" formatted="true">%1$d source(s) imported. Enter Xtream passwords by editing each source.</string>
+    <string name="settings_imported" formatted="true">%1$d playlist(s) imported. Enter Xtream passwords by editing each playlist.</string>
     <string name="settings_import_fail">Could not read the file.</string>
     <string name="settings_about">Tarsio is only a player: it provides no content, channels or lists.</string>
     <string name="field_name">Name</string>
@@ -148,10 +148,10 @@
     <string name="fault_rate_limited">The server received too many requests. Wait before trying again.</string>
     <string name="source_provider_down">The server is having problems. Try again shortly.</string>
     <string name="source_access_denied">The server denied access. Check your account details and subscription.</string>
-    <string name="source_removed">The server could not find the source.</string>
+    <string name="source_removed">The server could not find the playlist.</string>
     <string name="fault_http_other">The server answered with an error.</string>
     <string name="fault_codec">This device cannot play this video or audio format (codec).</string>
-    <string name="fault_network">No connection to the server. Check your internet and the source address.</string>
+    <string name="fault_network">No connection to the server. Check your internet and the playlist address.</string>
     <string name="fault_timeout">Timed out: the server took too long to respond or send the data.</string>
     <string name="fault_other">This content could not be played.</string>
     <string name="last_live_title">Reopen the last channel?</string>
@@ -459,7 +459,7 @@
     <string name="fault_server_closed">The server closed the connection before the download finished. Try again.</string>
     <string name="source_url_masked">The URL has hidden parts (***): leave it as is or type the full URL.</string>
     <string name="source_password_needed">When changing the user, also type the password.</string>
-    <string name="source_user_missing">Enter the source username.</string>
+    <string name="source_user_missing">Enter the playlist username.</string>
     <string name="source_edit_title">Edit list</string>
     <string name="field_refresh_hours">Refresh (1 = on open, 6/12/24/48 h, 0 = manual)</string>
     <string name="common_ok">OK</string>

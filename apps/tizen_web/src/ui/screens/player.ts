@@ -28,6 +28,7 @@ import { loadingIndicator, setLoadingLabel } from '../loading';
 import { fmtClock, fmtDuration, tr, trackLanguage } from '../strings';
 
 const OSD_MS = 5000;
+const HINT_VIEWS = 3;
 const SEEK_STEPS = [10, 30, 60, 300, 600];
 const SKIP_INTRO_STEPS = [0, 30, 45, 60, 75, 85, 90, 120];
 const MANUAL_SKIP_WINDOW_MS = 10 * 60_000;
@@ -293,6 +294,7 @@ export class PlayerScreen implements Screen {
     this.forgetClicks();
     this.active = true;
     if (isDesktopUi()) document.body.classList.add('in-player');
+    this.hints.style.display = this.countHintView() ? '' : 'none';
     this.showOsd();
     if (!this.tick) this.tick = setInterval(() => { if (this.active) this.draw(); else this.updateConveniences(); }, 1000);
     this.unsub.push(this.ctx.playback.onChange(() => this.draw()));
@@ -347,6 +349,14 @@ export class PlayerScreen implements Screen {
   private pokeOsd(): void {
     // no computador os controles ficam enquanto o mouse se mexe
     if (!this.osdVisible || isDesktopUi()) this.showOsd();
+  }
+
+  /** A dica fixa ensina os comandos nas primeiras vezes; depois só ocupa espaço. */
+  private countHintView(): boolean {
+    const seen = this.ctx.prefs().playerHintViews ?? 0;
+    if (seen >= HINT_VIEWS) return false;
+    this.ctx.savePrefs?.({ playerHintViews: seen + 1 });
+    return true;
   }
 
   private showOsd(): void {

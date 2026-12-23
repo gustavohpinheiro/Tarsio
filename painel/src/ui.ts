@@ -45,6 +45,8 @@ const PATHS = {
   alert: '<path d="M12 3l10 18H2zM12 10v5M12 18h.01"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/>',
   star: '<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>',
+  chevron: '<path d="M9 5l7 7-7 7"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
   signout: '<path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/>',
 } as const;
 
@@ -56,9 +58,14 @@ export function icon(name: IconName): HTMLElement {
   return span;
 }
 
+/** O andamento dentro do botão que o pediu. */
+export function busyLabel(text: string): HTMLElement[] {
+  return [h('span', { class: 'spinner', 'aria-hidden': 'true' }), h('span', { text })];
+}
+
 export function button(
   label: string,
-  onClick: () => void,
+  onClick: (event?: MouseEvent) => void,
   opts: { kind?: 'primary' | 'danger' | 'ghost'; icon?: IconName; disabled?: boolean; id?: string; type?: string; ariaLabel?: string } = {}
 ): HTMLButtonElement {
   const el = h('button', {
@@ -74,6 +81,9 @@ export function button(
   return el;
 }
 
+/** Erro de cada campo, pela chave do formulário; some quando a pessoa escreve nele. */
+export const fieldErrors: Record<string, string> = {};
+
 /** Campo com rótulo; o valor vive em `store` para sobreviver a redesenhos. */
 export function field(
   store: Record<string, string>,
@@ -85,14 +95,26 @@ export function field(
   const id = 'f-' + key.replace(/\./g, '-');
   const input = h('input', { id, type: 'text', ...attrs });
   input.value = store[key] || '';
+  const problem = fieldErrors[key];
+  const message = problem ? h('p', { class: 'field-error', id: `${id}-error`, text: problem }) : null;
+  if (problem) {
+    input.setAttribute('aria-invalid', 'true');
+    input.setAttribute('aria-describedby', `${id}-error`);
+  }
   input.addEventListener('input', () => {
     store[key] = input.value;
+    if (!fieldErrors[key]) return;
+    delete fieldErrors[key];
+    input.removeAttribute('aria-invalid');
+    input.removeAttribute('aria-describedby');
+    message?.remove();
   });
   const el = h(
     'div',
     { class: 'field' },
     h('label', { for: id, text: label }),
     input,
+    message,
     hint ? h('p', { class: 'hint', text: hint }) : null
   );
   return { el, input };
@@ -157,7 +179,7 @@ export function technicalDetails(rows: [string, string][]): HTMLElement {
   return h(
     'details',
     { class: 'tech' },
-    h('summary', { text: t('common.tech') }),
+    h('summary', null, icon('chevron'), h('span', { text: t('common.tech') })),
     h('dl', null, ...rows.flatMap(([k, v]) => [h('dt', { text: k }), h('dd', { text: v })]))
   );
 }

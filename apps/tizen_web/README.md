@@ -18,7 +18,7 @@ npm run dev         # http://127.0.0.1:5173
   - `/__proxy?url=...&ua=...&dns=...`: repassa GET http/https (contorna CORS; reescreve manifestos HLS para que os segmentos também passem pelo proxy, mantendo `ua` e `dns`). `dns` escolhe o resolvedor de nomes (ver "DNS próprio"). Falhas viram 502 com o cabeçalho `x-tn-error: dns|timeout|network` e uma linha no console do servidor (só host e tipo de erro, nunca o caminho com usuário/senha).
   - `/__dev/file?path=...`: serve um arquivo local do seu disco (`.m3u`, `.m3u8`, `.xml`, `.gz`), só se existir.
 - **Configuração local de testes (só DEV)**: se existir `<raiz do repositório>/.tarsio-local/teste.env` (fora do Git), o servidor de DEV oferece `GET /__dev/config` (chave do TMDb, nome e existência da playlist) e `GET /__dev/playlist` (a lista, em fluxo), só para pedidos vindos de localhost; sem o arquivo respondem 404. Chaves do arquivo: `TMDB_API_KEY` e `TEST_PLAYLIST` (caminho absoluto de um `.m3u` local). Na primeira execução **sem fontes**, o app (apenas com `npm run dev`; o código sai do build de produção) adiciona a playlist como "Playlist de teste (DEV)" pelo mesmo caminho do arquivo local importado e guarda a chave no cofre de segredos. A chave nunca é impressa nem registrada.
-- Em Configurações > Fontes: "Arquivo M3U local (dev)" aceita um caminho do disco (ou abre o seletor de arquivos do navegador).
+- Em Configurações > Listas: "Arquivo M3U local (dev)" aceita um caminho do disco (ou abre o seletor de arquivos do navegador).
 - No navegador o vídeo usa `<video>` + hls.js (HLS) e mpegts.js (MPEG-TS). Streams `http://` só tocam via proxy em DEV.
 - Teclado do PC: setas, Enter (OK), Backspace/Esc (voltar), F1–F4 (cores), PgUp/PgDn (CH±), 0–9, Espaço (play/pause), I (info), M (menu de faixas). Dentro de um campo de texto só Enter, Esc, cima e baixo navegam; o resto digita.
 - Mouse: ver "Mouse e ponteiro".
@@ -120,7 +120,7 @@ Para usar DNS sobre HTTPS (privacidade e confiabilidade na resolução de nomes)
   A escolha vale também para o download de playlist/EPG em DEV (`Net.resolve` acrescenta `&dns=`).
 - **Na TV (Tizen) um app web não troca o resolvedor do AVPlay.** Lá a tela mostra a instrução: *Configurações > Geral >
   Rede > Status da rede > Configurações de IP > DNS manual: 8.8.8.8*, e sugere o servidor alternativo abaixo.
-- **Servidor alternativo** (por fonte): em *Fontes*, OK na fonte > "Servidor alternativo…" (ou campo opcional ao
+- **Servidor alternativo** (por lista): em *Listas*, OK na lista > "Servidor alternativo…" (ou campo opcional ao
   adicionar). Aceita `host`, `host:porta` ou URL base; troca esquema+host+porta das URLs de playlist e de stream
   daquela fonte (caminho, consulta e credenciais do caminho ficam). Itens de listas M3U têm id em hash, então a
   fonte é achada pelo host dos streams guardado quando a lista é carregada; em Xtream, pelo id e pela URL-base.

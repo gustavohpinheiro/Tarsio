@@ -255,7 +255,7 @@ export class EpgManager {
       // Fonte de versão anterior (já migrada ou não): só falta o painel, que habilita o casamento por id de stream.
       if (register && !existing.panel) {
         register.call(this.raw(), existing.url, url);
-        if (this.sources().find(s => s.id === existing.id)?.panel) { this.d.onUserDataChanged(); void this.rematch(); }
+        if (this.sources().find(s => s.id === existing.id)?.panel) { this.d.onUserDataChanged(); void this.rematch().catch(() => {}); }
       }
       if (sourceId) this.forgetProviderCandidate(sourceId);
       return;
@@ -307,7 +307,7 @@ export class EpgManager {
       }
       this.d.onUserDataChanged();
       this.d.onUpdated?.('sources');
-      if (!this.busy()) void this.autoRefreshDue(false);
+      if (!this.busy()) void this.autoRefreshDue(false).catch(() => {});
     } catch {
       if (!held) this.recordProbeFailure(key);
     } finally {
@@ -1148,7 +1148,7 @@ export class EpgManager {
     }
     this.raw().set_channel_epg_override?.(channelId, epgId, sourceId ?? null);
     this.d.store.save('epg_binding_revision', this.d.store.load<number>('epg_binding_revision', 0) + 1);
-    void this.enqueue(() => this.saveBindingCache());
+    void this.enqueue(() => this.saveBindingCache()).catch(() => {});
     this.d.onUserDataChanged();
     this.d.onUpdated?.('bindings');
     this.scheduleTopicReindex();
@@ -1157,7 +1157,7 @@ export class EpgManager {
   clearChannelOverride(channelId: string): void {
     this.raw().clear_channel_epg_override?.(channelId);
     this.d.store.save('epg_binding_revision', this.d.store.load<number>('epg_binding_revision', 0) + 1);
-    void this.enqueue(() => this.saveBindingCache());
+    void this.enqueue(() => this.saveBindingCache()).catch(() => {});
     this.d.onUserDataChanged();
     this.d.onUpdated?.('bindings');
     this.scheduleTopicReindex();

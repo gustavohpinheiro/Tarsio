@@ -194,7 +194,7 @@ export interface DesktopFit {
 
 /** Margem entre capas e altura da legenda, no computador. */
 export const DESKTOP_CELL_GAP = 16;
-export const DESKTOP_CAPTION_H = 44;
+export const DESKTOP_CAPTION_H = 52;
 
 /** Colunas e célula (capa 2:3) de uma grade para a largura disponível. */
 export function fitGrid(width: number, cellMinW: number): { cols: number; cellW: number; rowH: number } {

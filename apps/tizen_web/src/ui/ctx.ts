@@ -41,7 +41,8 @@ export interface Ctx {
   snap(): Snapshot;
   dispatch(action: Record<string, unknown>): void;
   applyEffects?(effects: Effect[]): void;
-  go(route: Route): void;
+  /** `section` abre uma seção específica das Configurações. */
+  go(route: Route, section?: string): void;
   toast(text: string, ms?: number): void;
   offerUndo?(undo: () => void): void;
   prefs(): Prefs;

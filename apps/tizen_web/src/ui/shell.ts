@@ -122,7 +122,7 @@ export abstract class MainScreen implements Screen {
     ], id => {
       if (id !== '__anonymous__') { this.ctx.selectProfile(id); return; }
       if (this.ctx.core.raw.anonymous?.()) this.ctx.setAnonymous?.(false);
-      else this.ctx.modal.confirm(tr('anonymous.description'), () => this.ctx.setAnonymous?.(true), undefined, true);
+      else this.ctx.modal.confirm(tr('anonymous.confirm_title'), () => this.ctx.setAnonymous?.(true), undefined, true, undefined, tr('anonymous.description'));
     }, () => this.ctx.discardHomeLink?.());
   }
 

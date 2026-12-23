@@ -15,8 +15,8 @@ import {
 import { t } from '../i18n';
 import { forgetSession } from '../remember';
 import { announceSignOut } from '../tabs';
-import { go, rerender, resetSession, run, setBanner, state } from '../state';
-import { button, confirmDialog, field, h } from '../ui';
+import { confirmFor, go, invalid, rerender, resetSession, run, setBanner, state } from '../state';
+import { button, field, h, icon } from '../ui';
 import { strengthMeter } from './auth';
 import { brand, languagePicker, pageHead } from './common';
 
@@ -36,12 +36,9 @@ export function accountView(wasm: WasmCore, session: PanelSession): HTMLElement 
     event.preventDefault();
     const value = state.form['acc.pw'] || '';
     const strength = value ? (JSON.parse(wasm.account_password_strength(value, session.username)) as PasswordStrength) : null;
-    const problem = !value || value !== state.form['acc.pw2'] ? 'auth.mismatch' : strength?.accepted ? '' : 'auth.weak';
-    if (problem) {
-      setBanner('err', new Error(problem));
-      rerender();
-      return;
-    }
+    if (!value) return invalid('acc.pw', 'auth.field_missing');
+    if (!strength?.accepted) return invalid('acc.pw', 'auth.weak');
+    if (value !== state.form['acc.pw2']) return invalid('acc.pw2', 'auth.mismatch');
     void run(t('common.saving'), async () => {
       await changePanelPassword(wasm, session, value);
       announceSignOut(); // as outras abas estavam com a senha antiga
@@ -56,7 +53,7 @@ export function accountView(wasm: WasmCore, session: PanelSession): HTMLElement 
   });
 
   const rotate = button(t('account.rotate_btn'), () => {
-    void confirmDialog({ title: t('account.rotate_title'), body: t('account.rotate_body'), confirm: t('account.rotate_btn') }).then((ok) => {
+    void confirmFor(session, { title: t('account.rotate_title'), body: t('account.rotate_body'), confirm: t('account.rotate_btn') }).then((ok) => {
       if (!ok) return;
       return run(t('common.saving'), async (alive) => {
         const res = await rotateRecoveryCodePanel(wasm, session);
@@ -78,7 +75,7 @@ export function accountView(wasm: WasmCore, session: PanelSession): HTMLElement 
   }, { id: 'export' });
 
   const remove = button(t('account.delete_all'), () => {
-    void confirmDialog({
+    void confirmFor(session, {
       title: t('account.delete_title'),
       body: t('account.delete_confirm'),
       confirm: t('account.delete_all'),
@@ -126,7 +123,7 @@ export function privacyContent(): HTMLElement {
     h('p', { text: t('privacy.p2') }),
     h('p', { text: t('privacy.p3') }),
     h('p', { text: t('privacy.undo') }),
-    h('details', { class: 'tech' }, h('summary', { text: t('common.tech') }), h('p', { class: 'pre', text: t('privacy.details') }))
+    h('details', { class: 'tech' }, h('summary', null, icon('chevron'), h('span', { text: t('common.tech') })), h('p', { class: 'pre', text: t('privacy.details') }))
   );
 }
 

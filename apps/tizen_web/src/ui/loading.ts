@@ -32,24 +32,7 @@ export function loadingIndicator(label: string, compact = false): HTMLElement {
     h('div', { class: 'loading-label-window' }, h('div', { class: 'loading-label', text: label })),
     h('span', { class: 'loading-dots', text: lightDots(dotsFrame), attrs: { 'aria-hidden': 'true' } }));
   scheduleLightDots();
-  measureLabel(el);
   return el;
-}
-
-function measureLabel(el: HTMLElement): void {
-  // A medição acontece depois da pintura, para não forçar o layout da tela recém-montada.
-  requestAnimationFrame(() => {
-    window.setTimeout(() => {
-    const text = el.querySelector('.loading-label') as HTMLElement | null;
-    const windowEl = el.querySelector('.loading-label-window') as HTMLElement | null;
-    if (text && windowEl) {
-      const available = windowEl.clientWidth;
-      const width = text.scrollWidth;
-      text.classList.toggle('scrolling', width > available);
-      text.style.setProperty('--scroll-distance', Math.min(0, available - width) + 'px');
-    }
-    }, 0);
-  });
 }
 
 export function setLoadingLabel(el: HTMLElement, label: string): void {
@@ -62,7 +45,6 @@ export function setLoadingLabel(el: HTMLElement, label: string): void {
       requestAnimationFrame(() => windowEl.classList.add('label-change'));
     }
   }
-  measureLabel(el);
 }
 
 export interface LoadingStage { label: string; percent?: number; }
