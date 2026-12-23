@@ -8,7 +8,7 @@ import { parseQuality, type QualityBadge } from '../core/quality';
 import type { ResumeStore, ResumeEntry } from '../core/resume';
 import { episodeTag, ratioOf, seriesOfEpisodeId } from '../core/resume';
 import type { Item } from '../types';
-import { h } from './dom';
+import { h, ICONS } from './dom';
 import { appendCover, type CoverKind } from './cover';
 import { releaseImages } from './img';
 import { ratingText } from '../core/imdb';
@@ -64,13 +64,13 @@ export function fillCard(el: HTMLElement, d: CardData, o: CardOpts): void {
   if (d.watched) el.appendChild(h('span', { class: 'pc-badge', text: '✓', attrs: { title: tr('watched.badge'), 'aria-label': tr('watched.badge') } }));
   if (d.toggle) el.appendChild(h('span', { class: 'card-w', text: d.watched ? '↺' : '+', attrs: { title: d.watched ? tr('watched.unmark') : tr('watched.mark') } }));
   if (d.ratio && d.ratio > 0) el.appendChild(h('div', { class: 'mini-progress pc-prog' }, h('i', { style: { width: Math.round(Math.min(1, d.ratio) * 100) + '%' } })));
-  if (d.imdb) el.appendChild(h('span', { class: 'pc-imdb' }, h('b', { class: 'imdb-star', text: '★' }), ' ' + ratingText(d.imdb)));
+  if (d.imdb) el.appendChild(h('span', { class: 'pc-imdb' }, h('b', { class: 'imdb-star', html: ICONS.star }), ' ' + ratingText(d.imdb)));
   // sem subtítulo, o título pode usar as duas linhas da legenda (nas fileiras)
   const capClass = 'pc-cap ell' + (d.sub ? '' : ' wrap');
   const capText = (d.num ? d.num + '  ' : '') + d.name;
   el.appendChild(
     d.fav
-      ? h('div', { class: capClass }, h('b', { class: 'pc-fav', text: '★ ' }), capText)
+      ? h('div', { class: capClass }, h('b', { class: 'pc-fav', html: ICONS.star }), capText)
       : h('div', { class: capClass, text: capText }),
   );
   if (d.sub) el.appendChild(h('div', { class: 'pc-sub ell', text: d.sub }));

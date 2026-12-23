@@ -52,6 +52,7 @@
   --accent-rgb: 0,194,255;
   --danger: #e0645c;
   --warn: #f5a623;
+  --star: #f5a623;
   --media-placeholder: #0d0f12;
   --preview-background: #000;
   --overlay-bg: rgba(8,10,12,.92);
@@ -1390,7 +1391,7 @@ body.pointer .poster:hover .card-w {
 }
 .imdb-star,
 .imdb-line .imdb-star {
-  color: #f5c518;
+  color: var(--star);
   font-weight: 600;
 }
 .imdb-line {
@@ -1496,7 +1497,7 @@ body.light .player .q-hdr, body.light-mode .player .q-hdr { background: var(--pa
   margin-top: 14px;
 }
 .pc-fav {
-  color: #f5c518;
+  color: var(--star);
 }
 body.pointer .pcard:hover .card-w {
   display: flex;
@@ -1956,7 +1957,7 @@ body.light .hero-info { width: 45%; }
 .hero-meta { color: var(--muted); }
 .pc-badge { top: 8px; left: 8px; right: auto; width: 40px; height: 40px; padding: 0; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 24px; }
 .pc-imdb { color: #fff; }
-.imdb-star, .imdb-line .imdb-star, .pc-fav { color: #f5a623; }
+.imdb-star, .imdb-line .imdb-star, .pc-fav { color: var(--star); }
 .skel-card, .skel-title { animation: none; }
 body.theme-light .btn.primary, body.theme-light .pc-badge, body.theme-light .watched-tag { background: var(--badge-bg); color: var(--badge-text); }
 
@@ -2250,7 +2251,7 @@ body.theme-light .detail-backdrop::after { background: var(--detail-fade); }
 .detail-ep-head { display: flex; align-items: center; }
 .detail-ep-head > * + * { margin-left: 10px; }
 .detail-ep-head .name { flex: 1; min-width: 0; }
-.detail-ep-rating { font-size: 20px; font-weight: 600; color: #f5a623; flex: none; }
+.detail-ep-rating { font-size: 22px; font-weight: 600; color: var(--star); flex: none; }
 .detail-ep-plot { font-size: 20px; color: var(--muted); line-height: 1.3; margin-top: 4px; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .detail-tmdb-attr { margin-top: 24px; font-size: 20px; color: var(--muted); opacity: .9; }
 body.light .detail-backdrop, body.light .detail-cast-img, body.light .detail-ep-thumb { display: none; }
@@ -2935,3 +2936,8 @@ body:not(.pointer) .detail .btns .btn-back { display: none; }
 body.theme-light ::placeholder { color: #5b6f88; }
 body.theme-light:not(.anonymous) .primary.focus { background: #004a5c; border-color: #00c2ff; color: #fff; }
 .row .num, .mini-guide-row .mg-num { color: var(--muted); }
+
+/* estrela desenhada, no lugar do caractere */
+.imdb-star svg, .pc-fav svg { width: .95em; height: .95em; fill: currentColor; vertical-align: -.1em; }
+.pc-fav { margin-right: 6px; }
+.detail-ep-rating svg { width: .95em; height: .95em; fill: currentColor; vertical-align: -.1em; margin-right: 4px; }

@@ -539,7 +539,7 @@ export class DetailScreen implements Screen {
     if (it.imdb) {
       children.push(
         h('span', { class: 'detail-rating-imdb' },
-          h('b', { class: 'imdb-star', text: '★' }),
+          h('b', { class: 'imdb-star', html: ICONS.star }),
           ` ${ratingText(it.imdb.r)}`,
           h('span', { class: 'muted', text: ' · ' + votesText(it.imdb.v, getLang()) + ' · IMDb' }),
         ),
@@ -896,7 +896,7 @@ export class DetailScreen implements Screen {
           { class: 'detail-ep-head' },
           h('span', { class: 'name ell', text: epTitle }),
           epRating && epRating > 0
-            ? h('span', { class: 'detail-ep-rating', text: `★ ${epRating.toFixed(1)}` })
+            ? h('span', { class: 'detail-ep-rating' }, h('span', { html: ICONS.star }), epRating.toFixed(1))
             : null,
         );
         const textCol = h(

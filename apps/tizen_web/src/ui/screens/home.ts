@@ -516,7 +516,7 @@ export class HomeScreen extends MainScreen {
     this.heroMeta.appendChild(document.createTextNode(it.meta));
     if (it.rating != null && it.rating > 0) {
       if (it.meta) this.heroMeta.appendChild(document.createTextNode('  ·  '));
-      this.heroMeta.appendChild(h('span', { class: 'hero-rating' }, h('b', { class: 'imdb-star', text: '★' }), ` ${it.rating}`));
+      this.heroMeta.appendChild(h('span', { class: 'hero-rating' }, h('b', { class: 'imdb-star', html: ICONS.star }), ` ${it.rating}`));
     }
     this.heroPlot.textContent = it.plot;
     appendCover(this.heroBg, this.ctx.isLight() ? '' : it.art, 360, 300, 'hero-photo', it.kind === 'live' ? 'live' : it.kind === 'series' ? 'series' : 'vod');
