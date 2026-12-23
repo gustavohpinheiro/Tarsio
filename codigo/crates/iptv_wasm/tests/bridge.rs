@@ -2092,3 +2092,52 @@ fn sincronizacao_wasm_e_monotonica_para_perfil_infantil_e_rotaciona_recuperacao(
     assert_eq!(profs_id["profiles"].as_array().unwrap().iter().filter(|p| p["id"] == "kids").count(), 1);
     assert_eq!(profs_id["profiles"].as_array().unwrap().iter().find(|p| p["id"] == "kids").unwrap()["child"], true);
 }
+
+#[test]
+fn principal_de_outra_tv_nao_toma_o_lugar_do_daqui() {
+    let mut a = Engine::new();
+    let created: Value = serde_json::from_str(&a.account_create_bundle("joao.silva", "aurora vento montanha livro", "", "", 1).unwrap()).unwrap();
+    let dek = created["dek_b64"].as_str().unwrap().to_string();
+    let drawer = |tv: &mut Engine, name: &str| -> Value {
+        tv.profiles();
+        tv.rename_profile("default", name).unwrap();
+        let sealed: Value = serde_json::from_str(&tv.account_tv_seal_drawer(&dek, "D", "TV", 2, 100, "{}", "{}", "").unwrap()).unwrap();
+        sealed["payload"].clone()
+    };
+    let from = drawer(&mut a, "João");
+    let mut b = Engine::new();
+    let target = drawer(&mut b, "Maria");
+    let copied = b.account_transfer_drawer(&target.to_string(), &from.to_string(), r#"{"mode":"full"}"#, 200).unwrap();
+    let blob = b.account_seal_drawer(&dek, "D", &copied).unwrap();
+    let preview: Value = serde_json::from_str(&b.account_tv_preview_drawer(&dek, "D", &blob, "").unwrap()).unwrap();
+    assert_eq!(preview["summary"]["child_unlock_ignored"], serde_json::json!([]));
+    b.account_tv_apply_drawer(&dek, "D", &blob, "", "").unwrap();
+    let names: Vec<String> = b.profiles()["profiles"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap().to_string()).collect();
+    assert_eq!(names, ["Maria", "João"]);
+}
+
+#[test]
+fn perfil_casado_por_nome_converge_a_identidade_e_a_exclusao_o_alcanca() {
+    let mut tv = Engine::new();
+    let created: Value = serde_json::from_str(&tv.account_create_bundle("joao.silva", "aurora vento montanha livro", "", "", 1).unwrap()).unwrap();
+    let dek = created["dek_b64"].as_str().unwrap().to_string();
+    tv.add_profile("ana", "Ana").unwrap();
+    let drawer = |tv: &mut Engine, profiles: Value, deletions: Value| {
+        let payload = serde_json::json!({"v": 1, "device_id": "D", "device_name": "TV", "logical_clock": 2, "updated_at": 100,
+            "config": {"version": 1, "sources": [], "preferences": {}}, "profiles": profiles, "deletions": deletions});
+        tv.account_seal_drawer(&dek, "D", &payload.to_string()).unwrap()
+    };
+    let gid = |tv: &mut Engine| -> Option<String> {
+        let sealed: Value = serde_json::from_str(&tv.account_tv_seal_drawer(&dek, "D", "TV", 2, 100, "{}", "{}", "").unwrap()).unwrap();
+        sealed["payload"]["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "Ana").map(|p| p["gid"].as_str().unwrap().to_string())
+    };
+    for incoming in ["0000000000000000", "ZZZZZZZZZZZZZZZZ"] {
+        let blob = drawer(&mut tv, serde_json::json!([{"id": "p_painel", "gid": incoming, "name": "Ana"}]), serde_json::json!([]));
+        tv.account_tv_apply_drawer(&dek, "D", &blob, "", "").unwrap();
+    }
+    assert_eq!(gid(&mut tv).as_deref(), Some("0000000000000000"));
+    let mark = serde_json::json!([{"kind": "profile", "id": "p_painel", "gid": "ZZZZZZZZZZZZZZZZ", "name": "Ana", "at": 90, "waiting": true}]);
+    let blob = drawer(&mut tv, serde_json::json!([]), mark);
+    tv.account_tv_apply_drawer(&dek, "D", &blob, "", r#"{"choice":"delete","items":["profile:ana"]}"#).unwrap();
+    assert_eq!(gid(&mut tv), None);
+}

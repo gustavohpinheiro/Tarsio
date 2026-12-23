@@ -7598,7 +7598,8 @@ impl Engine {
         let name = dp.name.trim();
         let dp_id = dp.id.trim();
         if let Some(gid) = dp.gid.as_deref() {
-            if let Some(found) = self.user.profiles.iter().position(|p| p.gid.as_deref() == Some(gid)) {
+            let alias = self.user.account_deletions.aliases.get(gid);
+            if let Some(found) = self.user.profiles.iter().position(|p| p.gid.as_deref() == Some(gid) || alias == Some(&p.id)) {
                 return Some(found);
             }
         }
@@ -7607,8 +7608,9 @@ impl Engine {
                 return Some(found);
             }
         }
-        // ids numéricos se repetem entre aparelhos: só os gerados servem de reserva
-        if dp_id.is_empty() || dp_id.bytes().all(|b| b.is_ascii_digit()) {
+        // O id só serve de reserva quando é gerado: números se repetem entre aparelhos e "default" é o principal
+        // de toda TV (com identidade global na gaveta, outro nome é outra pessoa).
+        if dp_id.is_empty() || dp_id.bytes().all(|b| b.is_ascii_digit()) || (dp.gid.is_some() && dp_id == "default") {
             return None;
         }
         self.user.profiles.iter().position(|p| p.id == dp_id)
@@ -7648,10 +7650,9 @@ impl Engine {
 
     /// Tira do que chegou o que foi apagado aqui (ou já está marcado e não existe aqui). Devolve se algo que
     /// a conta não sabe que foi apagado ficou de fora.
-    fn drop_deleted_items(&mut self, payload: &mut account::DrawerPayload) -> bool {
-        self.user.account_deletions.reconcile(payload);
+    fn drop_deleted_items(&self, ledger: &mut account::DeletionLedger, payload: &mut account::DrawerPayload) -> bool {
+        ledger.reconcile(payload);
         let (sources, profiles, _) = self.deletion_views();
-        let ledger = &self.user.account_deletions;
         let marks = payload.deletions.clone();
         let mut unknown = false;
         payload.config.sources.retain(|s| {
@@ -7662,7 +7663,7 @@ impl Engine {
         payload.profiles.retain(|p| {
             let local = ledger.blocks_profile(p);
             unknown |= local;
-            let here = profiles.iter().any(|v| account::same_profile((&v.id, Some(&v.gid), &v.name), (&p.id, p.gid.as_deref(), &p.name)));
+            let here = profiles.iter().any(|v| ledger.is_local_profile(v, p));
             !local && (!marks.iter().any(|m| m.matches_profile(p)) || here)
         });
         unknown
@@ -7697,6 +7698,10 @@ impl Engine {
 
             let pid = if let Some(id) = target_id {
                 if let Some(p) = self.user.profiles.iter_mut().find(|p| p.id == id) {
+                    if let Some(incoming) = dp.gid.as_deref() {
+                        let local = p.gid.clone().unwrap_or_else(|| incoming.to_string());
+                        p.gid = Some(self.user.account_deletions.unify_gid(&id, &local, incoming));
+                    }
                     // Sincronização é monotônica: só restringe (adulto -> infantil), nunca libera.
                     if dp.child {
                         p.child = true;
@@ -8115,9 +8120,10 @@ impl Engine {
         let dek = account::decode_dek_b64(dek_b64).map_err(|e| e.to_string())?;
         let mut payload = account::open_drawer_base64(&dek, drawer_id, blob_b64).map_err(|e| e.to_string())?;
         self.ensure_profiles();
-        self.drop_deleted_items(&mut payload);
+        let mut ledger = self.user.account_deletions.clone();
+        self.drop_deleted_items(&mut ledger, &mut payload);
         let (sources, views, main) = self.deletion_views();
-        let deletions = self.user.account_deletions.plan(
+        let deletions = ledger.plan(
             &payload.deletions,
             payload.updated_at,
             &account::DeletionContext { sources: &sources, profiles: &views, active_profile: &self.user.active_profile, main_profile: &main },
@@ -8180,11 +8186,12 @@ impl Engine {
         let dek = account::decode_dek_b64(dek_b64).map_err(|e| e.to_string())?;
         let mut payload = account::open_drawer_base64(&dek, drawer_id, blob_b64).map_err(|e| e.to_string())?;
         self.ensure_profiles();
-        let mut publish = self.drop_deleted_items(&mut payload);
+        let mut ledger = self.user.account_deletions.clone();
+        let mut publish = self.drop_deleted_items(&mut ledger, &mut payload);
         // O plano é o da tela (antes de importar) e só o que foi mostrado é apagado.
         let (sources, views, main) = self.deletion_views();
         let active = self.user.active_profile.clone();
-        let (delete, settled) = self.user.account_deletions.settle(
+        let (delete, settled) = ledger.settle(
             &payload.deletions,
             payload.updated_at,
             &account::DeletionContext { sources: &sources, profiles: &views, active_profile: &active, main_profile: &main },
@@ -8197,13 +8204,13 @@ impl Engine {
                 account::DeletionKind::Source => payload.config.sources.retain(|s| s.id != item.id),
                 account::DeletionKind::Profile => {
                     let gone = views.iter().find(|v| v.id == item.id);
-                    payload.profiles.retain(|p| {
-                        !gone.is_some_and(|v| account::same_profile((&v.id, Some(&v.gid), &v.name), (&p.id, p.gid.as_deref(), &p.name)))
-                    });
+                    payload.profiles.retain(|p| !gone.is_some_and(|v| ledger.is_local_profile(v, p)));
                 }
             }
         }
         let applied = self.apply_imported_config(payload.config, true)?;
+        // só agora a resposta vale: se a importação falhar, a pergunta volta
+        self.user.account_deletions = ledger;
         self.apply_drawer_profiles(&payload.profiles);
         let mut effects = applied.effects;
         let (mut deleted_sources, mut deleted_profiles) = (Vec::new(), Vec::new());

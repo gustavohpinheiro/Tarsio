@@ -868,7 +868,8 @@ impl DeletionLedger {
             DeletionKind::Source => ctx.has(mark.kind, &mark.id).then(|| mark.id.clone()),
             DeletionKind::Profile => {
                 if let Some(gid) = mark.gid.as_deref() {
-                    return ctx.profiles.iter().find(|p| p.gid == gid).map(|p| p.id.clone());
+                    let known = self.aliases.get(gid);
+                    return ctx.profiles.iter().find(|p| p.gid == gid || known == Some(&p.id)).map(|p| p.id.clone());
                 }
                 // gaveta antiga: o apelido vale mais que o id, e o nome tem de ser o mesmo
                 let id = self.aliases.get(&mark.id).map_or(mark.id.as_str(), String::as_str);
@@ -878,12 +879,29 @@ impl DeletionLedger {
     }
 
     pub fn alias(&mut self, drawer_id: &str, local_id: &str) {
-        if !drawer_id.is_empty() && drawer_id != local_id {
+        // "default" é o principal de toda TV: nunca é apelido de outro perfil
+        if !drawer_id.is_empty() && drawer_id != "default" && drawer_id != local_id {
             self.aliases.insert(drawer_id.to_string(), local_id.to_string());
             while self.aliases.len() > MAX_DELETIONS {
                 self.aliases.pop_first();
             }
         }
+    }
+
+    /// Dois aparelhos podem ter dado identidades diferentes ao mesmo perfil. Fica sempre a menor (assim uma TV nunca
+    /// desfaz a troca da outra) e a outra continua valendo aqui, para achar o que a conta disser com ela.
+    pub fn unify_gid(&mut self, local_id: &str, local: &str, incoming: &str) -> String {
+        let (keep, other) = if incoming < local { (incoming, local) } else { (local, incoming) };
+        if keep != other {
+            self.alias(other, local_id);
+        }
+        keep.to_string()
+    }
+
+    /// O perfil que veio na gaveta é este perfil daqui?
+    pub fn is_local_profile(&self, view: &LocalProfileView, p: &DrawerProfile) -> bool {
+        same_profile((&view.id, Some(&view.gid), &view.name), (&p.id, p.gid.as_deref(), &p.name))
+            || p.gid.as_ref().and_then(|g| self.aliases.get(g)) == Some(&view.id)
     }
 
     fn is_resolved(&self, mark: &DrawerDeletion) -> bool {
@@ -960,7 +978,8 @@ impl DeletionLedger {
             e.kind == DeletionKind::Profile
                 && !e.pending
                 && !e.published
-                && same_profile((&e.id, e.gid.as_deref(), &e.name), (id, p.gid.as_deref(), &p.name))
+                && (same_profile((&e.id, e.gid.as_deref(), &e.name), (id, p.gid.as_deref(), &p.name))
+                    || p.gid.as_ref().and_then(|g| self.aliases.get(g)) == Some(&e.id))
         })
     }
 
@@ -991,7 +1010,7 @@ impl DeletionLedger {
                 }
                 DeletionKind::Profile => payload.profiles.iter().any(|p| {
                     let same = match (e.gid.as_deref(), p.gid.as_deref()) {
-                        (Some(a), Some(b)) => a == b,
+                        (Some(a), Some(b)) => a == b || aliases.get(b) == Some(&e.id),
                         _ => {
                             let id = aliases.get(&p.id).unwrap_or(&p.id);
                             *id == e.id && same_name(&p.name, &e.name)
@@ -1779,6 +1798,23 @@ mod tests {
         // gaveta antiga: o apelido vem antes do id e o nome tem de bater
         assert_eq!(planned(mark(DeletionKind::Profile, "2", "Ana", 10)), ["7"]);
         assert!(planned(mark(DeletionKind::Profile, "2", "Bia", 10)).is_empty());
+    }
+
+    #[test]
+    fn identidades_diferentes_convergem_e_a_outra_continua_achando_o_perfil() {
+        let mut a = connected();
+        let mut b = connected();
+        // as duas TVs trocam gavetas: ambas ficam com a mesma, sem ida e volta
+        assert_eq!(a.unify_gid("2", "gb", "ga"), "ga");
+        assert_eq!(b.unify_gid("7", "ga", "gb"), "ga");
+        assert_eq!(a.unify_gid("2", "ga", "gb"), "ga");
+        let profiles = [view("1", "g0", "P", false), view("7", "ga", "Ana", false)];
+        let ctx = DeletionContext { sources: &[], profiles: &profiles, active_profile: "1", main_profile: "1" };
+        let mut request = mark(DeletionKind::Profile, "9", "Ana", 10);
+        request.gid = Some("gb".into());
+        assert_eq!(b.plan(&[request], 20, &ctx)[0].id, "7");
+        b.alias("default", "7");
+        assert!(!b.aliases.contains_key("default"));
     }
 
     #[test]
