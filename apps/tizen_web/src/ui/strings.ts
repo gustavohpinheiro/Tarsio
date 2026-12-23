@@ -114,6 +114,7 @@ const S: Record<string, Row> = {
   'detail.versions': ['Escolher versão', 'Choose version', 'Elegir versión'],
   'home.source_news': ['Novidades da lista', 'New from your lists', 'Novedades de la lista'],
   'home.continue': ['Continuar assistindo', 'Continue watching', 'Continuar viendo'],
+  'home.pct_watched': ['{0}% assistido', '{0}% watched', '{0}% visto'],
   'home.favorites': ['Favoritos', 'Favorites', 'Favoritos'],
   'home.sources': ['Suas fontes', 'Your sources', 'Tus fuentes'],
   'home.counts': ['{live} {live|canal|canais} · {vod} {vod|filme|filmes} · {series} {series|série|séries}', '{live} {live|channel|channels} · {vod} {vod|movie|movies} · {series} series', '{live} {live|canal|canales} · {vod} {vod|película|películas} · {series} {series|serie|series}'],

@@ -116,7 +116,7 @@ function railItemOfEntry(c: Ctx, e: ResumeEntry): RailItem {
   const card = cardOfContinue(e, item, c.resume);
   const tag = episodeTag(e);
   const title = card.name;
-  const pct = clampPercent((e.pos / Math.max(1, e.dur)) * 100) + '%';
+  const pct = tr('home.pct_watched', clampPercent((e.pos / Math.max(1, e.dur)) * 100));
   const meta = item
     ? [metaOf(item), tag, tag ? e.name : '', pct].filter(Boolean).join('  ·  ')
     : [tag, tag ? e.name : '', pct].filter(Boolean).join('  ·  ');
