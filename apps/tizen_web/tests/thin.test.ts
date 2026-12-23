@@ -2,6 +2,7 @@
 // Copyright (C) 2026 gustavohpinheiro
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { RecordingController, type RecordingControllerDeps } from '../src/core/recorder';
 import { Net, isDesktopShell, isNativeShell } from '../src/core/net';
 import { usesSystemKeyboard } from '../src/core/platform';
 import { createThinRaw, loadThinCore, thinDevice, thinBridge, thinDeviceClass, thinImageUrl, type ThinBridge } from '../src/core/thin';
@@ -156,6 +157,14 @@ describe('computer shell', () => {
     }
     vi.stubGlobal('location', { origin: 'http://localhost:5173', protocol: 'http:', hostname: 'localhost' });
     expect(isNativeShell()).toBe(false);
+  });
+
+  it('offers no recording', () => {
+    vi.stubGlobal('location', { origin: 'http://tarsio.localhost', protocol: 'http:', hostname: 'tarsio.localhost' });
+    const profiles = JSON.stringify({ active: '1', profiles: [{ id: '1', child: false }] });
+    const controller = new RecordingController({ core: { raw: { profiles: () => profiles } } } as unknown as RecordingControllerDeps);
+    expect(controller.isFeatureVisible()).toBe(false);
+    expect(controller.isRecordingEnabled()).toBe(false);
   });
 
   it('uses the native core and the native proxy, without the TV on-screen keyboard', () => {

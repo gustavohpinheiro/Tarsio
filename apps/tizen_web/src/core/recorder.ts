@@ -11,6 +11,7 @@
  *   parando o player antes e impedindo nova reprodução enquanto grava).
  */
 
+import { isDesktopShell } from './net';
 import { androidBridge, type NativeBridge, type NativeRecEvent } from '../player/android';
 import type {
   Item,
@@ -661,6 +662,8 @@ export class RecordingController {
   }
 
   isFeatureVisible(): boolean {
+    // the computer shell cannot record yet: no menu, button or settings section
+    if (isDesktopShell()) return false;
     const p = this.activeProfile();
     return !!p && !p.child && !p.authPending;
   }

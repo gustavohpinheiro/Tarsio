@@ -46,7 +46,7 @@ import { normalizeAltServer } from '../../core/altserver';
 import { applyEdit, editFields } from '../../core/source-edit';
 import { diagnosticKey } from '../../core/errors';
 import { isTizen } from '../../core/platform';
-import { isAndroidShell } from '../../core/net';
+import { isAndroidShell, isDesktopShell } from '../../core/net';
 import { exportPlayerPrefs, importPlayerPrefs, randomSalt, readBlobArrayBuffer, REFRESH_ON_OPEN, type Secrets } from '../../core/storage';
 import { fmtBytes, RECORDING_LIMIT_OPTIONS_MB } from '../../core/recorder';
 import type { Ctx } from '../ctx';
@@ -1182,7 +1182,7 @@ export class SettingsScreen extends MainScreen {
   }
 
   private sectionHidden(i: number): boolean {
-    return SECTIONS[i]?.id === 'recording' && (this.ctx.recorder?.isChildProfile() ?? false);
+    return SECTIONS[i]?.id === 'recording' && (isDesktopShell() || (this.ctx.recorder?.isChildProfile() ?? false));
   }
 
   private stepSection(from: number, dir: -1 | 1): number {
