@@ -2911,3 +2911,11 @@ body:not(.pointer) .detail .btns .btn-back { display: none; }
 
 /* nas fileiras e grades os olhos do társio são só assinatura; no detalhe ficam inteiros */
 .pcard .cover-ph.peek::after { opacity: .45; }
+
+/* prévia do Ao vivo: o que passa agora em destaque, o que vem depois mais discreto */
+.epg-card .epg-label { font-size: 20px; color: var(--muted); }
+.epg-card .epg-title { margin: 4px 0; font-size: 28px; font-weight: 600; line-height: 1.25; }
+.epg-card .epg-time { font-size: 22px; }
+.epg-card .epg-progress { margin-top: 8px; }
+.epg-card .epg-next-label { margin-top: 18px; }
+.epg-card .epg-next { font-size: 22px; }

@@ -362,39 +362,30 @@ export class LiveScreen extends MainScreen {
     }
     const nn = this.nowNextOf(it);
     if (nn?.now) {
-      this.epgBox.appendChild(h('div', { class: 'label', text: tr('live.now') }));
-      this.epgBox.appendChild(h('div', { class: 'title', text: nn.now.t }));
-      this.epgBox.appendChild(
-        h('div', { class: 'ts', text: `${fmtClock(nn.now.s)} – ${fmtClock(nn.now.e)}` }),
-      );
+      this.epgBox.appendChild(h('div', { class: 'epg-label', text: tr('live.now') }));
+      this.epgBox.appendChild(h('div', { class: 'epg-title', text: nn.now.t }));
+      this.epgBox.appendChild(h('div', { class: 'epg-time', text: `${fmtClock(nn.now.s)} – ${fmtClock(nn.now.e)}` }));
       if (nn.now.p !== undefined) {
-        this.epgBox.appendChild(
-          h('div', { class: 'prog' }, h('i', { style: { width: `${Math.round(nn.now.p * 100)}%` } })),
-        );
+        this.epgBox.appendChild(h('div', { class: 'mini-progress epg-progress' }, h('i', { style: { width: `${Math.round(nn.now.p * 100)}%` } })));
       }
       if (nn.next) {
-        this.epgBox.appendChild(h('div', { class: 'label', style: { marginTop: '12px' }, text: tr('live.next') }));
-        this.epgBox.appendChild(
-          h('div', { class: 'next', text: `${fmtClock(nn.next.s)} ${nn.next.t}` }),
-        );
+        this.epgBox.appendChild(h('div', { class: 'epg-label epg-next-label', text: tr('live.next') }));
+        this.epgBox.appendChild(h('div', { class: 'epg-next', text: `${fmtClock(nn.next.s)} ${nn.next.t}` }));
       }
     } else {
       this.epgBox.appendChild(h('div', { class: 'muted', text: tr('live.no_epg') }));
     }
-
-    const binding = this.ctx.epg.channelBinding(it.id);
-    if (binding) {
-      const rule = binding.manual ? 'manual' : binding.rule || binding.method || 'name';
-      const ruleLabel = tr(hasKey('epg.rule_' + rule) ? 'epg.rule_' + rule : 'epg.rule_other');
-      const source = shownSourceName(binding.source_name);
-      const srcLabel = source ? ` · ${source}` : '';
-      this.epgBox.appendChild(
-        h('div', { class: 'muted epg-bind-meta', text: `${tr('epg.bind_current', binding.epg_display_name || binding.epg_id, ruleLabel)}${srcLabel}` }),
-      );
-    } else {
-      this.epgBox.appendChild(h('div', { class: 'muted epg-bind-meta', text: tr('epg.bind_none') }));
-    }
     this.epgBox.appendChild(this.epgPickBtn);
+  }
+
+  /** De onde vem a programação do canal; aparece no diálogo de vínculo, não na prévia. */
+  private bindingText(it: Item): string {
+    const binding = this.ctx.epg.channelBinding(it.id);
+    if (!binding) return tr('epg.bind_none');
+    const rule = binding.manual ? 'manual' : binding.rule || binding.method || 'name';
+    const ruleLabel = tr(hasKey('epg.rule_' + rule) ? 'epg.rule_' + rule : 'epg.rule_other');
+    const source = shownSourceName(binding.source_name);
+    return `${tr('epg.bind_current', binding.epg_display_name || binding.epg_id, ruleLabel)}${source ? ` · ${source}` : ''}`;
   }
 
   private openEpgPicker(it: Item): void {
@@ -525,7 +516,8 @@ export class LiveScreen extends MainScreen {
     });
 
     refreshList();
-    const box = h('div', { class: 'modal epg-pick-modal' }, h('h2', { text: `${tr('epg.bind_title')} — ${it.name}` }), input, listEl);
+    const box = h('div', { class: 'modal epg-pick-modal' }, h('h2', { text: `${tr('epg.bind_title')} — ${it.name}` }),
+      h('div', { class: 'muted epg-bind-meta', text: this.bindingText(it) }), input, listEl);
 
     const m: ModalBase = {
       el: box,
