@@ -332,7 +332,7 @@ export class DetailScreen implements Screen {
 
   private makeBtnEl(b: DetailButton): HTMLElement {
     const el = h('span', { class: 'btn focusable' + (b.primary ? ' primary' : ''), text: b.label });
-    if (b.icon) el.insertBefore(h('span', { html: ICONS[b.icon], attrs: { 'aria-hidden': 'true' }, style: { marginRight: '8px' } }), el.firstChild);
+    if (b.icon) el.insertBefore(h('span', { html: ICONS[b.icon], attrs: { 'aria-hidden': 'true' } }), el.firstChild);
     this.btnRuns.set(el, b.run);
     el.addEventListener('mouseenter', () => {
       const idx = this.btnEls.indexOf(el);
@@ -362,10 +362,11 @@ export class DetailScreen implements Screen {
       const label = tr(mode === 'stop' ? 'cast.stop' : 'cast.button');
       const run = () => this.castHere(mode === 'stop');
       if (this.castBtnEl) {
-        this.castBtnEl.textContent = label;
+        const text = this.castBtnEl.lastChild; // o ícone vem antes do texto
+        if (text) text.textContent = label;
         this.btnRuns.set(this.castBtnEl, run);
       } else {
-        const el = this.makeBtnEl({ label, run, isCast: true });
+        const el = this.makeBtnEl({ icon: 'cast', label, run, isCast: true });
         const at = Math.min(this.castInsertAt, this.btnEls.length);
         const before = this.btnEls[at] ?? null;
         this.btnsEl.insertBefore(el, before);
@@ -386,6 +387,7 @@ export class DetailScreen implements Screen {
       const versions = JSON.parse(this.ctx.core.raw.versions(this.item.id)) as (Item & { source?: string })[];
       if (versions.length > 1) {
         b.push({
+          icon: 'series',
           label: tr('detail.versions'),
           run: () => {
             this.ctx.modal.choose(
@@ -417,18 +419,19 @@ export class DetailScreen implements Screen {
       const e = typeof this.ctx.resume.objectEntry === 'function' ? this.ctx.resume.objectEntry(this.item.id) : this.ctx.resume.get(this.item.id);
       const pos = e ? (e.done ? 0 : e.pos) : (this.item.pos ?? 0);
       if (pos >= MIN_RESUME_SEC) {
-        b.push({ label: tr('detail.continue_from', fmtDuration(pos)), primary: true, run: () => this.ctx.playItem(this.item.id, 'resume') });
-        b.push({ label: tr('detail.from_start'), run: () => this.ctx.playItem(this.item.id, 'start') });
-      } else b.push({ label: tr('detail.watch'), primary: true, run: () => this.ctx.playItem(this.item.id, 'start') });
+        b.push({ icon: 'play', label: tr('detail.continue_from', fmtDuration(pos)), primary: true, run: () => this.ctx.playItem(this.item.id, 'resume') });
+        b.push({ icon: 'retry', label: tr('detail.from_start'), run: () => this.ctx.playItem(this.item.id, 'start') });
+      } else b.push({ icon: 'play', label: tr('detail.watch'), primary: true, run: () => this.ctx.playItem(this.item.id, 'start') });
       // Transmitir: só com a ponte do casco (Android) e aparelho na rede; no Tizen e no navegador nunca aparece
       this.castInsertAt = b.length;
       const castMode = castButtonMode(this.ctx.cast, this.item.id, this.castAllowed());
       this.castKey = castMode;
-      if (castMode !== 'hidden') b.push({ label: tr(castMode === 'stop' ? 'cast.stop' : 'cast.button'), run: () => this.castHere(castMode === 'stop'), isCast: true });
+      if (castMode !== 'hidden') b.push({ icon: 'cast', label: tr(castMode === 'stop' ? 'cast.stop' : 'cast.button'), run: () => this.castHere(castMode === 'stop'), isCast: true });
     }
     if (this.meta?.trailer_youtube_key) {
       const key = this.meta.trailer_youtube_key;
       b.push({
+        icon: 'movies',
         label: tr('detail.trailer'),
         run: () => {
           void openTrailer(key).then((res) => {
@@ -441,6 +444,7 @@ export class DetailScreen implements Screen {
     }
     if (this.item.kind === 'vod' || this.item.kind === 'series') {
       b.push({
+        icon: 'watched',
         label: this.ctx.resume.isWatched(this.item.id) ? tr('watched.unmark') : tr('watched.mark'),
         run: () => {
           void toggleWatched(this.ctx, this.item).then(() => this.render()).catch(() => this.ctx.toast('Não foi possível carregar os episódios'));
@@ -462,10 +466,11 @@ export class DetailScreen implements Screen {
       }
     }
     b.push({
+      icon: 'favorites',
       label: this.item.fav ? tr('detail.unfavorite') : tr('detail.favorite'),
       run: () => this.toggleFav(),
     });
-    b.push({ label: tr('common.back'), run: () => this.dismiss() });
+    b.push({ icon: 'back', label: tr('common.back'), run: () => this.dismiss() });
     return b;
   }
 

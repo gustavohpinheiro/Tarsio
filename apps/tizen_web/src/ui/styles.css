@@ -2004,7 +2004,7 @@ body.theme-light .hero-bg::after { background: var(--hero-fade); }
 .hero-action:not(.primary), body.theme-light .hero-action:not(.primary) { background: var(--raised); color: var(--text); }
 .hero-action.primary { background: var(--accent); color: #0d1b30; }
 body.theme-light .hero-action.primary { color: #fff; }
-.hero-action svg { margin-right: 8px; }
+.hero-action > span, .btn > span[aria-hidden] { display: inline-flex; margin-right: 10px; }
 .skel-row { position: relative; }
 .skel-row::after { content: ''; position: absolute; top: 0; bottom: 0; left: 0; width: 35%; pointer-events: none; background: var(--palette-skeleton-sheen); animation: skeleton-sweep 1.8s linear infinite; }
 @keyframes skeleton-sweep { from { transform: translateX(-100%); } to { transform: translateX(400%); } }
@@ -2278,7 +2278,7 @@ body.light .detail-backdrop, body.light .detail-cast-img, body.light .detail-ep-
 body.native-video-visible .detail-screen::before { display: none; }
 .detail-backdrop { z-index: 1; will-change: transform; transform: translateZ(0); }
 .col, .detail .info { position: relative; z-index: 0; background: transparent; box-shadow: none; }
-.col:not(.col-preview)::before, .detail .info::before { content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: -1; border-radius: inherit; background: var(--surface-gradient); box-shadow: var(--surface-shadow); pointer-events: none; will-change: transform; transform: translateZ(0); }
+.col:not(.col-preview)::before { content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: -1; border-radius: inherit; background: var(--surface-gradient); box-shadow: var(--surface-shadow); pointer-events: none; will-change: transform; transform: translateZ(0); }
 .osd::before { content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: -1; pointer-events: none; background: linear-gradient(to top, var(--overlay-bg), transparent); will-change: transform; transform: translateZ(0); }
 body.light .osd::before { background: var(--overlay-bg); }
 
@@ -2853,6 +2853,8 @@ body.theme-light .setting.focus { border-color: var(--focus-ring); }
 .settings-column.more .settings-more { display: flex; }
 .row .num { width: 60px; flex-basis: 60px; }
 .sf-icon { display: inline-flex; font-size: 30px; }
+.detail .info { padding: 0; background: transparent; border: 0; box-shadow: none; }
+.btn svg { width: 26px; height: 26px; flex: none; }
 body.pointer .osd .hints { display: none; }
 /* nas fileiras o título usa as duas linhas da legenda quando não há subtítulo */
 .hrail-track .pc-cap.wrap { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; padding-top: 6px; line-height: 1.25; max-height: 56px; }
