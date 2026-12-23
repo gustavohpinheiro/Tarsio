@@ -25,8 +25,9 @@ import { fmtDateTime, fmtNumber, getLang, tr, type Lang } from '../strings';
 import { toggleWatched, watchToggleClick } from '../watched';
 import { removeContinue, removeRecentLive } from '../history';
 
-const CARD_W = 168;
-const IMG_H = 252;
+// duas fileiras inteiras cabem abaixo do destaque (BLOCK_H também vale para `.rail-block` no CSS)
+const CARD_W = 152;
+const IMG_H = 228;
 const CARD_H = IMG_H + 64;
 const GAP = 20;
 const BLOCK_H = 40 + CARD_H + 24 + 10;
@@ -458,7 +459,7 @@ export class HomeScreen extends MainScreen {
       const active = this.zone === 'content' && this.heroFocus === null && i === this.r;
       if (active && r.view.focusIndex < 0) r.view.setFocus(0);
       r.view.setActive(active);
-      if (active && r.items.length > 0 && r.view.focusIndex >= 0) {
+      if (active && r.items.length > 1 && r.view.focusIndex >= 0) {
         r.countEl.textContent = `${fmtNumber(r.view.focusIndex + 1)} / ${fmtNumber(r.items.length)}`;
         r.countEl.classList.add('on');
       } else {

@@ -1118,7 +1118,7 @@ body.pointer .poster:hover .card-x {
   transition: transform 0.18s ease;
 }
 .rail-block {
-  height: 390px;
+  height: 366px;
   box-sizing: border-box;
 }
 .rail-title {
@@ -1482,10 +1482,10 @@ body.light .player .q-hdr, body.light-mode .player .q-hdr { background: var(--pa
   text-align: right;
 }
 .home-has-summary .hero {
-  height: 264px;
+  height: 212px;
 }
 .home-has-summary .rails-view {
-  height: 672px;
+  height: 732px;
   margin-top: 14px;
 }
 .pc-fav {
@@ -1944,7 +1944,7 @@ body.theme-light .card-i {
 .hero-info { width: 45%; top: 30px; bottom: auto; }
 body.light .hero-info { width: 45%; }
 .hero-title { white-space: normal; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.1; max-height: 110px; overflow-wrap: break-word; }
-.hero-category { display: inline-block; color: var(--badge-text); background: var(--badge-bg); border-radius: 20px; padding: 5px 16px; font-size: 19px; font-weight: 700; margin-bottom: 10px; }
+.hero-category { color: var(--muted); font-size: 20px; margin-bottom: 4px; }
 .hero-category:empty { display: none; }
 .hero-meta { color: var(--muted); }
 .pc-badge { top: 8px; left: 8px; right: auto; width: 40px; height: 40px; padding: 0; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 24px; }
@@ -1952,7 +1952,6 @@ body.light .hero-info { width: 45%; }
 .imdb-star, .imdb-line .imdb-star, .pc-fav { color: #f5a623; }
 .skel-card, .skel-title { animation: none; }
 body.theme-light .btn.primary, body.theme-light .pc-badge, body.theme-light .watched-tag { background: var(--badge-bg); color: var(--badge-text); }
-body.theme-light .hero-category { color: var(--badge-text); }
 
 /* Rodada C: número do canal digitado fora do player. */
 .channel-entry-indicator { position: absolute; z-index: 200; top: 48px; right: 70px; padding: 12px 24px; color: white; background: var(--overlay-bg); font-size: 46px; border-radius: 8px; display: none; }
@@ -2013,7 +2012,6 @@ body.theme-light .hero-action.primary { color: #fff; }
 @keyframes image-arrival { from { opacity: .4; } to { opacity: 1; } }
 .hero-rating { color: var(--warn); }
 .hero-meta-icon { display: inline-block; margin-right: 8px; vertical-align: -2px; }
-.rail-title::before { content: '◆'; color: var(--accent); font-size: 14px; vertical-align: 4px; margin-right: 12px; }
 .hrail::after { content: ''; position: absolute; top: 0; right: 0; bottom: 8px; width: 30px; pointer-events: none; background: linear-gradient(to right, transparent, var(--bg)); }
 .loading-indicator { display: flex; flex-direction: column; align-items: center; text-align: center; max-width: 900px; }
 .loading-mark .brand-mascot { width: 150px; height: 150px; }
@@ -2254,7 +2252,7 @@ body.light .detail-backdrop, body.light .detail-cast-img, body.light .detail-ep-
 
 /* Destaque da Início: categoria + título em 2 linhas + metadados + botões cabem nos 264 px (achado no teste na TV, 14/12). */
 .home-has-summary .hero-info { top: 22px; }
-.home-has-summary .hero-title { font-size: 44px; max-height: 98px; }
+.home-has-summary .hero-title { font-size: 44px; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .home-has-summary .hero-plot { display: none; }
 .home-has-summary .hero-actions { margin-top: 8px; }
 /* A navegação do menu conserva a composição enquanto as colunas entram. */
@@ -2844,5 +2842,7 @@ body.light .detail-ep-thumbbox { display: none; }
 .first-done .loading-label-window { max-width: 1400px; }
 .first-done .loading-dots { font-size: 30px; }
 body.pointer .osd .hints { display: none; }
+/* nas fileiras o título usa as duas linhas da legenda quando não há subtítulo */
+.hrail-track .pc-cap.wrap { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; padding-top: 6px; line-height: 1.25; max-height: 56px; }
 /* no modo anônimo o selo toma o lugar do nome do perfil: os dois não cabem no menu */
 body.anonymous .menu-profile > span.ell { display: none; }
