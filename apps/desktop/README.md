@@ -23,8 +23,8 @@ view, which is not written yet.
 Intel Macs are not covered: there is no pinned libmpv for them (Homebrew publishes no Intel bottles of the current mpv).
 Outside Windows, seeking in a movie may open the new connection just before closing the old one (FFmpeg's HTTP);
 with a provider that allows a single connection the seek can be refused. Live streams are never sought. HLS and DASH are fetched one
-segment at a time; an HLS master playlist can use two connections while it opens, and one with a separate audio
-rendition uses two throughout.
+segment at a time, except an HLS master playlist (several qualities or a separate audio rendition), which can use two
+connections at once.
 
 Not available yet: recording (hidden), Chromecast, voice search.
 

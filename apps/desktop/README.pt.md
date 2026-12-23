@@ -23,8 +23,8 @@ OpenGL sob o WebView, que ainda não foi escrita.
 Macs Intel ficam de fora: não há libmpv fixado para eles (o Homebrew não publica pacotes Intel do mpv atual).
 Fora do Windows, a busca num filme pode abrir a conexão nova um instante antes de fechar a antiga (HTTP do FFmpeg);
 com um provedor que só aceita uma conexão, a busca pode ser recusada. Em canais ao vivo não há busca. HLS e DASH são
-baixados um segmento por vez; uma playlist mestre HLS pode usar duas conexões enquanto abre, e uma com áudio separado
-usa duas o tempo todo.
+baixados um segmento por vez, menos a playlist mestre HLS (várias qualidades ou áudio separado), que pode usar duas
+conexões ao mesmo tempo.
 
 Ainda não há: gravação (escondida), Chromecast, busca por voz.
 
