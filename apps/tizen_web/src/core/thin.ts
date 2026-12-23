@@ -2,12 +2,12 @@
 // Copyright (C) 2026 gustavohpinheiro
 
 import { Core } from './engine';
-import { isAndroidShell } from './net';
+import { isNativeShell } from './net';
 import type { EngineApi } from '../types';
 import { parseDeviceClass, type DeviceClass } from './perf';
 
 /**
- * "WebView fino": no casco Android o núcleo roda nativo (Rust + SQLite) e a página
+ * "WebView fino": nos cascos Android e de computador o núcleo roda nativo (Rust + SQLite) e a página
  * não carrega o wasm, os Workers nem o catálogo. `window.TarsioCore.call(método, argsJson)` é uma ponte
  * síncrona (`@JavascriptInterface`) que implementa a superfície string/JSON do `EngineApi`.
  *
@@ -19,7 +19,7 @@ export interface ThinBridge {
 }
 
 export function thinBridge(): ThinBridge | null {
-  if (!isAndroidShell()) return null;
+  if (!isNativeShell()) return null;
   const bridge = (window as unknown as { TarsioCore?: ThinBridge }).TarsioCore;
   return bridge && typeof bridge.call === 'function' ? bridge : null;
 }

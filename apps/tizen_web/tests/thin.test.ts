@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 gustavohpinheiro
 
-import { describe, expect, it } from 'vitest';
-import { createThinRaw, loadThinCore, thinDevice, thinDeviceClass, thinImageUrl, type ThinBridge } from '../src/core/thin';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Net, isDesktopShell, isNativeShell } from '../src/core/net';
+import { usesSystemKeyboard } from '../src/core/platform';
+import { createThinRaw, loadThinCore, thinDevice, thinBridge, thinDeviceClass, thinImageUrl, type ThinBridge } from '../src/core/thin';
 import { parseDeviceClass, perfProfile } from '../src/core/perf';
 import { imageUrl, setImageUrlRewriter } from '../src/ui/img';
 import { PageCache } from '../src/ui/virtual';
@@ -137,5 +139,30 @@ describe('cursor sequencial e versions_ready', () => {
       { offset: 4, cursor: 'cur-2' },
       { offset: 8, cursor: undefined },
     ]);
+  });
+});
+
+describe('computer shell', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('recognizes its own origin on each system, and nothing else', () => {
+    for (const location of [
+      { origin: 'http://tarsio.localhost', protocol: 'http:', hostname: 'tarsio.localhost' },
+      { origin: 'null', protocol: 'tarsio:', hostname: 'localhost' },
+    ]) {
+      vi.stubGlobal('location', location);
+      expect(isDesktopShell()).toBe(true);
+      expect(isNativeShell()).toBe(true);
+    }
+    vi.stubGlobal('location', { origin: 'http://localhost:5173', protocol: 'http:', hostname: 'localhost' });
+    expect(isNativeShell()).toBe(false);
+  });
+
+  it('uses the native core and the native proxy, without the TV on-screen keyboard', () => {
+    vi.stubGlobal('location', { origin: 'http://tarsio.localhost', protocol: 'http:', hostname: 'tarsio.localhost' });
+    vi.stubGlobal('window', { TarsioCore: { call: () => 'u' } });
+    expect(thinBridge()).not.toBeNull();
+    expect(new Net().resolve('http://example.invalid/a.png')).toBe('/__proxy?url=http%3A%2F%2Fexample.invalid%2Fa.png');
+    expect(usesSystemKeyboard()).toBe(false);
   });
 });
