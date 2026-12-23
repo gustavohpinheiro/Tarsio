@@ -14,6 +14,7 @@ import { defaultBindings, mapKey, remapKey } from '../src/input/keys';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { hasKey } from '../src/ui/strings';
+import { setEconomy } from '../src/ui/perfstate';
 
 const { Engine: VideoEngine } = createRequire(import.meta.url)('./wasm-node/iptv_wasm.js');
 const videoCore = new VideoEngine();
@@ -56,6 +57,20 @@ it.each([false, true])('promove e devolve a prévia AVPlay sem fechar (já tocan
   screen = 'live'; p.stop(1); p.preview('a', { x: 10, y: 20, w: 300, h: 200 });
   expect(api.open).toHaveBeenCalledTimes(1); expect(api.stop).not.toHaveBeenCalled();
   p.stopAll();
+});
+
+it('sem prévia (modo economia), sair da tela cheia para o Ao vivo fecha o vídeo', () => {
+  const api = { open: vi.fn(), close: vi.fn(), stop: vi.fn(), play: vi.fn(), setStreamingProperty: vi.fn(), setBufferingParam: vi.fn(), setListener: vi.fn(), setDisplayRect: vi.fn(), setDisplayMethod: vi.fn(), prepareAsync: vi.fn(), getTotalTrackInfo: () => [] } as unknown as AvPlayApi;
+  const req = { url: 'http://example.invalid/a', headers: {} };
+  const deps = { adapter: new AvPlayAdapter(api, videoCore), core: { raw: {}, playbackRequest: () => req, snapshot: () => ({ screen: 'live', session: { channel: { id: 'a', name: 'A', live: true } }, settings: { preview: true, buffer_ms: 1000 } }) }, net: { playbackUrl: (url: string) => url }, toScreen: (r: unknown) => r, nowSec: () => 0, resume: { setLastLive: vi.fn() }, altServers: () => ({ servers: {}, hosts: {} }) } as unknown as PlaybackDeps;
+  const p = new PlaybackController(deps);
+  setEconomy(true);
+  try {
+    p.play(1, req.url, {}, 'a');
+    p.stop(1);
+    expect(p.currentId).toBeNull();
+    expect(p.isPreview()).toBe(false);
+  } finally { setEconomy(false); }
 });
 
 it('expira prévia sem resposta e tenta novamente em tela cheia', () => {

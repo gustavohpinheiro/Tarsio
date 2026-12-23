@@ -28,6 +28,7 @@ import {
 import { FULLSCREEN, type AspectMode, type PlayerAdapter, type PlayerState, type Rect, type TrackInfo } from '../player/adapter';
 import type { Item, PlayRequest } from '../types';
 import { tr } from './strings';
+import { profile } from './perfstate';
 
 export interface PlaybackDeps {
   core: Core;
@@ -748,7 +749,8 @@ export class PlaybackController implements PlayerPort {
   stop(_session: number): void {
     this.saveProgress(true);
     const snap = this.d.core.snapshot();
-    if (snap.screen === 'live' && snap.settings.preview && this.live && !this.catchup && this.lastOpen && this.state !== 'error') {
+    // sem caixa de prévia (modo economia) o vídeo ficaria atrás do Ao vivo, segurando a conexão
+    if (snap.screen === 'live' && snap.settings.preview && profile().livePreview && this.live && !this.catchup && this.lastOpen && this.state !== 'error') {
       this.lastOpen.preview = true;
       return;
     }
