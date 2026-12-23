@@ -650,11 +650,18 @@ body.native-video .preview {
 }
 .now-line {
   position: absolute;
-  top: 44px;
+  top: 0;
   bottom: 0;
   width: 2px;
   background: var(--danger);
+  z-index: 1;
+}
+.slot > * {
+  position: relative;
   z-index: 2;
+}
+.slot.focus {
+  z-index: auto;
 }
 
 /* busca */
