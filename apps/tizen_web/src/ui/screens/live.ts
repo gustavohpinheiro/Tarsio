@@ -27,6 +27,11 @@ import { CatalogLoading } from '../catalog-loading';
 const FAV = '__fav';
 let lastPlayedFocus: { id: string; category: string; index: number; query: string; allCats: boolean } | null = null;
 
+/** As fontes automáticas levam o endereço do servidor no nome ("Auto (host)"): ele não vai para a tela. */
+export function shownSourceName(name: string | null | undefined): string {
+  return !name || /^Auto \(.*\)$/.test(name) ? '' : name;
+}
+
 interface CatRow {
   id: string;
   name: string;
@@ -362,7 +367,8 @@ export class LiveScreen extends MainScreen {
     if (binding) {
       const rule = binding.manual ? 'manual' : binding.rule || binding.method || 'name';
       const ruleLabel = tr(hasKey('epg.rule_' + rule) ? 'epg.rule_' + rule : 'epg.rule_other');
-      const srcLabel = binding.source_name ? ` · ${binding.source_name}` : '';
+      const source = shownSourceName(binding.source_name);
+      const srcLabel = source ? ` · ${source}` : '';
       this.epgBox.appendChild(
         h('div', { class: 'muted epg-bind-meta', text: `${tr('epg.bind_current', binding.epg_display_name || binding.epg_id, ruleLabel)}${srcLabel}` }),
       );
@@ -435,7 +441,8 @@ export class LiveScreen extends MainScreen {
         items.push({ label: tr('epg.bind_reset'), epgId: null, active: false });
       }
       for (const c of cands) {
-        const src = c.source_name ? ` [${c.source_name}]` : '';
+        const source = shownSourceName(c.source_name);
+        const src = source ? ` [${source}]` : '';
         const cnt = c.future_programs > 0 ? ` (${c.future_programs})` : '';
         const selected = binding?.epg_id === c.epg_id && (!c.source_id || c.source_id === binding.source_id);
         items.push({

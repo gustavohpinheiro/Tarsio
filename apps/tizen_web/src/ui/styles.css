@@ -2851,8 +2851,12 @@ body.theme-light .setting.focus { border-color: var(--focus-ring); }
 .setting .val.on, .setting .tmdb-credit-url { color: var(--accent); }
 .settings-more { display: none; position: absolute; left: 0; right: 0; bottom: 0; height: 76px; align-items: center; justify-content: center; background: var(--panel); border-top: 1px solid var(--surface-border); color: var(--muted); font-size: 24px; line-height: 0; }
 .settings-column.more .settings-more { display: flex; }
+.row .num { width: 60px; flex-basis: 60px; }
+.sf-icon { display: inline-flex; font-size: 30px; }
 body.pointer .osd .hints { display: none; }
 /* nas fileiras o título usa as duas linhas da legenda quando não há subtítulo */
 .hrail-track .pc-cap.wrap { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; padding-top: 6px; line-height: 1.25; max-height: 56px; }
+/* a prévia é sempre preta: o texto dela não segue o tema claro */
+body.theme-light .preview .ph { color: #b0bac5; }
 /* no modo anônimo o selo toma o lugar do nome do perfil: os dois não cabem no menu */
 body.anonymous .menu-profile > span.ell { display: none; }
