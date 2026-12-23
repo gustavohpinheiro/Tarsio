@@ -28,6 +28,7 @@ describe('fillCard', () => {
     fillCard(missing as unknown as HTMLElement, { id: '2', name: 'Filme' }, { w: 100, imgH: 150 });
     const placeholder = missing.children[0].children;
     expect(placeholder).toHaveLength(1);
-    expect(placeholder[0].children[2].props.text).toBe('Filme');
+    // só o ícone: o título já está na legenda do cartão
+    expect(placeholder[0].children.map((child: any) => child.props.class)).toEqual(['cover-ph-icon']);
   });
 });

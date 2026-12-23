@@ -1605,7 +1605,7 @@ body.theme-light.native-video #stage {
   opacity: 1;
 }
 .pcard.watched .pc-photo,
-.pcard.watched .cover-ph {
+.pcard.watched .cover-ph-icon {
   opacity: 0.4;
 }
 .pc-q {
@@ -2788,37 +2788,15 @@ body.theme-light .rec-row.focus {
   left: 0;
   overflow: hidden;
   display: flex;
-  flex-direction: column;
   align-items: center;
   justify-content: center;
-  text-align: center;
-  background: linear-gradient(155deg, var(--raised), var(--bg));
+  background: var(--raised);
 }
-.cover-ph-mascot {
-  position: absolute;
-  right: -8%;
-  bottom: -6%;
-  width: 62%;
-  opacity: 0.14;
-  line-height: 0;
-}
-.cover-ph-img { display: block; width: 100%; height: auto; }
-.cover-ph-icon { position: relative; font-size: 52px; line-height: 0; color: var(--accent); }
-.cover-ph-title {
-  position: relative;
-  margin-top: 16px;
-  padding: 0 14px;
-  max-height: 3.75em;
-  overflow: hidden;
-  font-size: 24px;
-  line-height: 1.25;
-  font-weight: 800;
-  color: var(--text);
-  overflow-wrap: break-word;
-  word-wrap: break-word;
-}
-.cover-ph.compact .cover-ph-icon { font-size: 30px; }
-.hero-bg > .cover-ph.compact > .cover-ph-mascot { display: block; right: 4%; width: 190px; }
+.cover-ph-icon { font-size: 52px; line-height: 0; color: var(--muted); }
+.logo-box .cover-ph-icon, .detail-ep-thumbbox .cover-ph-icon, .rec-thumb .cover-ph-icon { font-size: 30px; }
+/* o destaque sem arte é só o texto sobre a superfície */
+.hero-bg > .cover-ph { display: none; }
+.hero-bg:not(.has-art)::after { display: none; }
 .logo-box { flex: none; width: 56px; height: 56px; overflow: hidden; border-radius: 8px; }
 .logo-box > img { display: block; }
 .logo-box > .logo { margin: 0; }
@@ -2829,8 +2807,6 @@ body .row .logo-box:not(.has-art) > .logo, .cover-box:not(.has-art) > .detail-ep
 .rec-thumb { flex: none; width: 96px; height: 64px; overflow: hidden; border-radius: 8px; }
 .rec-logo { width: 100%; height: 100%; object-fit: contain; display: block; }
 body.light .detail-ep-thumbbox { display: none; }
-/* nas miniaturas só o ícone: o mascote atrás dele vira borrão */
-.cover-ph.compact .cover-ph-mascot { display: none; }
 .detail .cover.cover-box { overflow: hidden; }
 
 .news-modal { width: 1100px; }

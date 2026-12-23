@@ -48,7 +48,7 @@ export function fillCard(el: HTMLElement, d: CardData, o: CardOpts): void {
   el.textContent = '';
   el.classList.add('pcard');
   const box = h('div', { class: 'pc-img' + (d.logo ? ' logo' : ''), style: { height: o.imgH + 'px' } });
-  appendCover(box, d.img, o.w, o.imgH, 'pc-photo', d.logo ? 'live' : d.kind ?? 'vod', d.name);
+  appendCover(box, d.img, o.w, o.imgH, 'pc-photo', d.logo ? 'live' : d.kind ?? 'vod');
   if (d.badges && d.badges.length > 0) {
     const shown = d.badges.slice(0, 3);
     box.appendChild(

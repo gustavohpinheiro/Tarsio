@@ -687,7 +687,7 @@ export class DetailScreen implements Screen {
     this.renderBackdrop(it);
 
     const cover = h('div', { class: 'cover' });
-    const art = appendCover(cover, this.ctx.snap().settings.logos ? posterUrl : '', 300, 450, 'detail-cover-img', it.kind === 'live' ? 'live' : it.kind === 'vod' ? 'vod' : 'series', it.name, poster);
+    const art = appendCover(cover, this.ctx.snap().settings.logos ? posterUrl : '', 300, 450, 'detail-cover-img', it.kind === 'live' ? 'live' : it.kind === 'vod' ? 'vod' : 'series', poster);
     if (art) art.dataset.posterUrl = posterUrl;
 
     const metaText = formatDetailMeta(it, this.meta);
