@@ -2872,7 +2872,7 @@ body.theme-light .setting.focus { border-color: var(--focus-ring); }
 .btn svg { width: 26px; height: 26px; flex: none; }
 body.pointer .osd .hints { display: none; }
 /* nas fileiras o título usa as duas linhas da legenda quando não há subtítulo */
-.hrail-track .pc-cap.wrap { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; padding-top: 6px; line-height: 1.25; max-height: 56px; }
+.hrail-track .pc-cap.wrap { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; padding-top: 6px; line-height: 1.15; max-height: 56px; }
 /* a prévia é sempre preta: o texto dela não segue o tema claro */
 body.theme-light .preview .ph { color: #b0bac5; }
 /* no modo anônimo o selo toma o lugar do nome do perfil: os dois não cabem no menu */
