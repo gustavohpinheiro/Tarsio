@@ -2919,3 +2919,6 @@ body:not(.pointer) .detail .btns .btn-back { display: none; }
 .epg-card .epg-progress { margin-top: 8px; }
 .epg-card .epg-next-label { margin-top: 18px; }
 .epg-card .epg-next { font-size: 22px; }
+
+/* linha focada do guia: fundo mais baixo que o das células, para os limites dos programas continuarem visíveis */
+.guide-row.vcell.focus { background: var(--panel); }

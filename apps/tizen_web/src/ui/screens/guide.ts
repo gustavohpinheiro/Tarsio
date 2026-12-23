@@ -318,10 +318,11 @@ export class GuideScreen extends MainScreen {
     }
     const now = this.ctx.nowSec();
     const x = ((now - this.winStart) / 60) * PPM;
+    // fica sobre o guia inteiro, não no cabeçalho, para atravessar todas as linhas
     if (x >= 0 && x <= SLOTS_W) {
       this.nowLine.style.left = `${260 + x}px`;
-      this.head.appendChild(this.nowLine);
-    }
+      this.scheduleWrap.appendChild(this.nowLine);
+    } else this.nowLine.remove();
   }
 
   private programmes(it: Item): ProgramInfo[] {
