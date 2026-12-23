@@ -5138,31 +5138,33 @@ mod account_vault_tests {
 
     #[test]
     fn tres_tvs_trocando_gavetas_em_qualquer_ordem_chegam_a_mesma_identidade() {
-        let orders: [[(usize, usize); 6]; 3] = [
-            [(0, 1), (1, 2), (2, 0), (0, 1), (1, 2), (2, 0)],
-            [(2, 1), (1, 0), (0, 2), (2, 1), (1, 0), (0, 2)],
-            // trocas cruzadas antes de qualquer uma ter visto o resultado da outra
-            [(0, 1), (1, 0), (1, 2), (2, 1), (0, 2), (2, 0)],
+        // cada passo lê as gavetas antes de aplicar; um par no mesmo passo é uma troca cruzada
+        let orders: [&[&[(usize, usize)]]; 3] = [
+            &[&[(0, 1)], &[(1, 2)], &[(2, 0)], &[(0, 1)], &[(1, 2)]],
+            &[&[(2, 1)], &[(1, 0)], &[(0, 2)], &[(2, 1)], &[(1, 0)]],
+            &[&[(0, 1), (1, 0)], &[(1, 2), (2, 1)], &[(0, 2), (2, 0)]],
         ];
-        for order in orders {
+        // quem tem a menor identidade muda o caminho: todas as distribuições
+        let ranks = [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1]];
+        for (order, rank) in orders.iter().flat_map(|o| ranks.iter().map(move |r| (o, r))) {
             let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
             let tvs: Vec<_> = dirs.iter().zip(["A", "B", "C"]).map(|(dir, device)| tv(dir, device)).collect();
             let ids: Vec<i64> = tvs.iter().map(|t| t.add_profile("Ana".into()).unwrap()).collect();
-            let smallest = (0..3).map(|i| tvs[i].profile_gid(ids[i]).unwrap()).min().unwrap();
-            let drawer = |eng: &super::Engine| {
-                let profiles = sealed(eng)["profiles"].clone();
-                blob(profiles, serde_json::json!([]), serde_json::json!([]))
-            };
-            // as duas trocas cruzadas usam gavetas lidas antes de aplicar
-            for pair in order.chunks(2) {
-                let sent: Vec<_> = pair.iter().map(|&(from, to)| (drawer(&tvs[from]), to)).collect();
-                for (blob, to) in sent {
-                    tvs[to].account_tv_apply_drawer_json("D", &blob, "", "").unwrap();
+            for i in 0..3 {
+                tvs[i].rt.write(|st| st.set_profile_gid(ids[i], &format!("GID{}", rank[i]))).unwrap();
+            }
+            for step in order.iter() {
+                let sent: Vec<_> = step
+                    .iter()
+                    .map(|&(from, to)| (blob(sealed(&tvs[from])["profiles"].clone(), serde_json::json!([]), serde_json::json!([])), to))
+                    .collect();
+                for (drawer, to) in sent {
+                    tvs[to].account_tv_apply_drawer_json("D", &drawer, "", "").unwrap();
                 }
             }
             for (eng, id) in tvs.iter().zip(&ids) {
-                assert_eq!(eng.profile_gid(*id).unwrap(), smallest, "{order:?}");
-                assert_eq!(names(eng), ["Padrão", "Ana"], "{order:?}");
+                assert_eq!(eng.profile_gid(*id).unwrap(), "GID1", "{order:?} {rank:?}");
+                assert_eq!(names(eng), ["Padrão", "Ana"], "{order:?} {rank:?}");
             }
         }
     }
