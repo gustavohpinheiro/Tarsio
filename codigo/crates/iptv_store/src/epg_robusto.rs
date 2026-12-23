@@ -209,6 +209,8 @@ impl Store {
                 .split("://")
                 .nth(1)
                 .and_then(|s| s.split('/').next())
+                // sem o usuário e a senha que o endereço possa trazer
+                .and_then(|s| s.rsplit('@').next())
                 .unwrap_or("EPG");
             self.conn.execute(
                 "INSERT INTO epg_sources
@@ -256,6 +258,8 @@ impl Store {
             url.split("://")
                 .nth(1)
                 .and_then(|s| s.split('/').next())
+                // sem o usuário e a senha que o endereço possa trazer
+                .and_then(|s| s.rsplit('@').next())
                 .unwrap_or("EPG")
                 .to_string()
         } else {
@@ -589,6 +593,8 @@ impl Store {
              WHERE id = ?1",
             params![epg_source_id, loaded_at, ch_count as i64, prog_count as i64],
         )?;
+        // o guia mudou: até a comparação abaixo terminar (ou se ela não terminar), nenhum canal conta como comparado
+        tx.execute("DELETE FROM epg_channel_scans", [])?;
         tx.commit()?;
         self.rebuild_all_epg_bindings(loaded_at)?;
         Ok((ch_count, prog_count))

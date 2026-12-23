@@ -75,6 +75,11 @@ const GUARDED_METHODS: &[&str] = &[
     // a página mostra o motivo (endereço inválido, palavra vazia)
     "epg_add_source",
     "epg_add_wishlist",
+    "epg_set_source_enabled",
+    "epg_move_source",
+    "epg_set_source_offset",
+    "epg_remove_source",
+    "epg_clear_source_cache",
     "select_profile",
     "select_profile_with_pin",
     "add_profile",

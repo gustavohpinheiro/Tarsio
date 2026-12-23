@@ -1105,6 +1105,12 @@ impl Runtime {
                         }
                         _ => e.user_message(),
                     };
+                    // o aviso aparece sozinho na atualização automática: diz de qual guia é
+                    let name = me.read(|st| st.epg_source(&epg_source_id).ok().flatten().map(|source| source.name));
+                    let msg = match name.as_deref().map(guide_label) {
+                        Some(label) => format!("{label}: {msg}"),
+                        None => msg,
+                    };
                     me.inner.emit(RuntimeEvent::EpgFailed { message: msg });
                     me.inner.emit(RuntimeEvent::StateChanged);
                 }
@@ -2030,6 +2036,28 @@ impl Inner {
                 total,
             )
         }
+    }
+}
+
+/// Nome do guia para um aviso: um nome tirado do endereço não leva usuário, senha nem caminho.
+pub(crate) fn guide_label(name: &str) -> String {
+    if name.contains("://") {
+        let url = name.rsplit("://").next().unwrap_or_default();
+        return guide_label(url.split(['/', '?', '#']).next().unwrap_or_default());
+    }
+    match name.rsplit_once('@') {
+        Some((_, host)) if !name.contains(' ') => host.to_string(),
+        _ => name.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod guide_label_tests {
+    #[test]
+    fn a_guide_name_never_carries_credentials() {
+        assert_eq!(super::guide_label("Meu guia"), "Meu guia");
+        assert_eq!(super::guide_label("user:secret@host.invalid:8080"), "host.invalid:8080");
+        assert_eq!(super::guide_label("http://user:secret@host.invalid/xmltv.php?password=secret"), "host.invalid");
     }
 }
 

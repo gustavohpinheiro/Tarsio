@@ -3470,3 +3470,12 @@ fn arquivo_invalido_nao_deixa_lista_fantasma_nem_estraga_a_boa() {
     assert_eq!(lists().len(), 1);
     assert_eq!(json(&e, "snapshot_json", "[]")["sources"].as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn erro_ao_mexer_num_guia_aparece_na_pagina() {
+    let (_dir, e, _source) = engine_with_list();
+    for (method, args) in [("epg_move_source", r#"["epg:nao-existe",1]"#), ("epg_set_source_enabled", r#"["epg:nao-existe",false]"#)] {
+        let reply = e.web_call(method.into(), args.into());
+        assert!(reply.starts_with('x'), "{method}: {reply}");
+    }
+}
