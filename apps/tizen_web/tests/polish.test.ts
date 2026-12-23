@@ -24,6 +24,13 @@ describe('textos com quantidade', () => {
     expect(tr('home.counts', counts)).toBe('1 canal · 2 películas · 1 serie');
     expect(tr('detail.season_eps', 3)).toBe('3 episodios');
   });
+
+  it('só trata como singular o número 1 ou o texto "1"', () => {
+    setLang('pt-BR');
+    expect(tr('search.results', '1')).toBe('1 resultado');
+    expect(tr('search.results', '1.000')).toBe('1.000 resultados');
+    expect(tr('search.results', '1,0')).toBe('1,0 resultados');
+  });
 });
 
 describe('acabamento da interface', () => {

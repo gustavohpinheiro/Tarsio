@@ -1087,7 +1087,11 @@ export function tr(key: string, ...rest: unknown[]): string {
   const first = rest[0];
   const named = first && typeof first === 'object' ? first as Record<string, string | number> : undefined;
   // `{nome|singular|plural}`: escolhe a palavra pela quantidade
-  s = s.replace(/\{(\w+)\|([^|{}]*)\|([^{}]*)\}/g, (_m, k: string, one: string, many: string) => Number(named ? named[k] : rest[Number(k)]) === 1 ? one : many);
+  s = s.replace(/\{(\w+)\|([^|{}]*)\|([^{}]*)\}/g, (_m, k: string, one: string, many: string) => {
+    // quantidades já formatadas chegam como texto: "1.000" não é um
+    const count = named ? named[k] : rest[Number(k)];
+    return count === 1 || count === '1' ? one : many;
+  });
   if (named) {
     const o = named;
     s = s.replace(/\{(\w+)\}/g, (_m, k: string) => (k in o ? String(o[k]) : `{${k}}`));
