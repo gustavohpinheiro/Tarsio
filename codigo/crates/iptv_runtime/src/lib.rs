@@ -151,6 +151,10 @@ struct Inner {
     net_cfg: NetConfig,
     core: Mutex<Core>,
     jobs: Mutex<HashMap<String, Job>>,
+    /// Conexões dos downloads de fundo (guia, sondagem, lista), por chave de trabalho.
+    background: Mutex<HashMap<String, Arc<iptv_net::AbortGroup>>>,
+    /// Enquanto assiste ou grava: listas também não são baixadas até este instante (Unix).
+    lists_hold_until: AtomicI64,
     next_job: AtomicU64,
     running: (Mutex<usize>, Condvar),
     listener: Mutex<Option<Listener>>,
@@ -228,6 +232,8 @@ impl Runtime {
             net_cfg,
             core: Mutex::new(Core::default()),
             jobs: Mutex::new(HashMap::new()),
+            background: Mutex::new(HashMap::new()),
+            lists_hold_until: AtomicI64::new(0),
             next_job: AtomicU64::new(1),
             running: (Mutex::new(0), Condvar::new()),
             listener: Mutex::new(None),
@@ -798,7 +804,7 @@ impl Runtime {
     /// Baixa e importa um XMLTV de `url` (o host é liberado por ser pedido explícito do usuário).
     pub fn import_epg_url_blocking(&self, url: &str, cancel: &Arc<AtomicBool>) -> Result<u64> {
         let sources = lock(&self.inner.reader).sources()?;
-        let mut http = iptv_net::HttpClient::new(&sources, self.inner.net_cfg.clone());
+        let mut http = iptv_net::HttpClient::new(&sources, self.inner.job_net("epg".into(), Inner::epg_on_hold));
         if let Some(h) = url::Url::parse(url)
             .ok()
             .and_then(|u| u.host_str().map(String::from))
@@ -848,7 +854,7 @@ impl Runtime {
         let mut expected_total: Option<u64> = None;
         let res = (|| -> Result<u64> {
             let sources = lock(&self.inner.reader).sources()?;
-            let mut http = iptv_net::HttpClient::new(&sources, self.inner.net_cfg.clone());
+            let mut http = iptv_net::HttpClient::new(&sources, self.inner.job_net(format!("epg-src:{epg_source_id}"), Inner::epg_on_hold));
             let epg_url = if let Some(key) = src.url.strip_prefix("epg-secret://") {
                 self.inner.secrets.get(key)?.ok_or(RuntimeError::MissingSecret)?
             } else { src.url.clone() };
@@ -1040,6 +1046,11 @@ impl Runtime {
             }
             Ok(prog_count as u64)
         })();
+        // Derrubado pela reprodução: não é falha do guia, qualquer que seja o erro que o corte provocou.
+        let res = match res {
+            Err(_) if cancel.load(Ordering::Relaxed) || self.inner.epg_on_hold() => Err(RuntimeError::Cancelled),
+            other => other,
+        };
         if let Some((handle, _resumed)) = tee_handle {
             // Reprodução (cancelamento) e queda de rede no meio do corpo (também de um 206) deixam o parcial para
             // a próxima vez continuar; erro de formato ou de descompressão o apaga, para não repetir o mesmo erro.
@@ -1116,6 +1127,14 @@ impl Runtime {
                 .map(|s| s.id).collect()
         };
         for id in pending { self.import_epg_source_async(id); }
+        if self.inner.lists_on_hold() { return; }
+        let lists: Vec<Source> = {
+            let st = lock(&self.inner.reader);
+            st.sources().unwrap_or_default().into_iter()
+                .filter(|s| st.get_setting(&format!("fetch_deferred:{}", s.id)).ok().flatten().as_deref() == Some("1"))
+                .collect()
+        };
+        for source in lists { self.inner.execute(Effect::FetchSource { source }); }
     }
 
     pub fn hold_epg_maintenance(&self, secs: i64) {
@@ -1123,6 +1142,50 @@ impl Runtime {
     }
 
     pub fn epg_maintenance_on_hold(&self) -> bool { self.inner.epg_on_hold() }
+
+    pub fn list_refresh_on_hold(&self) -> bool { self.inner.lists_on_hold() }
+
+    /// Antes de abrir um vídeo ou gravar: fecha na hora as conexões de fundo com o provedor (guia, sondagem e lista)
+    /// e adia os próximos downloads por `secs` segundos. O que foi interrompido volta em `resume_deferred_epg`.
+    pub fn hold_for_playback(&self, secs: i64) {
+        self.inner.lists_hold_until.store(unix_now() + secs, Ordering::Relaxed);
+        self.hold_epg_maintenance(secs);
+        self.abort_background(&["epg-src:", "epg-probe:", "epg", "fetch:"]);
+    }
+
+    /// Fim da reprodução: os downloads voltam a ser permitidos sem esperar o prazo.
+    pub fn release_playback_hold(&self) {
+        self.inner.lists_hold_until.store(0, Ordering::Relaxed);
+        self.inner.epg_hold_until.store(0, Ordering::Relaxed);
+    }
+
+    /// Cancela e desconecta os trabalhos de fundo cujas chaves começam por um dos prefixos. O soquete é desligado na
+    /// hora; a thread pode demorar a notar (no Windows, até o servidor fechar ou o prazo vencer), por isso o trabalho
+    /// já sai da lista e pode ser refeito.
+    pub fn abort_background(&self, prefixes: &[&str]) {
+        let wanted = |key: &str| prefixes.iter().any(|p| if p.ends_with(':') { key.starts_with(p) } else { key == *p });
+        let running: Vec<String> = {
+            let mut jobs = lock(&self.inner.jobs);
+            let keys: Vec<String> = jobs.keys().filter(|key| wanted(key)).cloned().collect();
+            for key in &keys {
+                if let Some(job) = jobs.remove(key) { job.cancel.store(true, Ordering::Relaxed); }
+            }
+            keys
+        };
+        {
+            let mut writer = lock(&self.inner.writer);
+            for key in &running {
+                if let Some(id) = key.strip_prefix("epg-src:") { let _ = writer.set_setting(&format!("epg_deferred:{id}"), "1"); }
+                if let Some(id) = key.strip_prefix("fetch:") { let _ = writer.set_setting(&format!("fetch_deferred:{id}"), "1"); }
+            }
+        }
+        let groups: Vec<Arc<iptv_net::AbortGroup>> = {
+            let mut all = lock(&self.inner.background);
+            let keys: Vec<String> = all.keys().filter(|key| wanted(key)).cloned().collect();
+            keys.iter().filter_map(|key| all.remove(key)).collect()
+        };
+        for group in groups { group.abort(); }
+    }
 
     /// Carrega episódios (e sinopse) de uma série Xtream sob demanda e grava no catálogo.
     pub fn load_series_info_blocking(&self, source_id: &str, series_id: &str) -> Result<()> {
@@ -1439,6 +1502,21 @@ impl Inner {
 
     fn epg_on_hold(&self) -> bool { self.epg_hold_until.load(Ordering::Relaxed) > unix_now() }
 
+    fn lists_on_hold(&self) -> bool { self.lists_hold_until.load(Ordering::Relaxed) > unix_now() }
+
+    /// Rede de um trabalho de fundo, que a reprodução pode derrubar. Com o prazo de espera correndo, já nasce encerrada.
+    fn job_net(&self, key: String, held: fn(&Self) -> bool) -> iptv_net::NetConfig {
+        let mut all = lock(&self.background);
+        let group = if held(self) {
+            let closed = Arc::new(iptv_net::AbortGroup::default());
+            closed.abort();
+            closed
+        } else {
+            Arc::clone(all.entry(key).or_default())
+        };
+        iptv_net::NetConfig { abort: Some(group), ..self.net_cfg.clone() }
+    }
+
     fn spawn_job(self: &Arc<Self>, key: String, f: impl FnOnce(&Arc<AtomicBool>) + Send + 'static) {
         let id = self.next_job.fetch_add(1, Ordering::Relaxed);
         let cancel = Arc::new(AtomicBool::new(false));
@@ -1462,6 +1540,7 @@ impl Inner {
                     let mut jobs = lock(&me.jobs);
                     if jobs.get(&key).is_some_and(|j| j.id == id) {
                         jobs.remove(&key);
+                        lock(&me.background).remove(&key);
                     }
                     drop(jobs);
                     me.job_done_marker();
@@ -1479,6 +1558,12 @@ impl Inner {
                 if !lock(&self.reader).source_selection().map_or(true, |p| p.enabled(&source.id)) {
                     return;
                 }
+                let deferred = format!("fetch_deferred:{}", source.id);
+                if self.lists_on_hold() {
+                    let _ = lock(&self.writer).set_setting(&deferred, "1");
+                    return;
+                }
+                let _ = lock(&self.writer).set_setting(&deferred, "0");
                 let me = Arc::clone(self);
                 let key = format!("fetch:{}", source.id);
                 lock(&self.busy).insert(source.id.clone());
@@ -1642,6 +1727,8 @@ impl Inner {
                 });
             }
             Err(RuntimeError::Cancelled) => self.emit(RuntimeEvent::StateChanged),
+            // o corte pela reprodução chega como erro de rede: não é falha da lista
+            Err(_) if cancel.load(Ordering::Relaxed) => self.emit(RuntimeEvent::StateChanged),
             Err(e) => {
                 let message = e.user_message();
                 let code = e.diagnostic_code().to_string();
@@ -1687,7 +1774,7 @@ impl Inner {
                 let valid = reader.source_catalog_count(&source.id).unwrap_or(0) > 0;
                 if valid { reader.get_setting(&key).ok().flatten().and_then(|s| SourceHttpCache::parse(&s)).filter(|s| s.signature == signature) } else { None }
             };
-            let http = sync::client_for(&effective, &self.net_cfg, &hosts);
+            let http = sync::client_for(&effective, &self.job_net(format!("fetch:{}", source.id), Inner::lists_on_hold), &hosts);
             match http.fetch_m3u_catalog_conditional(&effective, previous.as_ref().map(|p| &p.meta), cancel)
                 .map_err(|e| RuntimeError::from_net_cancelable(e, cancel))? {
                 iptv_net::ConditionalM3uCatalog::NotModified => {
@@ -1711,7 +1798,8 @@ impl Inner {
                 }
             }
         }
-        let fetched = sync::fetch_catalog(&effective, &self.secrets, &self.net_cfg, &hosts, cancel)?;
+        let net = self.job_net(format!("fetch:{}", source.id), Inner::lists_on_hold);
+        let fetched = sync::fetch_catalog(&effective, &self.secrets, &net, &hosts, cancel)?;
         if cancel.load(Ordering::Relaxed) { return Err(RuntimeError::Cancelled); }
         self.store_fetched(source, fetched, cancel)
     }
@@ -1807,7 +1895,7 @@ impl Inner {
             reader.sources().unwrap_or_default()
         };
         // Mesmo cliente, user agent e política de redirecionamento do download do guia.
-        let mut http = iptv_net::HttpClient::new(&sources, self.net_cfg.clone());
+        let mut http = iptv_net::HttpClient::new(&sources, self.job_net(format!("epg-probe:{}", source.id), Inner::epg_on_hold));
         if let Ok(parsed) = url::Url::parse(url) {
             if let Some(host) = parsed.host_str() { http.allow_host(host); }
         }

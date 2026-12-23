@@ -38,13 +38,15 @@ impl Engine {
                 self.refresh_epg();
                 Ok(undef())
             }
+            // a página só chama quando nada toca nem grava
             "epg_refresh_if_stale" => {
+                self.rt.release_playback_hold();
                 self.refresh_epg_if_stale();
                 Ok(undef())
             }
-            // durante a reprodução: cancela os downloads do guia e adia os próximos por alguns segundos
+            // antes e durante a reprodução ou gravação: derruba os downloads de fundo e adia os próximos
             "epg_hold" => {
-                self.cancel_epg_refreshes();
+                self.rt.hold_for_playback(5);
                 Ok(undef())
             }
             "epg_channel_binding" => self.web_epg_binding(&arg_str(a, 0)),

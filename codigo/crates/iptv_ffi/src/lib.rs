@@ -2011,10 +2011,7 @@ impl Engine {
 
     pub fn cancel_epg_refreshes(&self) {
         self.rt.hold_epg_maintenance(5);
-        let sources = self.rt.read(|st| st.epg_sources().unwrap_or_default());
-        for source in sources { self.rt.cancel(&format!("epg-src:{}", source.id)); }
-        let playlists = self.rt.read(|st| st.sources().unwrap_or_default());
-        for source in playlists { self.rt.cancel(&format!("epg-probe:{}", source.id)); }
+        self.rt.abort_background(&["epg-src:", "epg-probe:", "epg"]);
     }
 
     /// Importa um XMLTV (texto ou gzip) enviado como bytes. Devolve os programas gravados.

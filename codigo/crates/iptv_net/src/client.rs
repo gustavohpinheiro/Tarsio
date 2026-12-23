@@ -24,6 +24,41 @@ use crate::error::{map_io, map_ureq, NetError};
 const MAX_BODY: u64 = 512 * 1024 * 1024;
 const MAX_REDIRECTS: u32 = 5;
 
+/// Grupo de conexões que podem ser derrubadas de fora, mesmo com o pedido parado à espera de cabeçalhos ou de corpo:
+/// fecha os soquetes na hora, e clientes criados depois já nascem encerrados.
+#[derive(Default)]
+pub struct AbortGroup {
+    state: std::sync::Mutex<(bool, Vec<ureq::Agent>)>,
+}
+
+impl AbortGroup {
+    pub fn abort(&self) {
+        let agents = {
+            let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.0 = true;
+            std::mem::take(&mut state.1)
+        };
+        for agent in agents {
+            agent.shutdown();
+        }
+    }
+
+    fn register(&self, agent: &ureq::Agent) {
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.0 {
+            agent.clone().shutdown();
+        } else {
+            state.1.push(agent.clone());
+        }
+    }
+}
+
+impl std::fmt::Debug for AbortGroup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AbortGroup")
+    }
+}
+
 /// Configuração do cliente.
 #[derive(Debug, Clone)]
 pub struct NetConfig {
@@ -43,6 +78,8 @@ pub struct NetConfig {
     pub user_agent: String,
     /// DNS usado em todas as conexões (compartilhado: trocar o modo vale para todos os clientes).
     pub dns: DnsHandle,
+    /// Trabalho de fundo que a reprodução pode interromper: os clientes criados com o grupo entram nele.
+    pub abort: Option<Arc<AbortGroup>>,
 }
 
 impl Default for NetConfig {
@@ -55,6 +92,7 @@ impl Default for NetConfig {
             max_decoded: DecodedLimits::default(),
             user_agent: "iptv-player/0.1".to_string(),
             dns: DnsHandle::default(),
+            abort: None,
         }
     }
 }
@@ -214,6 +252,9 @@ impl HttpClient {
             ureq::unversioned::transport::DefaultConnector::default(),
             ConfigurableResolver::new(cfg.dns.clone()),
         );
+        if let Some(group) = &cfg.abort {
+            group.register(&agent);
+        }
         Self {
             agent,
             policy: NetPolicy::from_sources(sources),
