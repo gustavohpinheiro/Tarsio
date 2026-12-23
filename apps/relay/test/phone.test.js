@@ -419,3 +419,38 @@ it('labels Back and places it right under the arrows, with a round OK', () => {
   expect(page).toMatch(/<\/div>\n<button class="back" data-key="back"[^\n]*<span data-i18n="back"><\/span><\/button>\n<div class="keys">/);
   expect(page).toContain('justify-self:center;width:80px;height:80px');
 });
+
+it('holds the send button until the TV answers, then offers the remote', async () => {
+  const ctx = await load();
+  await open(ctx);
+  ctx.element('sent').hidden = true;
+  const button = ctx.element('sendM3u');
+  button.id = 'sendM3u';
+  ctx.element('m3u').value = 'https://example.invalid/list.m3u';
+  button.onclick();
+  expect(button.disabled).toBe(true);
+  expect(button.textContent).toBe('Sending…');
+  const tv = await ctx.tv();
+  for (const frame of await tv.encrypt({ type: 'ack', of: 'source', ok: true })) ctx.sockets[0].onmessage({ data: frame });
+  await vi.waitFor(() => expect(button.disabled).toBe(false));
+  expect(button.textContent).toBe('Send playlist');
+  expect(ctx.element('sent').hidden).toBe(false);
+  ctx.element('goRemote').onclick();
+  expect(ctx.element('remotePane').hidden).toBe(false);
+});
+
+it('gives the send button back after 15 seconds or when the link drops', async () => {
+  const ctx = await load();
+  await open(ctx);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const button = ctx.element('sendM3u');
+  button.id = 'sendM3u';
+  ctx.element('m3u').value = 'https://example.invalid/list.m3u';
+  button.onclick();
+  vi.advanceTimersByTime(15000);
+  expect(button.disabled).toBe(false);
+  button.onclick();
+  ctx.sockets[0].readyState = 3;
+  ctx.sockets[0].onclose({ code: 1006, reason: '' });
+  expect(button.textContent).toBe('Send playlist');
+});

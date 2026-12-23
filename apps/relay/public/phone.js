@@ -17,7 +17,7 @@ const words = {
     notConnected: 'Não conectado', needUrl: 'Informe uma URL M3U', tooFast: 'Muitos comandos; aguarde um instante.',
     typeTitle: 'Digitar na TV', textLabel: 'Texto para o campo selecionado na TV', sendText: 'Enviar texto',
     textHint: 'Na TV, abra a busca ou selecione um campo de texto antes de enviar.',
-    sourceTitle: 'Cadastrar lista', m3uLabel: 'URL ou conteúdo M3U', m3uUrlLabel: 'URL M3U', sendM3u: 'Enviar lista',
+    sourceTitle: 'Cadastrar lista', m3uLabel: 'URL ou conteúdo M3U', m3uUrlLabel: 'URL M3U', sending: 'Enviando…', goRemote: 'Ir para o controle', sendM3u: 'Enviar lista',
     urlLabel: 'Endereço do servidor', userLabel: 'Usuário', passwordLabel: 'Senha', sendXtream: 'Enviar lista', forgetAsk: 'Esquecer esta TV? Você vai precisar ler o QR de novo.', forgetNo: 'Cancelar', forgetYes: 'Esquecer', forget: 'Esquecer aparelho',
     up: 'Cima', down: 'Baixo', left: 'Esquerda', right: 'Direita', ok: 'OK', back: 'Voltar', play_pause: 'Reproduzir ou pausar',
     rw: 'Retroceder', ff: 'Avançar', ch_up: 'Canal +', ch_down: 'Canal −',
@@ -46,7 +46,7 @@ const words = {
     notConnected: 'Not connected', needUrl: 'Enter an M3U URL', tooFast: 'Too many commands; wait a moment.',
     typeTitle: 'Type on the TV', textLabel: 'Text for the field selected on the TV', sendText: 'Send text',
     textHint: 'On the TV, open search or select a text field before sending.',
-    sourceTitle: 'Add playlist', m3uLabel: 'M3U URL or content', m3uUrlLabel: 'M3U URL', sendM3u: 'Send playlist',
+    sourceTitle: 'Add playlist', m3uLabel: 'M3U URL or content', m3uUrlLabel: 'M3U URL', sending: 'Sending…', goRemote: 'Go to the remote', sendM3u: 'Send playlist',
     urlLabel: 'Server address', userLabel: 'Username', passwordLabel: 'Password', sendXtream: 'Send playlist', forgetAsk: 'Forget this TV? You will need to scan the QR again.', forgetNo: 'Cancel', forgetYes: 'Forget', forget: 'Forget device',
     up: 'Up', down: 'Down', left: 'Left', right: 'Right', ok: 'OK', back: 'Back', play_pause: 'Play or pause',
     rw: 'Rewind', ff: 'Fast forward', ch_up: 'Channel +', ch_down: 'Channel −',
@@ -75,7 +75,7 @@ const words = {
     notConnected: 'Sin conexión', needUrl: 'Introduce una URL M3U', tooFast: 'Demasiados comandos; espera un momento.',
     typeTitle: 'Escribir en la TV', textLabel: 'Texto para el campo seleccionado en la TV', sendText: 'Enviar texto',
     textHint: 'En la TV, abre la búsqueda o selecciona un campo de texto antes de enviar.',
-    sourceTitle: 'Añadir lista', m3uLabel: 'URL o contenido M3U', m3uUrlLabel: 'URL M3U', sendM3u: 'Enviar lista',
+    sourceTitle: 'Añadir lista', m3uLabel: 'URL o contenido M3U', m3uUrlLabel: 'URL M3U', sending: 'Enviando…', goRemote: 'Ir al control', sendM3u: 'Enviar lista',
     urlLabel: 'Dirección del servidor', userLabel: 'Usuario', passwordLabel: 'Contraseña', sendXtream: 'Enviar lista', forgetAsk: '¿Olvidar esta TV? Tendrás que escanear el QR otra vez.', forgetNo: 'Cancelar', forgetYes: 'Olvidar', forget: 'Olvidar dispositivo',
     up: 'Arriba', down: 'Abajo', left: 'Izquierda', right: 'Derecha', ok: 'OK', back: 'Volver', play_pause: 'Reproducir o pausar',
     rw: 'Retroceder', ff: 'Avanzar', ch_up: 'Canal +', ch_down: 'Canal −',
@@ -106,10 +106,26 @@ function detectLang() {
 let lang = detectLang(), t = words[lang];
 const TEXT_IDS = ['subtitle', 'viewRemote', 'viewList', 'typeTitle', 'textLabel', 'sendText', 'textHint', 'sourceTitle', 'urlLabel', 'userLabel', 'passwordLabel', 'sendXtream',
   'sendM3u', 'tabFile', 'fileLabel', 'fileHint', 'sendFile', 'nopairTitle', 'nopair1', 'nopair2', 'nopair3',
-  'accountTitle', 'accModeLabel', 'accOptLogin', 'accOptCreate', 'accUserLabel', 'accPassLabel', 'accDeviceLabel', 'sendAccount', 'forget', 'forgetAsk', 'forgetNo', 'forgetYes'];
+  'accountTitle', 'accModeLabel', 'accOptLogin', 'accOptCreate', 'accUserLabel', 'accPassLabel', 'accDeviceLabel', 'sendAccount', 'forget', 'forgetAsk', 'forgetNo', 'forgetYes', 'goRemote'];
 let current = { key: '', kind: 'wait', help: '' };
+// The button that sent something stays off until the TV answers, the link drops or this long passes.
+const SENDING_MS = 15000;
+let sending = null, sendingTimer;
+function startSending(button) {
+  stopSending(); $('sent').hidden = true;
+  sending = button; button.textContent = t.sending; button.disabled = true;
+  sendingTimer = setTimeout(stopSending, SENDING_MS);
+}
+function stopSending() {
+  clearTimeout(sendingTimer);
+  if (!sending) return;
+  sending.textContent = t[sending.id]; sending.disabled = !(ws && ws.readyState === WebSocket.OPEN);
+  sending = null;
+}
 function paint() {
   for (const id of TEXT_IDS) { const el = $(id); if (el) el.textContent = t[id]; }
+  if (sending) sending.textContent = t.sending;
+  if (!$('sent').hidden) $('sentText').textContent = t['source.ok'];
   const m3uLabel = $('m3uLabel'); if (m3uLabel) m3uLabel.textContent = pair && !pair.upload ? t.m3uUrlLabel : t.m3uLabel;
   document.querySelectorAll('[data-i18n]').forEach(el => { el.textContent = t[el.dataset.i18n]; });
   document.querySelectorAll('[data-i18n-label]').forEach(el => el.setAttribute('aria-label', t[el.dataset.i18nLabel]));
@@ -213,7 +229,7 @@ function connect() {
   };
   socket.onclose = e => {
     if (ws !== socket) return;
-    clearInterval(timer); clearTimeout(awaiting); link(false); pendingText = null;
+    clearInterval(timer); clearTimeout(awaiting); stopSending(); link(false); pendingText = null;
     if (e.code === 1008 && (e.reason === 'Revoked' || e.reason === 'Expired')) { stopped = true; pair = null; localStorage.removeItem(STORE); unpaired('expired', 'expiredHelp'); return; }
     if (!stopped && !document.hidden) { status('disconnected', 'err', unanswered ? 'unknown' : 'lostHelp'); retry = setTimeout(connect, delay); delay = Math.min(delay * 2, 30000); }
   };
@@ -222,6 +238,8 @@ function connect() {
 function acknowledged(message) {
   if (!message || message.type !== 'ack' || (message.of !== 'text' && message.of !== 'source' && message.of !== 'account')) return;
   settle();
+  if (message.of !== 'text') stopSending();
+  if (message.of === 'source') { $('sent').hidden = message.ok !== true; $('sentText').textContent = message.ok === true ? t['source.ok'] : ''; }
   const key = message.of + '.' + (message.ok === true ? 'ok' : String(message.reason || ''));
   status(t[key] ? key : message.of + '.invalid', message.ok === true ? 'ok' : 'err');
   // The TV has the list: do not keep provider credentials on the screen.
@@ -274,7 +292,8 @@ function send(message, key = false) {
     }
     // The answer is only due once the last frame left; a big playlist may take longer than the deadline to send.
     if (!key && unanswered) { clearTimeout(awaiting); awaiting = setTimeout(() => help('noAnswer'), 15000); }
-  }).catch(() => { if (!stopped && ws === activeWs) status('disconnected', 'err', unanswered ? 'unknown' : 'lostHelp'); }).then(() => { queued--; });
+  }).catch(() => { stopSending(); if (!stopped && ws === activeWs) status('disconnected', 'err', unanswered ? 'unknown' : 'lostHelp'); }).then(() => { queued--; });
+  return true;
 }
 // Holding an arrow repeats it, slowly enough to stay within the per-minute budget.
 const ARROWS = new Set(['up', 'down', 'left', 'right']), REPEAT_DELAY_MS = 400, REPEAT_EVERY_MS = 600;
@@ -298,7 +317,7 @@ globalThis.addEventListener?.('blur', stopHold);
 const sendText = () => send({ type: 'text', text: $('text').value });
 $('sendText').onclick = sendText;
 $('text').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); sendText(); } });
-$('sendM3u').onclick = () => { const value = $('m3u').value.trim(); if (!value || (!pair?.upload && !/^https?:\/\//i.test(value))) { status('needUrl', 'err'); return; } send({ type: 'source', kind: 'm3u', value }); };
+$('sendM3u').onclick = () => { const value = $('m3u').value.trim(); if (!value || (!pair?.upload && !/^https?:\/\//i.test(value))) { status('needUrl', 'err'); return; } if (send({ type: 'source', kind: 'm3u', value })) startSending($('sendM3u')); };
 const MAX_FILE = 3 * 1024 * 1024;
 $('sendFile').onclick = async () => {
   const file = $('file').files?.[0];
@@ -306,19 +325,21 @@ $('sendFile').onclick = async () => {
   if (file.size > MAX_FILE) { status('bigFile', 'err'); return; }
   const value = (await file.text()).replace(/^\uFEFF/, '');
   if (!value.trimStart().startsWith('#EXTM3U')) { status('badFile', 'err'); return; }
-  send({ type: 'source', kind: 'm3u', value });
+  if (send({ type: 'source', kind: 'm3u', value })) startSending($('sendFile'));
 };
 function pickView(view) { showView(view === 'remote'); if (pair) { pair.view = view; save(); } }
 $('viewRemote').onclick = () => pickView('remote');
 $('viewList').onclick = () => pickView('list');
+$('goRemote').onclick = () => pickView('remote');
 const PANES = { tabM3u: 'paneM3u', tabXtream: 'paneXtream', tabFile: 'paneFile' };
 for (const tab of Object.keys(PANES)) $(tab).onclick = () => {
+  $('sent').hidden = true;
   for (const [id, pane] of Object.entries(PANES)) { $(id).setAttribute('aria-pressed', String(id === tab)); $(pane).hidden = id !== tab; }
 };
 $('sendXtream').onclick = () => {
   const url = $('url').value.trim(), username = $('username').value, password = $('password').value;
   if (!url || !username || !password) { status('needXtream', 'err'); return; }
-  send({ type: 'source', kind: 'xtream', url, username, password });
+  if (send({ type: 'source', kind: 'xtream', url, username, password })) startSending($('sendXtream'));
 };
 if ($('sendAccount')) $('sendAccount').onclick = () => {
   const op = ($('accOp')?.value === 'create') ? 'create' : 'login';
@@ -326,7 +347,7 @@ if ($('sendAccount')) $('sendAccount').onclick = () => {
   const password = $('accPass')?.value || '';
   const deviceName = ($('accDevice')?.value || '').trim();
   if (!username || !password || (op === 'create' && !deviceName)) { status('needAccountFields', 'err'); return; }
-  send({ type: 'account', op, username, password, ...(deviceName ? { deviceName } : {}) });
+  if (send({ type: 'account', op, username, password, ...(deviceName ? { deviceName } : {}) })) startSending($('sendAccount'));
 };
 // Forgetting means scanning the QR on the TV again, so it takes a second tap.
 function askForget(asking) { $('forgetBox').hidden = !asking; $('forget').hidden = asking; }
