@@ -100,8 +100,8 @@ export class LiveScreen extends MainScreen {
       rowH: 76,
       viewportH: 748,
       showPosition: true,
-      render: (el, it) => {
-        el.className = 'vcell row focusable';
+      render: (el, it, i) => {
+        el.className = this.channelRowClass(i);
         el.textContent = '';
         if (!it) return;
         el.appendChild(h('span', { class: 'num', text: it.n ? String(it.n) : '' }));
@@ -337,14 +337,22 @@ export class LiveScreen extends MainScreen {
   private markCategory(): void {
     const name = this.cats.find((c) => c.id === this.catId)?.name;
     this.catTitle.textContent = name ? `${tr('nav.live')}  ·  ${name}` : tr('nav.live');
-    this.catView.refreshVisible();
+    this.catView.el.querySelectorAll<HTMLElement>('[data-i]').forEach((cell) => cell.classList.toggle('current', this.cats[Number(cell.getAttribute('data-i'))]?.id === this.catId));
+  }
+
+  /** O canal em foco é o da prévia, mas o foco visível está em outro lugar. */
+  private previewElsewhere(): boolean {
+    return this.sub === 'epg_pick' || (this.sub === 'channels' && this.zone !== 'content');
+  }
+
+  private channelRowClass(i: number): string {
+    return 'vcell row focusable' + (i === this.chView?.focusIndex && this.previewElsewhere() ? ' current' : '');
   }
 
   /** O canal da prévia continua marcado quando o foco vai para outro lugar. */
   private markPreviewed(): void {
     this.previewedRow?.classList.remove('current');
-    const elsewhere = this.sub === 'epg_pick' || (this.sub === 'channels' && this.zone !== 'content');
-    this.previewedRow = elsewhere ? this.chView.el.querySelector(`[data-i="${this.chView.focusIndex}"]`) : null;
+    this.previewedRow = this.previewElsewhere() ? this.chView.el.querySelector(`[data-i="${this.chView.focusIndex}"]`) : null;
     this.previewedRow?.classList.add('current');
   }
 
