@@ -67,13 +67,9 @@ impl WindowStage {
     }
 
     fn client_size(&self) -> Option<(u32, u32)> {
-        let mut last = self.size.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(Ok(size)) = self.window().map(|w| w.inner_size()) {
-            if size.width > 0 && size.height > 0 {
-                *last = (size.width, size.height);
-            }
-        }
-        (last.0 > 0).then_some(*last)
+        remember_size(&self.size, || {
+            self.window().and_then(|w| w.inner_size().ok()).map(|s| (s.width, s.height))
+        })
     }
 
     /// Follows the window size: the backdrop covers it and the video keeps its place on the stage.
@@ -83,11 +79,26 @@ impl WindowStage {
         };
         let (width, height) = (f64::from(client_width), f64::from(client_height));
         surface::place(plane.backdrop, 0, 0, client_width as i32, client_height as i32);
-        if let Some(rect) = *self.rect.lock().unwrap_or_else(|e| e.into_inner()) {
+        // copied out: no lock is held while windows move
+        let rect = *self.rect.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rect) = rect {
             let (x, y, w, h) = layout::from_stage(rect, width, height);
             surface::place(plane.video, x, y, w, h);
         }
     }
+}
+
+/// The size `read` reports, or the last real one (a minimized window reports zero).
+///
+/// `read` asks the window thread and waits for it, and that thread takes `last` when the window is
+/// resized: the lock is only taken after the answer, or both would wait for each other forever.
+fn remember_size(last: &Mutex<(u32, u32)>, read: impl FnOnce() -> Option<(u32, u32)>) -> Option<(u32, u32)> {
+    let current = read().filter(|(width, height)| *width > 0 && *height > 0);
+    let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(size) = current {
+        *last = size;
+    }
+    (last.0 > 0).then_some(*last)
 }
 
 impl Stage for WindowStage {
@@ -573,6 +584,18 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_is_asked_for_its_size_without_a_lock_held() {
+        let last = Mutex::new((0, 0));
+        let read = || {
+            assert!(last.try_lock().is_ok(), "the window thread would deadlock on this lock");
+            Some((800, 600))
+        };
+        assert_eq!(remember_size(&last, read), Some((800, 600)));
+        assert_eq!(remember_size(&last, || Some((0, 0))), Some((800, 600)));
+        assert_eq!(remember_size(&Mutex::new((0, 0)), || None), None);
+    }
 
     #[test]
     fn module_scripts_become_classic() {
