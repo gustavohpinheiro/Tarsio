@@ -78,7 +78,12 @@ impl Engine {
         let Ok(source_id) = self.active_source() else { return (0, 0) };
         self.rt.read(|st| {
             let channels = st.epg_sources().unwrap_or_default().iter().filter(|source| source.enabled).map(|source| source.channel_count).sum();
-            let matched = self.cached_bindings_for(st, &source_id, unix_now()).map_or(0, |bindings| bindings.len() as u64);
+            // chamado a cada retrato: conta no banco; só compara aqui o que nunca foi comparado
+            let matched = if st.epg_match_pending(&source_id).unwrap_or(false) {
+                self.cached_bindings_for(st, &source_id, unix_now()).map_or(0, |bindings| bindings.len() as u64)
+            } else {
+                st.epg_binding_count(&source_id).unwrap_or(0)
+            };
             (channels, matched)
         })
     }

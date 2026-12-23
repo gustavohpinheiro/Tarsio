@@ -1071,10 +1071,17 @@ impl Store {
         now: i64,
     ) -> Result<HashMap<String, ChannelBinding>> {
         let cached = self.cached_epg_bindings(source_id)?;
-        if !cached.is_empty() || !self.has_any_epg_source_programmes()? {
+        if !cached.is_empty() || !self.epg_match_pending(source_id)? {
             return Ok(cached);
         }
         self.compute_epg_bindings(source_id, now)
+    }
+
+    /// Se os canais da lista ainda não foram comparados com o guia. Depois de comparados, o
+    /// resultado vazio vale como qualquer outro: guia e lista refazem o cache quando mudam.
+    pub fn epg_match_pending(&self, source_id: &str) -> Result<bool> {
+        let scanned: bool = self.conn.query_row("SELECT EXISTS (SELECT 1 FROM epg_channel_scans WHERE source_id = ?1)", [source_id], |row| row.get(0))?;
+        Ok(!scanned && self.has_any_epg_source_programmes()?)
     }
 
     pub fn epg_candidates(
