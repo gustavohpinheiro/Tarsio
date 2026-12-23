@@ -21,6 +21,11 @@ use serde::{Deserialize, Serialize};
 /// Descrições longas são cortadas para poupar memória em TVs.
 const MAX_DESC_CHARS: usize = 240;
 
+/// Programmes one guide source may keep on a TV. With the description cut at 240 characters a programme takes about
+/// 430 bytes of wasm memory (measured), so this is about 90 MB, and twice that while the previous guide is still
+/// loaded: what a 1 GB set can give. It still fits 2,500 channels with a programme an hour over the 78-hour window.
+const MAX_GUIDE_PROGRAMMES: u64 = 200_000;
+
 fn truncate_chars(s: &mut String, max_chars: usize) {
     if let Some((i, _)) = s.char_indices().nth(max_chars) {
         s.truncate(i);
@@ -240,14 +245,14 @@ impl GuideSourceJob {
     pub fn push(&mut self, bytes: &[u8]) -> Result<(), String> {
         let items = self.stream.as_mut().ok_or(epg_err::IMPORT_NOT_STARTED)?.push(bytes)
             .map_err(map_xmltv_err)?;
-        for item in items { self.accept(item); }
+        for item in items { self.accept(item)?; }
         Ok(())
     }
 
     pub fn end_stream(&mut self) -> Result<(), String> {
         let (items, incomplete) = self.stream.as_mut().ok_or(epg_err::IMPORT_NOT_STARTED)?.finish()
             .map_err(map_xmltv_err)?;
-        for item in items { self.accept(item); }
+        for item in items { self.accept(item)?; }
         self.incomplete = incomplete;
         self.stream = None;
         self.phase = 1;
@@ -258,8 +263,8 @@ impl GuideSourceJob {
     pub fn adopt_page(&mut self, json: &str) -> Result<(), String> {
         let page: Vec<GuidePageItem> = serde_json::from_str(json).map_err(|_| epg_err::INVALID_XML.to_string())?;
         for entry in page {
-            self.accept(XmltvItem::Channel(iptv_core::xmltv::XmltvChannel { id: entry.channel.id, display_names: entry.channel.display_names, icon: None }));
-            for programme in entry.programmes { self.accept(XmltvItem::Programme(programme)); }
+            self.accept(XmltvItem::Channel(iptv_core::xmltv::XmltvChannel { id: entry.channel.id, display_names: entry.channel.display_names, icon: None }))?;
+            for programme in entry.programmes { self.accept(XmltvItem::Programme(programme))?; }
         }
         Ok(())
     }
@@ -268,13 +273,15 @@ impl GuideSourceJob {
         self.stream = None; self.phase = 1; self.pos = 0;
     }
 
-    fn accept(&mut self, item: XmltvItem) {
+    fn accept(&mut self, item: XmltvItem) -> Result<(), String> {
         match item {
             XmltvItem::Channel(ch) => self.channels.push(EpgChannel::from(&ch)),
             XmltvItem::Programme(mut p) => {
                 self.programmes += 1;
-                if p.stop <= p.start { self.skipped_invalid += 1; return; }
-                if (self.has_from && p.stop <= self.eff_from) || (self.has_to && p.start >= self.eff_to) { return; }
+                if p.stop <= p.start { self.skipped_invalid += 1; return Ok(()); }
+                if (self.has_from && p.stop <= self.eff_from) || (self.has_to && p.start >= self.eff_to) { return Ok(()); }
+                // refused whole, never cut short: the guide already loaded stays
+                if self.kept >= MAX_GUIDE_PROGRAMMES { return Err(format!("{}: more than {MAX_GUIDE_PROGRAMMES} programmes", epg_err::TOO_LARGE)); }
                 if let Some(d) = p.desc.as_mut() { truncate_chars(d, MAX_DESC_CHARS); }
                 self.kept += 1;
                 use std::collections::hash_map::Entry;
@@ -284,6 +291,7 @@ impl GuideSourceJob {
                 }
             }
         }
+        Ok(())
     }
 
     pub fn step(&mut self, limit: usize) -> Result<bool, String> {
@@ -292,7 +300,7 @@ impl GuideSourceJob {
             0 => {
                 for _ in 0..limit {
                     match self.reader.as_mut().ok_or(epg_err::IMPORT_NOT_STARTED)?.next() {
-                        Some(Ok(item)) => self.accept(item),
+                        Some(Ok(item)) => self.accept(item)?,
                         None => {
                             self.pos = 0;
                             self.phase = 1;
@@ -1074,4 +1082,29 @@ pub fn normalize_error_code(err: &str) -> String {
             .to_string();
     }
     trimmed.to_string()
+}
+
+#[cfg(test)]
+mod cap_tests {
+    use super::*;
+
+    fn programme(index: usize) -> XmltvItem {
+        let start = 1_000 + index as i64 * 60;
+        XmltvItem::Programme(Programme { channel_id: format!("c{}", index % 100), start, stop: start + 60,
+            title: "t".into(), desc: None, category: None })
+    }
+
+    #[test]
+    fn a_guide_larger_than_a_tv_can_hold_is_refused() {
+        let mut job = GuideSourceJob::new_stream("s".into(), 0, 0, 0, 0).unwrap();
+        for index in 0..MAX_GUIDE_PROGRAMMES as usize { job.accept(programme(index)).unwrap(); }
+        let error = job.accept(programme(MAX_GUIDE_PROGRAMMES as usize)).unwrap_err();
+        assert!(error.starts_with(epg_err::TOO_LARGE), "{error}");
+    }
+
+    #[test]
+    fn the_limit_applies_to_what_is_kept_not_to_what_is_read() {
+        let mut job = GuideSourceJob::new_stream("s".into(), 10_000_000_000, 0, 0, 0).unwrap();
+        for index in 0..=MAX_GUIDE_PROGRAMMES as usize { job.accept(programme(index)).unwrap(); }
+    }
 }

@@ -58,6 +58,8 @@ export interface EpgManagerDeps {
  * Coordena múltiplas fontes de EPG (auto/manual), importação em fatias sem bloquear a TV,
  * remoção de grades redundantes de menor prioridade, índice temático de 6h e lista de desejos.
  */
+const isCatalogChange = (error: unknown): boolean => /epg_catalog_changed/.test(error instanceof Error ? error.message : String(error));
+
 export class EpgManager {
   private serial: Promise<void> = Promise.resolve();
   private refreshing = new Set<string>();
@@ -688,22 +690,29 @@ export class EpgManager {
     }
   }
 
-  /** Grava o manifesto (a janela passa a existir), adota na interface e recasa contra o catálogo ATUAL. */
-  private async publishWindow(id: string, generated: WindowManifest, previous: WindowManifest | null, signal: AbortSignal): Promise<void> {
+  /** Adota na interface, só então grava o manifesto (a janela passa a existir) e recasa contra o catálogo ATUAL. */
+  private async publishWindow(id: string, generated: WindowManifest, previous: WindowManifest | null): Promise<void> {
     const pageKeys = (m: WindowManifest) => Array.from({ length: m.pages }, (_, i) => windowPageKey(id, m.generation, i));
-    if (!this.sources().some(s => s.id === id)) {
-      for (const key of pageKeys(generated)) void this.d.blobs.delete(key);
-      return;
-    }
-    await this.d.blobs.put(this.windowKey(id), enc.encode(JSON.stringify(generated)), signal);
-    if (previous && previous.generation !== generated.generation) for (const key of pageKeys(previous)) void this.d.blobs.delete(key);
-    try { await this.d.blobs.delete(`epg:${id}`); } catch { /* limpeza posterior */ }
+    const discard = () => { for (const key of pageKeys(generated)) void this.d.blobs.delete(key); };
+    if (!this.sources().some(s => s.id === id)) { discard(); return; }
     await this.enqueue(async () => {
       // O download já vale: catálogo ou configuração que mudaram no meio só pedem novo casamento, nunca descartam a janela.
+      let stale: unknown;
       if (this.sources().some(s => s.id === id && s.enabled)) {
-        try { await this.adoptWindow(id, generated); }
-        catch (error) { if (!/epg_catalog_changed/.test(error instanceof Error ? error.message : String(error))) throw error; await this.adoptWindow(id, generated); }
+        try {
+          try { await this.adoptWindow(id, generated); }
+          catch (error) { if (!isCatalogChange(error)) throw error; await this.adoptWindow(id, generated); }
+        } catch (error) {
+          // Janela que esta página não consegue carregar não vira a guardada: a anterior continua valendo.
+          if (!isCatalogChange(error)) { discard(); throw error; }
+          stale = error;
+        }
       }
+      if (!this.sources().some(s => s.id === id)) { discard(); return; }
+      await this.d.blobs.put(this.windowKey(id), enc.encode(JSON.stringify(generated)));
+      if (previous && previous.generation !== generated.generation) for (const key of pageKeys(previous)) void this.d.blobs.delete(key);
+      try { await this.d.blobs.delete(`epg:${id}`); } catch { /* limpeza posterior */ }
+      if (stale) throw stale;
       await this.rematchSliced(false);
     });
   }
@@ -765,7 +774,7 @@ export class EpgManager {
     if (!Number.isSafeInteger(result.pages) || (result.pages as number) < 0) throw new Error('resultado de guia inválido');
     // Guia vazio (`<tv></tv>`) não substitui uma janela boa: mantém a anterior e a validação antiga.
     if ((result.stats?.epg_channels ?? 0) === 0 && manifest && hadProgrammes) return { unchanged: true, meta: result.meta, received: 0 };
-    await this.publishWindow(id, { generation, pages: result.pages as number }, manifest, signal);
+    await this.publishWindow(id, { generation, pages: result.pages as number }, manifest);
     return result;
   }
 

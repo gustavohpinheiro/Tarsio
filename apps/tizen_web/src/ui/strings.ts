@@ -824,7 +824,7 @@ const S: Record<string, Row> = {
   'epg.warn_incomplete': ['Guia incompleto: foram importados os dados disponíveis.', 'Incomplete guide: available data was imported.', 'Guía incompleta: se importaron los datos disponibles.'],
   'epg.err_catalog_changed': ['O catálogo mudou durante a importação do guia.', 'The catalogue changed while importing the guide.', 'El catálogo cambió durante la importación de la guía.'],
   'epg.err_invalid_xml': ['O arquivo XMLTV está inválido ou corrompido.', 'The XMLTV guide file is invalid or corrupted.', 'El archivo XMLTV no es válido o está dañado.'],
-  'epg.err_too_large': ['O guia descomprimido passa do limite permitido (arquivo malicioso ou corrompido).', 'The decompressed guide exceeds the allowed limit (malicious or corrupted file).', 'La guía descomprimida supera el límite permitido (archivo malicioso o dañado).'],
+  'epg.err_too_large': ['O guia é grande demais para este aparelho; o guia anterior continua valendo.', 'The guide is too large for this device; the previous guide is kept.', 'La guía es demasiado grande para este dispositivo; se mantiene la guía anterior.'],
   'epg.err_io': ['Falha ao ler os dados da guia de programação.', 'Failed to read programme guide data.', 'Error al leer los datos de la guía.'],
   'cloud_backup.title': ['Backup na nuvem', 'Cloud backup', 'Copia en la nube'],
   'cloud_backup.now': ['Fazer backup agora', 'Back up now', 'Hacer copia ahora'],
