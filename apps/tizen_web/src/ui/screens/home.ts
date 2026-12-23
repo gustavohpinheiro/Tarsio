@@ -28,7 +28,7 @@ import { removeContinue, removeRecentLive } from '../history';
 // duas fileiras inteiras cabem abaixo do destaque (BLOCK_H também vale para `.rail-block` no CSS)
 const CARD_W = 152;
 const IMG_H = 228;
-const CARD_H = IMG_H + 64;
+const CARD_H = IMG_H + 72;
 const GAP = 20;
 const BLOCK_H = 40 + CARD_H + 24 + 10;
 const RAIL_W = 1544;
