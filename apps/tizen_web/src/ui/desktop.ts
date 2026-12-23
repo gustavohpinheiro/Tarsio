@@ -208,6 +208,11 @@ export interface PlayerControls {
   keepVisible(): void;
 }
 
+/** O controle não fica com o foco depois do mouse: as teclas voltam a ser do player. */
+export function releaseAfterUse(control: Pick<HTMLElement, 'addEventListener' | 'blur'>): void {
+  for (const type of ['pointerup', 'pointercancel', 'change']) control.addEventListener(type, () => control.blur());
+}
+
 /** Volume, tela cheia e barra de tempo arrastável (a busca só sai ao soltar). */
 export function decoratePlayer(p: PlayerControls): void {
   const volume = document.createElement('label');
@@ -225,6 +230,7 @@ export function decoratePlayer(p: PlayerControls): void {
     const now = current();
     if (now !== null) slider.value = String(Math.round(now));
   });
+  releaseAfterUse(slider);
   volume.addEventListener('click', (e) => e.stopPropagation());
   const full = document.createElement('button');
   full.type = 'button';

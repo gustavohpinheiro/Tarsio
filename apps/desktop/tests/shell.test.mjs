@@ -62,6 +62,12 @@ test('F and M are shortcuts only while the page does not expect text', () => {
   }
 });
 
+test('the volume slider does not hold the shortcuts', () => {
+  const shell = load();
+  const target = { tagName: 'INPUT', type: 'range' };
+  for (const key of ['f', 'm', '-']) assert.equal(shell.dispatch('keydown', { key, target }), true, key);
+});
+
 test('without a menu, Ctrl+O and Ctrl+Q still work, even from a text field', () => {
   const shell = load();
   assert.equal(shell.dispatch('keydown', { key: 'o', ctrlKey: true, target: { tagName: 'INPUT' } }), true);

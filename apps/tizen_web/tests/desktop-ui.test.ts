@@ -3,7 +3,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FULLSCREEN } from '../src/player/adapter';
-import { DESKTOP_STRINGS } from '../src/ui/desktop';
+import { DESKTOP_STRINGS, releaseAfterUse } from '../src/ui/desktop';
 import { isDesktopUi, shellCall } from '../src/ui/desktopmode';
 import { LiveScreen } from '../src/ui/screens/live';
 import { applyStage } from '../src/ui/layout';
@@ -20,6 +20,14 @@ describe('interface de computador', () => {
     setLang('pt-BR');
     FULLSCREEN.w = 1920;
     FULLSCREEN.h = 1080;
+  });
+
+  it('o controle de volume solta o foco depois do mouse', () => {
+    const control = Object.assign(new EventTarget(), { blur: vi.fn() });
+    releaseAfterUse(control as unknown as HTMLElement);
+    control.dispatchEvent(new Event('pointerup'));
+    control.dispatchEvent(new Event('change'));
+    expect(control.blur).toHaveBeenCalledTimes(2);
   });
 
   it('só vale com a marca da casca', () => {

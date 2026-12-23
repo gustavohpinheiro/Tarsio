@@ -67,7 +67,9 @@
   }
   // a text field has the focus, or the page takes typed letters (search, catalog, dialogs)
   function typing(target) {
-    if (!!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return true;
+    // a slider (the volume) is not a text field: the shortcuts keep working after using it
+    var field = !!target && (target.tagName === 'INPUT' ? target.type !== 'range' : target.tagName === 'TEXTAREA' || target.isContentEditable);
+    if (field) return true;
     return !!window.__tnTextExpected && window.__tnTextExpected() === true;
   }
 
