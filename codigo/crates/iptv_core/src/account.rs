@@ -665,7 +665,7 @@ pub struct DrawerDeletion {
 /// Tira marcas vencidas e repetidas (vale a mais nova) e aplica o teto.
 pub fn prune_deletions(marks: &mut Vec<DrawerDeletion>, now_secs: i64) {
     marks.retain(|m| !m.id.is_empty() && now_secs.saturating_sub(m.at) < DELETION_TTL_SECS);
-    marks.sort_by(|a, b| b.at.cmp(&a.at));
+    marks.sort_by_key(|m| std::cmp::Reverse(m.at));
     let mut seen = HashSet::new();
     marks.retain(|m| seen.insert((m.kind == DeletionKind::Profile, m.id.clone())));
     marks.truncate(MAX_DELETIONS);
