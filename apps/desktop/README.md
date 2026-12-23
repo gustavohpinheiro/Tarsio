@@ -89,6 +89,10 @@ The relay does not accept the computer app's origin yet. To allow it, add `'http
 
 ## libmpv
 
+The **`.dmg` must not be published** yet: the sources of the Homebrew libraries inside it have to be attached too, and no
+script collects them. In the Windows bundle most commits are a best estimate, `amf-headers` and `angle-headers` carry
+headers only, and `subrandr` comes with its Rust crates.
+
 Before publishing the Windows packages, attach their sources: `python scripts/libmpv_sources.py bundle <folder>` (the
 workflow also produces it). If the download ever disappears, set `TARSIO_LIBMPV_ARCHIVE` to the archived copy of the
 `.7z` in that folder. The licence texts are installed next to the program and listed in *Settings* > *About*.

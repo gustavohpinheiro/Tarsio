@@ -6,6 +6,9 @@
     python libmpv_sources.py lock   <build-log> [<cache>]   # once per libmpv update: writes the lock file
     python libmpv_sources.py bundle <folder>    [<cache>]   # downloads everything into <folder>
 
+`amf-headers` and `angle-headers` carry only the headers and licence, the part that is compiled in;
+`subrandr` comes with its Rust crates (needs cargo).
+
 `lock` needs the log of the x86_64 job of the build (GitHub Actions of the builder, public while it
 is kept). `bundle` needs only git and the network: each source is fetched by commit id, which git
 verifies, and `SHA256SUMS.txt` covers the files produced. Attach the folder to the release.
@@ -20,6 +23,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import urllib.request
 from pathlib import Path
@@ -40,6 +44,9 @@ BUILDER = {
     "time": "2026-12-10T00:10:00Z",
 }
 NAMED_IN_FILES = {"mpv": "afd386480c", "ffmpeg": "a08586ab6"}
+ESTIMATE = "best estimate: head of the branch when the build ran"
+# components written in Rust: their crates come from crates.io at build time, as their Cargo.lock says
+RUST = {"subrandr"}
 # only their headers take part in the build; the rest of these repositories is large binaries
 HEADERS_ONLY = {"amf-headers": ["LICENSE.txt", "amf/public/include"], "angle-headers": ["LICENSE", "include"]}
 # chosen by cmake variables in the recipes
@@ -59,10 +66,20 @@ def sha256(path: Path, algorithm: str = "sha256") -> str:
 
 
 def download(url: str, target: Path) -> None:
-    if not target.is_file():
-        request = urllib.request.Request(url, headers={"User-Agent": "source-bundle"})
-        with urllib.request.urlopen(request, timeout=120) as response, target.open("wb") as handle:
+    """Downloads to a temporary name: an interrupted transfer leaves nothing behind."""
+    if target.is_file():
+        return
+    request = urllib.request.Request(url, headers={"User-Agent": "source-bundle"})
+    partial = target.with_name(target.name + ".partial")
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response, partial.open("wb") as handle:
             shutil.copyfileobj(response, handle)
+            expected = response.headers.get("Content-Length")
+        if expected is not None and partial.stat().st_size != int(expected):
+            raise OSError(f"incomplete download of {target.name}")
+        partial.replace(target)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 def recipe(packages: Path, name: str) -> dict | None:
@@ -155,7 +172,7 @@ def lock(log: Path, cache: Path) -> None:
             commit, how = updates[(url.removesuffix(".git").lower(), short)], "build log"
         else:
             commit = run("git", "rev-list", "-1", f"--before={BUILDER['time']}", ref, cwd=folder)
-            how = "head of the branch at build time (inferred)"
+            how = ESTIMATE
         commit = run("git", "rev-parse", f"{commit}^{{commit}}", cwd=folder)
         print(f"{name} {commit[:12]} {how}", file=sys.stderr)
         entry = {"name": name, "git": url, "branch": short, "commit": commit, "how": how}
@@ -214,6 +231,17 @@ def submodule_archives(folder: Path, name: str, wanted: list[str] | None, out: P
         partial.replace(target)
 
 
+def vendor_crates(tree: Path, label: str, out: Path) -> None:
+    """The crates the Rust component was built with (`cargo vendor`, pinned by its `Cargo.lock`)."""
+    run("git", "checkout", "--quiet", "FETCH_HEAD", cwd=tree)
+    run("cargo", "vendor", "--locked", "--versioned-dirs", "vendor", cwd=tree)
+    target = out / f"{label}--rust-crates.tar.gz"
+    partial = target.with_name(target.name + ".partial")
+    with tarfile.open(partial, "w:gz", compresslevel=6) as archive:
+        archive.add(tree / "vendor", arcname=f"{label}-vendor")
+    partial.replace(target)
+
+
 def bundle(out: Path, cache: Path) -> int:
     data = json.loads(LOCK.read_text(encoding="utf-8"))
     out.mkdir(parents=True, exist_ok=True)
@@ -235,13 +263,15 @@ def bundle(out: Path, cache: Path) -> int:
                 continue
             label = f"{item['name']}-{item['commit'][:12]}"
             target = out / f"{label}.tar.gz"
-            done = cache / "done" / label
+            done = out / ".done" / label
             if target.is_file() and done.is_file():
                 continue
             tree = cache / "trees" / label
             fetch_commit(item["git"], item["commit"], tree)
             archive(tree, label, target, HEADERS_ONLY.get(item["name"], []))
             submodule_archives(tree, item["name"], item.get("submodules"), out)
+            if item["name"] in RUST:
+                vendor_crates(tree, label, out)
             done.parent.mkdir(parents=True, exist_ok=True)
             done.touch()
             remove(tree)

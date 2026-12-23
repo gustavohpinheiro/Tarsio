@@ -52,9 +52,13 @@ const archive = join(vendor, build.file);
 writeFileSync(archive, data);
 // the tar shipped with Windows (libarchive) reads 7z
 const tar = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe');
-execFileSync(tar, ['-xf', archive, '-C', work]);
-copyFileSync(join(work, 'libmpv-2.dll'), dll);
-rmSync(work, { recursive: true, force: true });
-rmSync(archive);
+try {
+  execFileSync(tar, ['-xf', archive, '-C', work]);
+  copyFileSync(join(work, 'libmpv-2.dll'), dll);
+} finally {
+  // never leave a half unpacked copy or the archive behind
+  rmSync(work, { recursive: true, force: true });
+  rmSync(archive, { force: true });
+}
 writeFileSync(stamp, build.sha256 + '\n');
 console.log('fetch-libmpv: vendor/libmpv-2.dll ready');

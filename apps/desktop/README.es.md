@@ -90,6 +90,10 @@ y `'tarsio://localhost'` a `TV_ORIGINS` en `apps/relay/src/index.js` y en `apps/
 
 ## libmpv
 
+El **`.dmg` todavía no puede publicarse**: hay que adjuntar también el código de las bibliotecas de Homebrew que van
+dentro, y ningún script lo reúne. En el paquete de fuentes de Windows la mayoría de los commits son una mejor
+estimación, `amf-headers` y `angle-headers` llevan solo las cabeceras, y `subrandr` va con sus crates de Rust.
+
 Antes de publicar los paquetes de Windows, adjunte el código fuente: `python scripts/libmpv_sources.py bundle <carpeta>`
 (el workflow también lo genera). Si la descarga desaparece, apunte `TARSIO_LIBMPV_ARCHIVE` a la copia archivada del
 `.7z` de esa carpeta. Los textos de licencia se instalan junto al programa y se citan en *Ajustes* > *Acerca de*.

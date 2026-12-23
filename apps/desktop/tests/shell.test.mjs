@@ -117,3 +117,8 @@ test('the workflow keeps no credentials and only runs by hand', () => {
   assert.ok(!/^\s+(push|pull_request|schedule):/m.test(workflow));
   for (const use of workflow.match(/uses: \S+/g)) assert.match(use, /@[0-9a-f]{40}$/);
 });
+
+test('the source bundle script (Python tests)', () => {
+  const python = process.platform === 'win32' ? 'python' : 'python3';
+  execFileSync(python, ['-B', fileURLToPath(new URL('./test_libmpv_sources.py', import.meta.url))], { stdio: 'pipe' });
+});

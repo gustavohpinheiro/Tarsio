@@ -81,97 +81,98 @@ libmpv sources: the Windows packages ship `libmpv-2.dll` from
 <https://github.com/shinchiro/mpv-winbuild-cmake/releases> (listed on <https://mpv.io/installation/>; version and
 SHA-256 pinned in `apps/desktop/scripts/fetch-libmpv.mjs`). `apps/desktop/scripts/libmpv_sources.py bundle <folder>`
 downloads that package, the build scripts that produced it and the sources of the components below, to be attached to
-every release that carries the packages (GPL section 6). Commits marked as inferred are the head of the branch when the
-build ran, because the builder publishes no list of them. Toolchain run-time libraries (mingw-w64, LLVM) are not
+every release that carries the packages (GPL section 6). The builder publishes no list of commits: those marked as a
+best estimate were taken from the head of the branch when the build ran, and may differ from what was compiled. From
+`amf-headers` and `angle-headers` the bundle takes the headers and licence only; `subrandr` comes with its Rust crates. Toolchain run-time libraries (mingw-w64, LLVM) are not
 included. Linux packages use the distribution's libmpv.
 
 | Component | Source | Version or commit | How it is known |
 | --- | --- | --- | --- |
-| amf-headers | https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git | `57ee0cfb0e1a` | head of the branch at build time (inferred) |
+| amf-headers | https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git | `57ee0cfb0e1a` | best estimate: head of the branch when the build ran |
 | angle-headers | https://github.com/google/angle.git | `3de623bf6ddc` | build log |
 | aom | https://aomedia.googlesource.com/aom | `d273e34f9275` | build log |
 | avisynth-headers | https://github.com/AviSynth/AviSynthPlus.git | `1e1ccaedb824` | build log |
-| brotli | https://github.com/google/brotli.git | `717514a67b3f` | head of the branch at build time (inferred) |
-| bzip2 | https://gitlab.com/bzip2/bzip2.git | `66c46b8c9436` | head of the branch at build time (inferred) |
-| c-ares | https://github.com/c-ares/c-ares.git | `49f14a21b733` | head of the branch at build time (inferred) |
-| curl | https://github.com/curl/curl.git | `b3ade9c1f7ba` | head of the branch at build time (inferred) |
+| brotli | https://github.com/google/brotli.git | `717514a67b3f` | best estimate: head of the branch when the build ran |
+| bzip2 | https://gitlab.com/bzip2/bzip2.git | `66c46b8c9436` | best estimate: head of the branch when the build ran |
+| c-ares | https://github.com/c-ares/c-ares.git | `49f14a21b733` | best estimate: head of the branch when the build ran |
+| curl | https://github.com/curl/curl.git | `b3ade9c1f7ba` | best estimate: head of the branch when the build ran |
 | dav1d | https://code.videolan.org/videolan/dav1d.git | `12da134eb39c` | build log |
-| davs2 | https://github.com/saindriches/davs2.git | `f50435051b72` | head of the branch at build time (inferred) |
-| fast_float | https://github.com/fastfloat/fast_float.git | `7b546290044a` | head of the branch at build time (inferred) |
+| davs2 | https://github.com/saindriches/davs2.git | `f50435051b72` | best estimate: head of the branch when the build ran |
+| fast_float | https://github.com/fastfloat/fast_float.git | `7b546290044a` | best estimate: head of the branch when the build ran |
 | ffmpeg | https://github.com/FFmpeg/FFmpeg.git | `a08586ab6154` | named by the build files |
 | fontconfig | https://gitlab.freedesktop.org/fontconfig/fontconfig.git | `8da0109bda74` | build log |
-| freetype2 | https://github.com/freetype/freetype.git | `cee8c45a74cc` | head of the branch at build time (inferred) |
-| fribidi | https://github.com/fribidi/fribidi.git | `15393e4937aa` | head of the branch at build time (inferred) |
-| glad | https://github.com/Dav1dde/glad.git | `77b3de37c6ab` | head of the branch at build time (inferred) |
-| glslang | https://github.com/KhronosGroup/glslang.git | `bdf00b727b3a` | head of the branch at build time (inferred) |
-| graphengine | https://github.com/sekrit-twc/graphengine.git | `b23cbce403f0` | head of the branch at build time (inferred) |
-| harfbuzz | https://github.com/harfbuzz/harfbuzz.git | `455633725467` | head of the branch at build time (inferred) |
+| freetype2 | https://github.com/freetype/freetype.git | `cee8c45a74cc` | best estimate: head of the branch when the build ran |
+| fribidi | https://github.com/fribidi/fribidi.git | `15393e4937aa` | best estimate: head of the branch when the build ran |
+| glad | https://github.com/Dav1dde/glad.git | `77b3de37c6ab` | best estimate: head of the branch when the build ran |
+| glslang | https://github.com/KhronosGroup/glslang.git | `bdf00b727b3a` | best estimate: head of the branch when the build ran |
+| graphengine | https://github.com/sekrit-twc/graphengine.git | `b23cbce403f0` | best estimate: head of the branch when the build ran |
+| harfbuzz | https://github.com/harfbuzz/harfbuzz.git | `455633725467` | best estimate: head of the branch when the build ran |
 | highway | https://github.com/google/highway.git | `d5b54ec1c429` | build log |
-| lame | https://gitlab.com/shinchiro/lame.git | `9a5b35c430a2` | head of the branch at build time (inferred) |
-| lcms2 | https://github.com/mm2/Little-CMS.git | `5fc56f3e9890` | head of the branch at build time (inferred) |
-| libarchive | https://github.com/libarchive/libarchive.git | `457e28f7e1b1` | head of the branch at build time (inferred) |
+| lame | https://gitlab.com/shinchiro/lame.git | `9a5b35c430a2` | best estimate: head of the branch when the build ran |
+| lcms2 | https://github.com/mm2/Little-CMS.git | `5fc56f3e9890` | best estimate: head of the branch when the build ran |
+| libarchive | https://github.com/libarchive/libarchive.git | `457e28f7e1b1` | best estimate: head of the branch when the build ran |
 | libaribcaption | https://github.com/xqq/libaribcaption.git | `f1fb3be467da` | build log |
-| libass | https://github.com/libass/libass.git | `49f9be0be47a` | head of the branch at build time (inferred) |
-| libbluray | https://code.videolan.org/videolan/libbluray.git | `c0aaaab21501` | head of the branch at build time (inferred) |
-| libbs2b | https://github.com/alexmarsev/libbs2b.git | `5ca2d59888df` | head of the branch at build time (inferred) |
-| libdvdcss | https://code.videolan.org/videolan/libdvdcss.git | `811ce97a1d4d` | head of the branch at build time (inferred) |
-| libdvdnav | https://code.videolan.org/videolan/libdvdnav.git | `8147ccd35e5a` | head of the branch at build time (inferred) |
-| libdvdread | https://code.videolan.org/videolan/libdvdread.git | `7055e82edce2` | head of the branch at build time (inferred) |
+| libass | https://github.com/libass/libass.git | `49f9be0be47a` | best estimate: head of the branch when the build ran |
+| libbluray | https://code.videolan.org/videolan/libbluray.git | `c0aaaab21501` | best estimate: head of the branch when the build ran |
+| libbs2b | https://github.com/alexmarsev/libbs2b.git | `5ca2d59888df` | best estimate: head of the branch when the build ran |
+| libdvdcss | https://code.videolan.org/videolan/libdvdcss.git | `811ce97a1d4d` | best estimate: head of the branch when the build ran |
+| libdvdnav | https://code.videolan.org/videolan/libdvdnav.git | `8147ccd35e5a` | best estimate: head of the branch when the build ran |
+| libdvdread | https://code.videolan.org/videolan/libdvdread.git | `7055e82edce2` | best estimate: head of the branch when the build ran |
 | libiconv | https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.19.1.tar.gz | `libiconv-1.19.1.tar.gz` | pinned by the build |
-| libjpeg | https://github.com/libjpeg-turbo/libjpeg-turbo.git | `4b393201fb3e` | head of the branch at build time (inferred) |
-| libjxl | https://github.com/libjxl/libjxl.git | `00f73b0d59f8` | head of the branch at build time (inferred) |
-| libmodplug | https://github.com/Konstanty/libmodplug.git | `fb58b798b5a5` | head of the branch at build time (inferred) |
-| libmysofa | https://github.com/hoene/libmysofa.git | `648eed03472e` | head of the branch at build time (inferred) |
+| libjpeg | https://github.com/libjpeg-turbo/libjpeg-turbo.git | `4b393201fb3e` | best estimate: head of the branch when the build ran |
+| libjxl | https://github.com/libjxl/libjxl.git | `00f73b0d59f8` | best estimate: head of the branch when the build ran |
+| libmodplug | https://github.com/Konstanty/libmodplug.git | `fb58b798b5a5` | best estimate: head of the branch when the build ran |
+| libmysofa | https://github.com/hoene/libmysofa.git | `648eed03472e` | best estimate: head of the branch when the build ran |
 | libopenmpt | https://lib.openmpt.org/files/libopenmpt/src/libopenmpt-0.8.10+release.autotools.tar.gz | `libopenmpt-0.8.10+release.autotools.tar.gz` | pinned by the build |
 | libplacebo | https://github.com/haasn/libplacebo.git | `bd819969bc5d` | build log |
-| libpng | https://github.com/glennrp/libpng.git | `0fdef309cc33` | head of the branch at build time (inferred) |
-| libpsl | https://github.com/rockdaboot/libpsl.git | `06ea770deae1` | head of the branch at build time (inferred) |
-| libsamplerate | https://github.com/libsndfile/libsamplerate.git | `0844c208f683` | head of the branch at build time (inferred) |
-| libsdl2 | https://github.com/libsdl-org/SDL.git | `0000a4b07a9c` | head of the branch at build time (inferred) |
-| libsixel | https://github.com/saitoha/libsixel.git | `c6df738c808e` | head of the branch at build time (inferred) |
-| libsoxr | https://gitlab.com/shinchiro/soxr.git | `945b592b7047` | head of the branch at build time (inferred) |
+| libpng | https://github.com/glennrp/libpng.git | `0fdef309cc33` | best estimate: head of the branch when the build ran |
+| libpsl | https://github.com/rockdaboot/libpsl.git | `06ea770deae1` | best estimate: head of the branch when the build ran |
+| libsamplerate | https://github.com/libsndfile/libsamplerate.git | `0844c208f683` | best estimate: head of the branch when the build ran |
+| libsdl2 | https://github.com/libsdl-org/SDL.git | `0000a4b07a9c` | best estimate: head of the branch when the build ran |
+| libsixel | https://github.com/saitoha/libsixel.git | `c6df738c808e` | best estimate: head of the branch when the build ran |
+| libsoxr | https://gitlab.com/shinchiro/soxr.git | `945b592b7047` | best estimate: head of the branch when the build ran |
 | libsrt | https://github.com/Haivision/srt.git | `90afa5a8ea76` | build log |
 | libssh | https://gitlab.com/libssh/libssh-mirror.git | `a97f9d899f2f` | build log |
-| libudfread | https://code.videolan.org/videolan/libudfread.git | `b0bc6957e7e0` | head of the branch at build time (inferred) |
-| libunibreak | https://github.com/adah1972/libunibreak.git | `9266fa15190e` | head of the branch at build time (inferred) |
+| libudfread | https://code.videolan.org/videolan/libudfread.git | `b0bc6957e7e0` | best estimate: head of the branch when the build ran |
+| libunibreak | https://github.com/adah1972/libunibreak.git | `9266fa15190e` | best estimate: head of the branch when the build ran |
 | libva | https://github.com/intel/libva.git | `20c92c8a306e` | build log |
-| libvpl | https://github.com/intel/libvpl.git | `ec718e8ede85` | head of the branch at build time (inferred) |
-| libvpx | https://chromium.googlesource.com/webm/libvpx.git | `ae5ba64a703f` | head of the branch at build time (inferred) |
+| libvpl | https://github.com/intel/libvpl.git | `ec718e8ede85` | best estimate: head of the branch when the build ran |
+| libvpx | https://chromium.googlesource.com/webm/libvpx.git | `ae5ba64a703f` | best estimate: head of the branch when the build ran |
 | libwebp | https://chromium.googlesource.com/webm/libwebp.git | `c0eab7b9f578` | build log |
-| libxml2 | https://github.com/GNOME/libxml2.git | `9efd021b6b7a` | head of the branch at build time (inferred) |
-| libzimg | https://github.com/sekrit-twc/zimg.git | `9806db428022` | head of the branch at build time (inferred) |
-| libzvbi | https://github.com/zapping-vbi/zvbi.git | `dba629b8878a` | head of the branch at build time (inferred) |
-| luajit | https://github.com/openresty/luajit2.git | `9138a5dfce02` | head of the branch at build time (inferred) |
+| libxml2 | https://github.com/GNOME/libxml2.git | `9efd021b6b7a` | best estimate: head of the branch when the build ran |
+| libzimg | https://github.com/sekrit-twc/zimg.git | `9806db428022` | best estimate: head of the branch when the build ran |
+| libzvbi | https://github.com/zapping-vbi/zvbi.git | `dba629b8878a` | best estimate: head of the branch when the build ran |
+| luajit | https://github.com/openresty/luajit2.git | `9138a5dfce02` | best estimate: head of the branch when the build ran |
 | lzo | https://www.oberhumer.com/opensource/lzo/download/lzo-2.10.tar.gz | `lzo-2.10.tar.gz` | pinned by the build |
 | mpv | https://github.com/mpv-player/mpv.git | `afd386480c27` | named by the build files |
-| mujs | https://codeberg.org/ccxvii/mujs.git | `a968144dcf35` | head of the branch at build time (inferred) |
-| nghttp2 | https://github.com/nghttp2/nghttp2.git | `fd17d89cddec` | head of the branch at build time (inferred) |
-| nghttp3 | https://github.com/ngtcp2/nghttp3.git | `54f1ffe44fa0` | head of the branch at build time (inferred) |
+| mujs | https://codeberg.org/ccxvii/mujs.git | `a968144dcf35` | best estimate: head of the branch when the build ran |
+| nghttp2 | https://github.com/nghttp2/nghttp2.git | `fd17d89cddec` | best estimate: head of the branch when the build ran |
+| nghttp3 | https://github.com/ngtcp2/nghttp3.git | `54f1ffe44fa0` | best estimate: head of the branch when the build ran |
 | ngtcp2 | https://github.com/ngtcp2/ngtcp2.git | `aabb7915d0b8` | build log |
-| nvcodec-headers | https://github.com/FFmpeg/nv-codec-headers.git | `f2053071ea93` | head of the branch at build time (inferred) |
-| ogg | https://github.com/xiph/ogg.git | `06a5e0262cdc` | head of the branch at build time (inferred) |
-| openal-soft | https://github.com/kcat/openal-soft.git | `da85e743df34` | head of the branch at build time (inferred) |
+| nvcodec-headers | https://github.com/FFmpeg/nv-codec-headers.git | `f2053071ea93` | best estimate: head of the branch when the build ran |
+| ogg | https://github.com/xiph/ogg.git | `06a5e0262cdc` | best estimate: head of the branch when the build ran |
+| openal-soft | https://github.com/kcat/openal-soft.git | `da85e743df34` | best estimate: head of the branch when the build ran |
 | openssl | https://github.com/openssl/openssl.git | `3733e3e5032c` | build log |
-| opus | https://github.com/xiph/opus.git | `2afd66161819` | head of the branch at build time (inferred) |
+| opus | https://github.com/xiph/opus.git | `2afd66161819` | best estimate: head of the branch when the build ran |
 | opus-dnn | https://media.xiph.org/opus/models/opus_data-8a07d57c4fce6fb30f23b3e0d264004e04f1d7b421f5392ef61543d021a439af.tar.gz | `opus_data-8a07d57c4fce6fb30f23b3e0d264004e04f1d7b421f5392ef61543d021a439af.tar.gz` | pinned by the build |
 | rubberband | https://github.com/breakfastquay/rubberband.git | `da48b9ac0961` | build log |
-| shaderc | https://github.com/google/shaderc.git | `337b018a12cd` | head of the branch at build time (inferred) |
-| speex | https://github.com/xiph/speex.git | `09b569d1b437` | head of the branch at build time (inferred) |
-| spirv-cross | https://github.com/KhronosGroup/SPIRV-Cross.git | `41c2648c7d1d` | head of the branch at build time (inferred) |
+| shaderc | https://github.com/google/shaderc.git | `337b018a12cd` | best estimate: head of the branch when the build ran |
+| speex | https://github.com/xiph/speex.git | `09b569d1b437` | best estimate: head of the branch when the build ran |
+| spirv-cross | https://github.com/KhronosGroup/SPIRV-Cross.git | `41c2648c7d1d` | best estimate: head of the branch when the build ran |
 | spirv-headers | https://github.com/KhronosGroup/SPIRV-Headers.git | `7944ae812232` | build log |
-| spirv-tools | https://github.com/KhronosGroup/SPIRV-Tools.git | `9c5bc9d91a93` | head of the branch at build time (inferred) |
-| subrandr | https://github.com/afishhh/subrandr.git | `76ac4d3f1b58` | head of the branch at build time (inferred) |
-| svtav1 | https://github.com/AOMediaCodec/SVT-AV1.git | `6e501d7c7e97` | head of the branch at build time (inferred) |
-| uavs3d | https://github.com/uavs3/uavs3d.git | `0e20d2c29185` | head of the branch at build time (inferred) |
-| uchardet | https://gitlab.freedesktop.org/uchardet/uchardet.git | `06029ec3340c` | head of the branch at build time (inferred) |
-| vapoursynth | https://github.com/vapoursynth/vapoursynth.git | `e70cd6319ec9` | head of the branch at build time (inferred) |
-| vorbis | https://github.com/xiph/vorbis.git | `1b75110b5a27` | head of the branch at build time (inferred) |
-| vulkan | https://github.com/KhronosGroup/Vulkan-Loader.git | `bf7b4584ba10` | head of the branch at build time (inferred) |
-| vulkan-header | https://github.com/KhronosGroup/Vulkan-Headers.git | `69adb3b9f65b` | head of the branch at build time (inferred) |
-| x264 | https://code.videolan.org/videolan/x264.git | `0480cb05fa18` | head of the branch at build time (inferred) |
+| spirv-tools | https://github.com/KhronosGroup/SPIRV-Tools.git | `9c5bc9d91a93` | best estimate: head of the branch when the build ran |
+| subrandr | https://github.com/afishhh/subrandr.git | `76ac4d3f1b58` | best estimate: head of the branch when the build ran |
+| svtav1 | https://github.com/AOMediaCodec/SVT-AV1.git | `6e501d7c7e97` | best estimate: head of the branch when the build ran |
+| uavs3d | https://github.com/uavs3/uavs3d.git | `0e20d2c29185` | best estimate: head of the branch when the build ran |
+| uchardet | https://gitlab.freedesktop.org/uchardet/uchardet.git | `06029ec3340c` | best estimate: head of the branch when the build ran |
+| vapoursynth | https://github.com/vapoursynth/vapoursynth.git | `e70cd6319ec9` | best estimate: head of the branch when the build ran |
+| vorbis | https://github.com/xiph/vorbis.git | `1b75110b5a27` | best estimate: head of the branch when the build ran |
+| vulkan | https://github.com/KhronosGroup/Vulkan-Loader.git | `bf7b4584ba10` | best estimate: head of the branch when the build ran |
+| vulkan-header | https://github.com/KhronosGroup/Vulkan-Headers.git | `69adb3b9f65b` | best estimate: head of the branch when the build ran |
+| x264 | https://code.videolan.org/videolan/x264.git | `0480cb05fa18` | best estimate: head of the branch when the build ran |
 | x265 | https://github.com/Multicorewareinc/x265.git | `758c734c479c` | build log |
-| xxhash | https://github.com/Cyan4973/xxHash.git | `2ec67caeb18e` | head of the branch at build time (inferred) |
-| xz | https://github.com/tukaani-project/xz.git | `59fe283691c0` | head of the branch at build time (inferred) |
+| xxhash | https://github.com/Cyan4973/xxHash.git | `2ec67caeb18e` | best estimate: head of the branch when the build ran |
+| xz | https://github.com/tukaani-project/xz.git | `59fe283691c0` | best estimate: head of the branch when the build ran |
 | zlib | https://github.com/zlib-ng/zlib-ng.git | `c8ca226d0a44` | build log |
 | zstd | https://github.com/meta/zstd.git | `ec54f30acf77` | build log |
 

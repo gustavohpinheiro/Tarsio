@@ -367,8 +367,9 @@ libmpv sources: the Windows packages ship `libmpv-2.dll` from
 <https://github.com/shinchiro/mpv-winbuild-cmake/releases> (listed on <https://mpv.io/installation/>; version and
 SHA-256 pinned in `apps/desktop/scripts/fetch-libmpv.mjs`). `apps/desktop/scripts/libmpv_sources.py bundle <folder>`
 downloads that package, the build scripts that produced it and the sources of the components below, to be attached to
-every release that carries the packages (GPL section 6). Commits marked as inferred are the head of the branch when the
-build ran, because the builder publishes no list of them. Toolchain run-time libraries (mingw-w64, LLVM) are not
+every release that carries the packages (GPL section 6). The builder publishes no list of commits: those marked as a
+best estimate were taken from the head of the branch when the build ran, and may differ from what was compiled. From
+`amf-headers` and `angle-headers` the bundle takes the headers and licence only; `subrandr` comes with its Rust crates. Toolchain run-time libraries (mingw-w64, LLVM) are not
 included. Linux packages use the distribution's libmpv.
 
 {libmpv_windows}

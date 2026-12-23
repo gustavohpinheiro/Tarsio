@@ -38,7 +38,7 @@
       "git": "https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git",
       "branch": "master",
       "commit": "57ee0cfb0e1a08d9041f77435653794c1b012be0",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "avisynth-headers",
@@ -53,35 +53,35 @@
       "git": "https://github.com/FFmpeg/nv-codec-headers.git",
       "branch": "master",
       "commit": "f2053071ea93137255b6dcf42e9b4c9e0965a44e",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "bzip2",
       "git": "https://gitlab.com/bzip2/bzip2.git",
       "branch": "master",
       "commit": "66c46b8c9436613fd81bc5d03f63a61933a4dcc3",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "lame",
       "git": "https://gitlab.com/shinchiro/lame.git",
       "branch": "master",
       "commit": "9a5b35c430a2e6d150d65a96c7d7acdd64962a8f",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "lcms2",
       "git": "https://github.com/mm2/Little-CMS.git",
       "branch": "master",
       "commit": "5fc56f3e989041e2e6d31cc6110839aa888ada5b",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "libjpeg",
       "git": "https://github.com/libjpeg-turbo/libjpeg-turbo.git",
       "branch": "main",
       "commit": "4b393201fb3e576ef401a903a5cceafa1a8e65c1",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "zlib",
@@ -110,7 +110,7 @@
       "git": "https://github.com/google/brotli.git",
       "branch": "master",
       "commit": "717514a67b3f8abf53365d4471a102a60fff8ef5",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "libssh",
@@ -131,21 +131,21 @@
       "git": "https://github.com/libass/libass.git",
       "branch": "master",
       "commit": "49f9be0be47a5fc9e0903a80b1e9b353f2b33f29",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "harfbuzz",
       "git": "https://github.com/harfbuzz/harfbuzz.git",
       "branch": "main",
       "commit": "455633725467978788ac9742984d4fa23675aa44",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "freetype2",
       "git": "https://github.com/freetype/freetype.git",
       "branch": "master",
       "commit": "cee8c45a74ccf249caad9d926d0d8f11e283f5c8",
-      "how": "head of the branch at build time (inferred)",
+      "how": "best estimate: head of the branch when the build ran",
       "submodules": []
     },
     {
@@ -153,14 +153,14 @@
       "git": "https://github.com/glennrp/libpng.git",
       "branch": "libpng18",
       "commit": "0fdef309cc33a24081943c2ae4096950426e0216",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "fribidi",
       "git": "https://github.com/fribidi/fribidi.git",
       "branch": "master",
       "commit": "15393e4937aa95bcf865d92143735746aeb654fa",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "libiconv",
@@ -179,21 +179,21 @@
       "git": "https://github.com/GNOME/libxml2.git",
       "branch": "master",
       "commit": "9efd021b6b7a7d8fba15386aadf83a5632725463",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "libunibreak",
       "git": "https://github.com/adah1972/libunibreak.git",
       "branch": "master",
       "commit": "9266fa15190eb2017476e6315b5176143a8f80b3",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "libbluray",
       "git": "https://code.videolan.org/videolan/libbluray.git",
       "branch": "master",
       "commit": "c0aaaab2150192aa329dd11c5531db545e5d902b",
-      "how": "head of the branch at build time (inferred)",
+      "how": "best estimate: head of the branch when the build ran",
       "submodules": []
     },
     {
@@ -201,56 +201,56 @@
       "git": "https://code.videolan.org/videolan/libudfread.git",
       "branch": "master",
       "commit": "b0bc6957e7e07d5f35391f210596d9eb71cffdd9",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "libdvdnav",
       "git": "https://code.videolan.org/videolan/libdvdnav.git",
       "branch": "master",
       "commit": "8147ccd35e5aae4afdd21171cf7b6b4d8f179d28",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "libdvdread",
       "git": "https://code.videolan.org/videolan/libdvdread.git",
       "branch": "master",
       "commit": "7055e82edce2a3dbe7f3403259b6c7886d555f12",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "libdvdcss",
       "git": "https://code.videolan.org/videolan/libdvdcss.git",
       "branch": "master",
       "commit": "811ce97a1d4d1c9d936f4b2707f533a9ef768251",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "libmodplug",
       "git": "https://github.com/Konstanty/libmodplug.git",
       "branch": "master",
       "commit": "fb58b798b5a5d53a0d9dd4024b058cf6b526ae80",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "libsoxr",
       "git": "https://gitlab.com/shinchiro/soxr.git",
       "branch": "master",
       "commit": "945b592b70470e29f917f4de89b4281fbbd540c0",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "libbs2b",
       "git": "https://github.com/alexmarsev/libbs2b.git",
       "branch": "master",
       "commit": "5ca2d59888df047f1e4b028e3a2fd5be8b5a7277",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "libvpx",
       "git": "https://chromium.googlesource.com/webm/libvpx.git",
       "branch": "main",
       "commit": "ae5ba64a703f7170b9f285615216de434ddaad48",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "libwebp",
@@ -264,7 +264,7 @@
       "git": "https://github.com/sekrit-twc/zimg.git",
       "branch": "master",
       "commit": "9806db428022893543121c94c7069263cd92a71a",
-      "how": "head of the branch at build time (inferred)",
+      "how": "best estimate: head of the branch when the build ran",
       "submodules": []
     },
     {
@@ -272,7 +272,7 @@
       "git": "https://github.com/sekrit-twc/graphengine.git",
       "branch": "master",
       "commit": "b23cbce403f019888f8328e7f69c028352e349d1",
-      "how": "head of the branch at build time (inferred)",
+      "how": "best estimate: head of the branch when the build ran",
       "submodules": []
     },
     {
@@ -280,14 +280,14 @@
       "git": "https://github.com/hoene/libmysofa.git",
       "branch": "main",
       "commit": "648eed03472e6720a1ea45d1a1f86c4efb569ff9",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "opus",
       "git": "https://github.com/xiph/opus.git",
       "branch": "main",
       "commit": "2afd6616181997fe1200c3640d6ee1dd0efca2e4",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "opus-dnn",
@@ -299,35 +299,35 @@
       "git": "https://github.com/xiph/speex.git",
       "branch": "main",
       "commit": "09b569d1b437e5edccf3406a38714ad795e46d38",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "ogg",
       "git": "https://github.com/xiph/ogg.git",
       "branch": "main",
       "commit": "06a5e0262cdc28aa4ae6797627a783b5010440f0",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "vorbis",
       "git": "https://github.com/xiph/vorbis.git",
       "branch": "main",
       "commit": "1b75110b5a2754ba1931d82dd83cb822b266a21d",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "x264",
       "git": "https://code.videolan.org/videolan/x264.git",
       "branch": "master",
       "commit": "0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "libvpl",
       "git": "https://github.com/intel/libvpl.git",
       "branch": "main",
       "commit": "ec718e8ede859f16d29c3cdeba3a3025031bc83d",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "libopenmpt",
@@ -339,28 +339,28 @@
       "git": "https://github.com/libsdl-org/SDL.git",
       "branch": "SDL2",
       "commit": "0000a4b07a9cf42ec8327bc2a5e466253a432b49",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "vulkan",
       "git": "https://github.com/KhronosGroup/Vulkan-Loader.git",
       "branch": "main",
       "commit": "bf7b4584ba10b662d1e45640313412a7dda7240e",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "vulkan-header",
       "git": "https://github.com/KhronosGroup/Vulkan-Headers.git",
       "branch": "main",
       "commit": "69adb3b9f65bd88e3b1794dc04dd3a9de660f13b",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "libjxl",
       "git": "https://github.com/libjxl/libjxl.git",
       "branch": "main",
       "commit": "00f73b0d59f82622dfe21cc8937e132bc0165cba",
-      "how": "head of the branch at build time (inferred)",
+      "how": "best estimate: head of the branch when the build ran",
       "submodules": []
     },
     {
@@ -383,14 +383,14 @@
       "git": "https://github.com/google/shaderc.git",
       "branch": "main",
       "commit": "337b018a12cd319f25b85f0237d5028b6e287205",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "glslang",
       "git": "https://github.com/KhronosGroup/glslang.git",
       "branch": "main",
       "commit": "bdf00b727b3a622573203bff0b6db503518905ad",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "spirv-headers",
@@ -404,42 +404,42 @@
       "git": "https://github.com/KhronosGroup/SPIRV-Tools.git",
       "branch": "main",
       "commit": "9c5bc9d91a93e80d07d5c175b2a69ebbe8d43db0",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "spirv-cross",
       "git": "https://github.com/KhronosGroup/SPIRV-Cross.git",
       "branch": "main",
       "commit": "41c2648c7d1d45b9c97922af2f6ad75e26802c29",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "glad",
       "git": "https://github.com/Dav1dde/glad.git",
       "branch": "glad2",
       "commit": "77b3de37c6ab0bb4ceec49927e1fc8b30634f7a6",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "fast_float",
       "git": "https://github.com/fastfloat/fast_float.git",
       "branch": "main",
       "commit": "7b546290044a3ad1f44ca7a36f42356048cc4f57",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "xxhash",
       "git": "https://github.com/Cyan4973/xxHash.git",
       "branch": "dev",
       "commit": "2ec67caeb18ec15ae60c0853174331089acddfc0",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "libzvbi",
       "git": "https://github.com/zapping-vbi/zvbi.git",
       "branch": "main",
       "commit": "dba629b8878a2c6b8717197636d1281fd7934f04",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "libaribcaption",
@@ -460,7 +460,7 @@
       "git": "https://github.com/AOMediaCodec/SVT-AV1.git",
       "branch": "main",
       "commit": "6e501d7c7e978349eeab45a5c1d43a226395cd5b",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "dav1d",
@@ -474,7 +474,7 @@
       "git": "https://github.com/vapoursynth/vapoursynth.git",
       "branch": "master",
       "commit": "e70cd6319ec988aa9786b799fc450fe933f6754d",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "rubberband",
@@ -488,7 +488,7 @@
       "git": "https://github.com/libsndfile/libsamplerate.git",
       "branch": "master",
       "commit": "0844c208f683527c08ea8a80acc13b398aa9c8bf",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "libva",
@@ -502,14 +502,14 @@
       "git": "https://github.com/kcat/openal-soft.git",
       "branch": "master",
       "commit": "da85e743df343c3a4c132905d2ff3bd4aa34b864",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "libarchive",
       "git": "https://github.com/libarchive/libarchive.git",
       "branch": "master",
       "commit": "457e28f7e1b1ab675a30c73bfc8f0204035bf05d",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "lzo",
@@ -521,63 +521,63 @@
       "git": "https://github.com/tukaani-project/xz.git",
       "branch": "master",
       "commit": "59fe283691c0d18793e3aad43cdf45ea700a3972",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "luajit",
       "git": "https://github.com/openresty/luajit2.git",
       "branch": "v2.1-agentzh",
       "commit": "9138a5dfce027b7596e82931b37c0176ec3813c4",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "uchardet",
       "git": "https://gitlab.freedesktop.org/uchardet/uchardet.git",
       "branch": "master",
       "commit": "06029ec3340cdf6bf9a6a537dafb3f39eda0560e",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "mujs",
       "git": "https://codeberg.org/ccxvii/mujs.git",
       "branch": "master",
       "commit": "a968144dcf3516635e3cb02d1849ccb4401d3668",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "subrandr",
       "git": "https://github.com/afishhh/subrandr.git",
       "branch": "master",
       "commit": "76ac4d3f1b589567d54a7e5a25d7813132760cf9",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "libsixel",
       "git": "https://github.com/saitoha/libsixel.git",
       "branch": "master",
       "commit": "c6df738c808e73d60ef641f9561c8158e3ec9543",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "curl",
       "git": "https://github.com/curl/curl.git",
       "branch": "master",
       "commit": "b3ade9c1f7baec0153d1e570a33fc5abfc9bbbf3",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "c-ares",
       "git": "https://github.com/c-ares/c-ares.git",
       "branch": "main",
       "commit": "49f14a21b73316c99f9eafdfd7d81290a9e51706",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "libpsl",
       "git": "https://github.com/rockdaboot/libpsl.git",
       "branch": "master",
       "commit": "06ea770deae17bb2bd4551d3390fe2ef53826a22",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "ngtcp2",
@@ -592,7 +592,7 @@
       "git": "https://github.com/nghttp2/nghttp2.git",
       "branch": "master",
       "commit": "fd17d89cddeca2afb2a81b796c930d1e30dd555f",
-      "how": "head of the branch at build time (inferred)",
+      "how": "best estimate: head of the branch when the build ran",
       "submodules": []
     },
     {
@@ -600,7 +600,7 @@
       "git": "https://github.com/ngtcp2/nghttp3.git",
       "branch": "main",
       "commit": "54f1ffe44fa050bcbb43051a7bba4fd7b1a22191",
-      "how": "head of the branch at build time (inferred)",
+      "how": "best estimate: head of the branch when the build ran",
       "submodules": [
         "lib/sfparse"
       ]
@@ -617,14 +617,14 @@
       "git": "https://github.com/saindriches/davs2.git",
       "branch": "master",
       "commit": "f50435051b72c168c2b566c544e27fcff71ba61a",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     },
     {
       "name": "uavs3d",
       "git": "https://github.com/uavs3/uavs3d.git",
       "branch": "master",
       "commit": "0e20d2c291853f196c68922a264bcd8471d75b68",
-      "how": "head of the branch at build time (inferred)"
+      "how": "best estimate: head of the branch when the build ran"
     }
   ]
 }

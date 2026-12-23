@@ -88,6 +88,10 @@ O retransmissor ainda não aceita a origem do app de computador. Para aceitar, a
 
 ## libmpv
 
+O **`.dmg` ainda não pode ser publicado**: é preciso anexar também os fontes das bibliotecas do Homebrew que vão dentro
+dele, e nenhum script os reúne. No pacote de fontes do Windows a maioria dos commits é uma melhor estimativa,
+`amf-headers` e `angle-headers` levam só os cabeçalhos, e o `subrandr` vai com os crates Rust.
+
 Antes de publicar os pacotes do Windows, anexe os fontes: `python scripts/libmpv_sources.py bundle <pasta>` (o
 workflow também os gera). Se o download sumir, aponte `TARSIO_LIBMPV_ARCHIVE` para a cópia arquivada do `.7z` dessa
 pasta. Os textos de licença são instalados junto do programa e citados em *Configurações* > *Sobre*.
