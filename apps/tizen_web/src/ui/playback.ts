@@ -45,6 +45,8 @@ export interface PlaybackDeps {
   isRecording?: (id: string) => boolean;
   onAspectChanged?: (mode: AspectMode) => void;
   onOpenLive?: (id: string) => void;
+  /** Antes de conectar ao provedor (inclusive prévia, troca e retomada): para os downloads de fundo. */
+  beforeStream?: () => void;
   /** Chamado antes de abrir qualquer reprodução fora de prévia (para avisos da conta). */
   onBeforeOpen?: (id: string, live: boolean) => void;
   /** Informação recente de conexões da conta do item (`max_connections` / `active_cons`). */
@@ -563,6 +565,7 @@ export class PlaybackController implements PlayerPort {
       this.d.onBeforeOpen?.(a.id, a.live);
       if (a.live) this.d.onOpenLive?.(a.id);
     }
+    this.d.beforeStream?.();
     this.d.onVideoVisibilityChanged?.(true);
     this.d.adapter.setRect(this.d.toScreen(a.rect));
     this.d.adapter.setAspect(this.aspect);

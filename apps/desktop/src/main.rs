@@ -179,6 +179,12 @@ impl Stage for WindowStage {
         let height = self.window().and_then(|w| w.current_monitor().ok().flatten()).map_or(0, |m| m.size().height);
         self.app.try_state::<Shell>()?.engine.hls_variant(url, user_agent, height, cancel)
     }
+
+    fn hold_background(&self) {
+        if let Some(shell) = self.app.try_state::<Shell>() {
+            shell.engine.web_call("epg_hold".to_string(), "[]".to_string());
+        }
+    }
 }
 
 /// Engine events the page has to know about, as in the Android shell.

@@ -72,6 +72,10 @@ class ThinWebShellActivity : WebShellActivity() {
         super.onDestroy()
     }
 
+    override fun holdNativeBackground() {
+        homeEngine?.webCall("epg_hold", "[]")
+    }
+
     override fun onWebReady(web: WebView) {
         val app = application as TarsioApp
         val engine = try {

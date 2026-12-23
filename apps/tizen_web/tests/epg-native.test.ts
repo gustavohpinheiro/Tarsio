@@ -38,6 +38,15 @@ describe('guia no casco fino', () => {
     await expect(epg.addSource('Guia', 'ftp://x')).rejects.toThrow('epg_invalid_url');
   });
 
+  it('cadastro durante reprodução ou gravação avisa que o guia fica para depois', async () => {
+    const source = { id: 'epg:1', name: 'Guia', url: 'http://h/guia.xml', enabled: true };
+    const deferred = vi.fn();
+    const epg = new EpgManager({ core: { raw: { epg_add_source: () => JSON.stringify([source]) } }, net: {}, store: {}, blobs: {}, nowSec: () => 0,
+      isPlaying: () => true, onUserDataChanged: () => {}, onDeferred: deferred, native: true } as unknown as EpgManagerDeps);
+    await epg.addSource('Guia', 'http://h/guia.xml');
+    expect(deferred).toHaveBeenCalledTimes(1);
+  });
+
   it('pede o que venceu quando está à toa e segura os downloads com vídeo tocando', async () => {
     let playing = false;
     const { epg, raw } = manager(() => playing);

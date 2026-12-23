@@ -37,6 +37,8 @@ pub trait Stage: Send + Sync {
     /// while it downloads (a few seconds at most, less once `cancel` is set) and leaves no
     /// connection open.
     fn hls_variant(&self, url: &str, user_agent: &str, cancel: &AtomicBool) -> Option<String>;
+    /// Closes the background downloads from the provider (guide, lists) before the stream connects.
+    fn hold_background(&self);
 }
 
 #[derive(Default)]
@@ -422,6 +424,7 @@ impl Player {
             return Ok(());
         }
         let mpv = self.engine()?;
+        self.stage.hold_background();
         // the previous stream goes first, and is gone before anything else connects
         let _ = mpv.command(&["stop"]);
         let idle = wait_idle(&mpv, IDLE_LIMIT);

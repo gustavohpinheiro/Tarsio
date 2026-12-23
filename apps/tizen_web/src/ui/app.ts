@@ -174,6 +174,7 @@ export class App implements Ctx {
   readonly cast = new CastClient(undefined, (n) => this.castNotice(n));
   private lastInteraction = performance.now();
   private autoRefreshTimer: number | undefined;
+  private readonly deferredLists = new Set<string>();
   private maintenanceRunning = false;
   private accessPreparing = false;
   private lightApplied: boolean | null = null;
@@ -377,7 +378,9 @@ export class App implements Ctx {
       onChange: () => this.onTmdbChange(),
       autoAllowed: () => this.core.snapshot().screen !== 'player' && !this.exec.isLoading() && !['loading', 'buffering', 'playing', 'paused'].includes(this.playback?.state ?? 'idle') && performance.now() - this.lastInteraction >= 180_000,
     });
+    // gravação sem assistir também ocupa a conexão do provedor
     const isPlayingNow = () =>
+      (this.recorder?.isBlockingPlayback() ?? false) ||
       this.core.snapshot().screen === 'player' ||
       ['loading', 'buffering', 'playing', 'paused'].includes(this.playback?.state ?? 'idle');
     this.epg = new EpgManager({
@@ -389,6 +392,7 @@ export class App implements Ctx {
       isPlaying: isPlayingNow,
       listEnabled: (id) => isListEnabled(this.core.raw, id),
       onUserDataChanged: () => this.persistUser(),
+      onDeferred: () => this.toast(tr('update.deferred')),
       onUpdated: () => {
         this.wishlist?.poll(true);
         this.refresh();
@@ -479,6 +483,7 @@ export class App implements Ctx {
       core,
       net: this.net,
       adapter,
+      beforeStream: () => this.epg.holdForPlayback(),
       onVideoVisibilityChanged: visible => document.body.classList.toggle('native-video-visible', isNativeVideo(adapter.name) && visible),
       ensureSeriesInfo: (id, signal) => this.loader.ensureSeriesInfo(id, signal),
       initialAspect: this.prefs().aspect,
@@ -547,6 +552,7 @@ export class App implements Ctx {
       isPlayerBusy: () => this.playback.providerBusy() || this.playback.isPreview(),
       isAppHidden: () => typeof document !== 'undefined' && !!document.hidden,
       playingChannelId: () => this.playback.currentId,
+      beforeConnect: () => this.epg.holdForPlayback(),
       stopPlayer: () => {
         this.playback.stopAll(true);
         if (this.core.snapshot().screen === 'player' && !this.localRecordingOpen) {
@@ -906,7 +912,7 @@ export class App implements Ctx {
     if (this.autoRefreshTimer) { clearTimeout(this.autoRefreshTimer); this.autoRefreshTimer = undefined; }
     const refreshStart = bootTime();
     const fetched = this.store.load<Record<string, number>>('fetched', {});
-    const playing = this.core.snapshot().screen === 'player' || ['loading', 'buffering', 'playing', 'paused'].includes(this.playback?.state ?? 'idle');
+    const playing = (this.recorder?.isBlockingPlayback() ?? false) || this.core.snapshot().screen === 'player' || ['loading', 'buffering', 'playing', 'paused'].includes(this.playback?.state ?? 'idle');
     const activity = playing ? (this.playback?.live === false ? 'vod' : 'live') : 'menu';
     const buffering = playing && !['playing', 'paused'].includes(this.playback?.state ?? 'idle');
     const idleMs = Math.max(0, performance.now() - this.lastInteraction);
@@ -1012,7 +1018,8 @@ export class App implements Ctx {
     if (fx.length) this.exec.execute(fx.filter((e) => e.type !== 'fetch_source'));
     const snap = this.core.snapshot();
     const playerOpen = snap.screen === 'player';
-    const playing = playerOpen || ['loading', 'buffering', 'playing', 'paused'].includes(this.playback?.state ?? 'idle');
+    const recording = this.recorder?.isBlockingPlayback() ?? false;
+    const playing = recording || playerOpen || ['loading', 'buffering', 'playing', 'paused'].includes(this.playback?.state ?? 'idle');
     if (playing) {
       this.imdb.interrupt();
       this.tmdb.interrupt();
@@ -1020,7 +1027,14 @@ export class App implements Ctx {
     }
     if (playing) this.announcements?.abort();
     else this.pollAnnouncements(snap);
-    if (!playing && this.wasWatching) this.autoRefresh(this.store.load<SourceRecord[]>('sources', []));
+    if (!playing && this.wasWatching) {
+      this.autoRefresh(this.store.load<SourceRecord[]>('sources', []));
+      this.epg.maintainNative();
+    }
+    if (!playing && this.deferredLists.size) {
+      for (const id of this.deferredLists) this.dispatch({ type: 'refresh_source', id });
+      this.deferredLists.clear();
+    }
     this.wasWatching = playing;
     if (playerOpen) {
       this.wishlist?.dismiss();
@@ -1202,8 +1216,19 @@ export class App implements Ctx {
       this.toast(String(e instanceof Error ? e.message : e));
       return;
     }
-    this.exec.execute(fx);
+    this.executeUnlessRecording(action, fx);
     this.refresh();
+  }
+
+  /** Durante a gravação sem assistir nenhuma lista é baixada: o pedido fica para quando ela terminar. */
+  private executeUnlessRecording(action: Record<string, unknown>, fx: Effect[]): void {
+    if (!(this.recorder?.isBlockingPlayback() ?? false)) { this.exec.execute(fx); return; }
+    if (action.type === 'refresh_source' || action.type === 'add_source') this.toast(tr('update.deferred'));
+    this.exec.execute(fx.filter((effect) => {
+      if (effect.type !== 'fetch_source') return true;
+      this.deferredLists.add((effect as unknown as { source: { id: string } }).source.id);
+      return false;
+    }));
   }
 
   applyEffects(effects: Effect[]): void {
@@ -2343,7 +2368,10 @@ export class App implements Ctx {
       if (!thin && password !== null) { const secrets = this.store.load<Secrets>('secrets', {}); secrets['src:' + id] = password; this.store.save('secrets', secrets); }
       if (!thin && upload !== null) await this.loader.storeUpload(id, new TextEncoder().encode(upload));
       const state = JSON.parse(this.core.raw.profiles()) as { active: string; profiles: { id: string; child: boolean }[] };
-      if (state.profiles.some(p => p.id === state.active && !p.child)) this.exec.execute(fx);
+      if (state.profiles.some(p => p.id === state.active && !p.child)) {
+        if (this.recorder?.isBlockingPlayback()) this.executeUnlessRecording({ type: 'add_source' }, fx);
+        else this.exec.execute(fx);
+      }
     } catch (e) { this.toast(String(e instanceof Error ? e.message : e)); ack('source', false, 'rejected'); return; }
     this.relay?.confirm();
     this.refresh();

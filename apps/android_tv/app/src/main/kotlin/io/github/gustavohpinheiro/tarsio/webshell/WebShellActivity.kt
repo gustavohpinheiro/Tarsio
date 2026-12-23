@@ -153,6 +153,7 @@ open class WebShellActivity : ComponentActivity() {
             exit = { finishAndRemoveTask() },
             trusted = { trustedPage },
             beforeOpen = { proceed -> beforeLocalPlay(proceed) },
+            holdBackground = { holdNativeBackground() },
         )
         web.addJavascriptInterface(player, "TarsioNative")
         // voz (ditado pelo reconhecedor do sistema) e teclado do sistema; a página só recebe o texto
@@ -175,6 +176,9 @@ open class WebShellActivity : ComponentActivity() {
 
     /** Gancho do casco fino: instala a ponte do núcleo nativo antes de a página carregar. */
     protected open fun onWebReady(web: WebView) {}
+
+    /** Downloads de fundo do núcleo nativo, que o casco fino para antes de conectar ao provedor. */
+    protected open fun holdNativeBackground() {}
 
     /** Teclas que o WebView não passa à página: viram o código que a interface web já mapeia. */
     private fun forwardedCode(keyCode: Int): Int? = when (keyCode) {

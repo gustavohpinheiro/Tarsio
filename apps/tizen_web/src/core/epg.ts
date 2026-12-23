@@ -42,6 +42,8 @@ export interface EpgManagerDeps {
   /** Lista IPTV ligada? O guia derivado de uma lista desligada não é sondado nem baixado. */
   listEnabled?: (sourceId: string) => boolean;
   onUserDataChanged: () => void;
+  /** Pedido do usuário (atualizar, cadastrar) feito durante reprodução ou gravação: fica para depois. */
+  onDeferred?: () => void;
   /** Falso desativa o Worker de guia (testes e medições da thread principal); o padrão usa Worker quando existe. */
   useWorker?: boolean;
   /** Fornece o worker do guia (testes); o padrão é um único worker reaproveitado e encerrado quando ocioso. */
@@ -62,6 +64,10 @@ export class EpgManager {
   private readonly cancels = new Map<string, { signal: AbortSignal; abort(): void }>();
   private readonly probing = new Set<string>();
   private readonly pendingProvider = new Set<string>();
+  /** Fontes interrompidas ou pedidas durante a reprodução: baixadas depois, vencidas ou não. */
+  private readonly deferred = new Set<string>();
+  private readonly probes = new Set<{ abort(): void }>();
+  private holdUntil = 0;
   private staleRetries = 0;
   private topicReady = false;
   private topicTimer: ReturnType<typeof setTimeout> | null = null;
@@ -128,6 +134,26 @@ export class EpgManager {
     }
   }
 
+  /** Há reprodução ou gravação, ou uma está para abrir. */
+  private busy(): boolean {
+    return this.d.isPlaying() || Date.now() < this.holdUntil;
+  }
+
+  /**
+   * Chamado antes de um vídeo (ou gravação) conectar: derruba os downloads do guia em andamento, mesmo parados à
+   * espera dos cabeçalhos. O que foi interrompido volta quando nada mais tocar.
+   */
+  holdForPlayback(): void {
+    this.holdUntil = Date.now() + 3000;
+    if (this.native) {
+      this.heldAt = Date.now();
+      this.raw().epg_hold?.();
+      return;
+    }
+    for (const [id, ctl] of this.cancels) { this.deferred.add(id); ctl.abort(); }
+    for (const probe of this.probes) probe.abort();
+  }
+
   isRefreshing(id?: string): boolean {
     if (id) return this.refreshing.has(id);
     return this.refreshing.size > 0;
@@ -167,7 +193,7 @@ export class EpgManager {
    */
   maintainNative(): void {
     if (!this.native) return;
-    if (!this.d.isPlaying()) {
+    if (!this.busy()) {
       this.raw().epg_refresh_if_stale?.();
       return;
     }
@@ -250,10 +276,13 @@ export class EpgManager {
       this.d.store.save('epg_pending_providers', pending);
     }
     if ((this.d.store.load<Record<string, number>>('epg_probe_backoff', {})[key] ?? 0) > this.d.nowSec()) return;
-    if (this.d.isPlaying()) { this.pendingProvider.add(url); return; }
+    if (this.busy()) { this.pendingProvider.add(url); return; }
     this.pendingProvider.delete(url);
     this.probing.add(url);
     const ctl = cancellation();
+    let held = false;
+    const probe = { abort: () => { held = true; this.pendingProvider.add(url); ctl.abort(); } };
+    this.probes.add(probe);
     const timer = setTimeout(() => ctl.abort(), 15000);
     try {
       const response = await this.d.net.open(url, { signal: ctl.signal, headers: { Range: 'bytes=0-1023' }, userAgent: this.prefs().userAgent || undefined });
@@ -278,10 +307,11 @@ export class EpgManager {
       }
       this.d.onUserDataChanged();
       this.d.onUpdated?.('sources');
-      if (!this.d.isPlaying()) void this.autoRefreshDue(false);
+      if (!this.busy()) void this.autoRefreshDue(false);
     } catch {
-      this.recordProbeFailure(key);
+      if (!held) this.recordProbeFailure(key);
     } finally {
+      this.probes.delete(probe);
       clearTimeout(timer);
       ctl.abort();
       this.probing.delete(url);
@@ -289,7 +319,11 @@ export class EpgManager {
   }
 
   async addSource(name: string, url: string, autoLoad = true): Promise<EpgSourceConfig[]> {
-    if (this.native) return this.nativeSources('epg_add_source', name, url.trim());
+    if (this.native) {
+      const list = this.nativeSources('epg_add_source', name, url.trim());
+      if (this.busy()) this.d.onDeferred?.();
+      return list;
+    }
     const fn = this.raw().epg_add_source;
     if (!fn) return [];
     const before = new Set(this.sources().map((s) => s.id));
@@ -639,7 +673,7 @@ export class EpgManager {
 
   /** Espera o fim da reprodução (fora de worker e fila). */
   private async untilIdle(signal: AbortSignal): Promise<void> {
-    while (this.d.isPlaying()) {
+    while (this.busy()) {
       if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
       await new Promise(resolve => setTimeout(resolve, 250));
     }
@@ -797,6 +831,8 @@ export class EpgManager {
   /** Baixa e importa uma fonte específica em fatias, sem travar a UI/vídeo. */
   async refreshSource(id: string, background = false): Promise<void> {
     if (this.native) {
+      // o nativo marca o pedido e o refaz quando a reprodução acabar
+      if (this.busy()) this.d.onDeferred?.();
       this.raw().epg_refresh_source?.(id);
       return;
     }
@@ -808,6 +844,13 @@ export class EpgManager {
     const ctl = cancellation();
     this.cancels.set(id, ctl);
     this.refreshing.add(id);
+    // nada conecta com reprodução ou gravação: o pedido espera o fim dela
+    if (this.busy()) {
+      this.d.onDeferred?.();
+      try { await this.untilIdle(ctl.signal); }
+      catch { this.refreshing.delete(id); if (this.cancels.get(id) === ctl) this.cancels.delete(id); return; }
+    }
+    this.deferred.delete(id);
     this.d.status?.({ phase: 'epg', sourceId: id, message: `EPG: ${src.name}` });
     try {
       type HttpState = { etag?: string; modified?: string; size?: number; checkedAt?: number };
@@ -932,7 +975,7 @@ export class EpgManager {
     const live = this.sourcesStrict();
     if (live) await sweepPartials(this.partialStore(), live.map(s => s.id), Date.now()).catch(() => undefined);
     this.inferOrigins();
-    if (!force && this.d.isPlaying()) return;
+    if (!force && this.busy()) return;
     const pending = this.d.store.load<Record<string, string>>('epg_pending_providers', {});
     const secrets = this.d.store.load<Secrets>('secrets', {});
     for (const sourceId of Object.keys(pending)) {
@@ -953,7 +996,7 @@ export class EpgManager {
       if (origins[s.id] && this.d.listEnabled?.(origins[s.id]) === false) continue;
       const checked = this.d.store.load<Record<string, { checkedAt?: number }>>('epg_http', {})[s.id]?.checkedAt;
       const last = Math.max(s.last_loaded_at ?? 0, checked ?? 0);
-      const stale = !last || now - last > maxAgeSec;
+      const stale = !last || now - last > maxAgeSec || this.deferred.has(s.id);
       if (!force && !stale) continue;
       if (!force && (this.refreshBackoff()[s.id]?.until ?? 0) > now) continue;
       try {
