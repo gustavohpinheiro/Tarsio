@@ -674,6 +674,20 @@ pub struct DrawerDeletion {
     pub item: Option<serde_json::Value>,
 }
 
+/// Nome que o app dá ao perfil principal em cada idioma.
+pub const DEFAULT_PROFILE_NAMES: [&str; 3] = ["Padrão", "Default", "Predeterminado"];
+
+fn is_default_name(name: &str) -> bool {
+    DEFAULT_PROFILE_NAMES.iter().any(|d| same_name(d, name))
+}
+
+/// O principal desta TV (ainda com um nome padrão) é o principal que veio, em outro idioma? Um principal tem id
+/// "default" no núcleo wasm e "1" no nativo. Fora disso o id nunca decide: com nome diferente entra um perfil a
+/// mais, e nada é trocado.
+pub fn same_untouched_main(incoming: &DrawerProfile, local_name: &str) -> bool {
+    matches!(incoming.id.trim(), "default" | "1") && is_default_name(&incoming.name) && is_default_name(local_name)
+}
+
 fn same_name(a: &str, b: &str) -> bool {
     a.trim().to_lowercase() == b.trim().to_lowercase()
 }

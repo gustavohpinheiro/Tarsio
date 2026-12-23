@@ -2081,16 +2081,15 @@ fn sincronizacao_wasm_e_monotonica_para_perfil_infantil_e_rotaciona_recuperacao(
     let profs2 = tv_adulto_para_infantil.profiles();
     assert_eq!(profs2["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "Kids").unwrap()["child"], true);
 
-    // Casamento por id na prévia e na aplicação: perfil local renomeado mantendo o mesmo id casa com dp.id
+    // O id sozinho não casa: com outro nome entra um perfil a mais e o daqui fica como estava
     let mut tv_por_id = Engine::new();
     tv_por_id.add_profile("kids", "KidsLocal").unwrap();
     tv_por_id.configure_child("kids", true, "").unwrap();
-    let prev_id: Value = serde_json::from_str(&tv_por_id.account_tv_preview_drawer(&dek_b64, &device_id, &blob_unlock, "").unwrap()).unwrap();
-    assert!(prev_id["summary"]["child_unlock_ignored"].as_array().unwrap().iter().any(|x| x == "KidsLocal"));
     tv_por_id.account_tv_apply_drawer(&dek_b64, &device_id, &blob_unlock, "", "").unwrap();
     let profs_id = tv_por_id.profiles();
-    assert_eq!(profs_id["profiles"].as_array().unwrap().iter().filter(|p| p["id"] == "kids").count(), 1);
-    assert_eq!(profs_id["profiles"].as_array().unwrap().iter().find(|p| p["id"] == "kids").unwrap()["child"], true);
+    let local = profs_id["profiles"].as_array().unwrap().iter().find(|p| p["id"] == "kids").unwrap();
+    assert_eq!((local["name"].as_str(), local["child"].as_bool()), (Some("KidsLocal"), Some(true)));
+    assert!(profs_id["profiles"].as_array().unwrap().iter().any(|p| p["name"] == "Kids" && p["id"] != "kids"));
 }
 
 #[test]
@@ -2151,4 +2150,26 @@ fn perfil_infantil_muda_ajuste_comum_mas_nao_libera_servidor_sem_https() {
     tv.configure_child("default", true, "").unwrap();
     assert!(set(&mut tv, serde_json::json!({"epg_shift_hours": 1.0})));
     assert!(!set(&mut tv, serde_json::json!({"allowed_cleartext_hosts": ["a.invalid", "b.invalid"]})));
+}
+
+#[test]
+fn principal_so_casa_por_id_com_o_mesmo_nome_padrao_em_qualquer_idioma() {
+    let mut tv = Engine::new();
+    let created: Value = serde_json::from_str(&tv.account_create_bundle("joao.silva", "aurora vento montanha livro", "", "", 1).unwrap()).unwrap();
+    let dek = created["dek_b64"].as_str().unwrap().to_string();
+    tv.profiles();
+    tv.rename_profile("default", "Padrão").unwrap();
+    let mut apply = |profile: Value| -> Vec<String> {
+        let payload = serde_json::json!({"v": 1, "device_id": "D", "device_name": "TV", "logical_clock": 2, "updated_at": 100,
+            "config": {"version": 1, "sources": [], "preferences": {}}, "profiles": [profile]});
+        let blob = tv.account_seal_drawer(&dek, "D", &payload.to_string()).unwrap();
+        tv.account_tv_apply_drawer(&dek, "D", &blob, "", "").unwrap();
+        tv.profiles()["profiles"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap().to_string()).collect()
+    };
+    // gaveta antiga e gaveta com identidade, principais de outro idioma e de outra plataforma
+    assert_eq!(apply(serde_json::json!({"id": "default", "name": "Predeterminado"})), ["Padrão"]);
+    assert_eq!(apply(serde_json::json!({"id": "1", "gid": "0000000000000000", "name": "Default"})), ["Padrão"]);
+    // nome próprio: um perfil a mais, com ou sem identidade, e o daqui não muda
+    assert_eq!(apply(serde_json::json!({"id": "default", "name": "João"})), ["Padrão", "João"]);
+    assert_eq!(apply(serde_json::json!({"id": "default", "gid": "ZZZZZZZZZZZZZZZZ", "name": "Maria"})), ["Padrão", "João", "Maria"]);
 }

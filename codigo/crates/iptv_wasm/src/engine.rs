@@ -7600,7 +7600,6 @@ impl Engine {
 
     fn find_drawer_profile_index(&self, dp: &account::DrawerProfile) -> Option<usize> {
         let name = dp.name.trim();
-        let dp_id = dp.id.trim();
         if let Some(gid) = dp.gid.as_deref() {
             let alias = self.user.account_deletions.aliases.get(gid);
             if let Some(found) = self.user.profiles.iter().position(|p| p.gid.as_deref() == Some(gid) || alias == Some(&p.id)) {
@@ -7612,12 +7611,8 @@ impl Engine {
                 return Some(found);
             }
         }
-        // O id só serve de reserva quando é gerado: números se repetem entre aparelhos e "default" é o principal
-        // de toda TV (com identidade global na gaveta, outro nome é outra pessoa).
-        if dp_id.is_empty() || dp_id.bytes().all(|b| b.is_ascii_digit()) || (dp.gid.is_some() && dp_id == "default") {
-            return None;
-        }
-        self.user.profiles.iter().position(|p| p.id == dp_id)
+        // O id sozinho não casa: "default" é o principal de toda TV e números se repetem entre aparelhos.
+        self.user.profiles.iter().position(|p| p.id == "default" && account::same_untouched_main(dp, &p.name))
     }
 
     fn deletion_views(&self) -> (Vec<(String, String)>, Vec<account::LocalProfileView>, String) {

@@ -4186,7 +4186,9 @@ impl Engine {
                 }
             }
         }
-        Ok(existing.iter().find(|p| p.name.eq_ignore_ascii_case(dp.name.trim())).map(|p| p.id))
+        let named = existing.iter().find(|p| p.name.eq_ignore_ascii_case(dp.name.trim()));
+        let main = || existing.iter().find(|p| p.id == DEFAULT_PROFILE_ID && account::same_untouched_main(dp, &p.name));
+        Ok(named.or_else(main).map(|p| p.id))
     }
 
     fn apply_ffi_drawer_profiles(&self, ledger: &mut account::DeletionLedger, incoming: &[account::DrawerProfile]) -> Res<()> {
@@ -5113,6 +5115,25 @@ mod account_vault_tests {
         b.account_tv_apply_drawer_json("D", &account::seal_drawer_base64(&DEK, "D", &copied).unwrap(), "", "").unwrap();
         assert_eq!(names(&b), ["Maria", "João"]);
         assert_eq!(b.rt.read(|st| st.list_profile_favorites(1)).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn principal_so_casa_por_id_com_o_mesmo_nome_padrao_em_qualquer_idioma() {
+        let dir = tempfile::tempdir().unwrap();
+        let eng = tv(&dir, "D");
+        // o nome que o app semeia em cada idioma é reconhecido
+        for lang in iptv_app::i18n::Lang::ALL {
+            let name = iptv_app::i18n::t(lang, "profile.default");
+            assert!(iptv_core::account::DEFAULT_PROFILE_NAMES.contains(&name), "{name}");
+        }
+        let apply = |profile: serde_json::Value| {
+            let drawer = blob(serde_json::json!([profile]), serde_json::json!([]), serde_json::json!([]));
+            eng.account_tv_apply_drawer_json("D", &drawer, "", "").unwrap();
+            names(&eng)
+        };
+        assert_eq!(apply(serde_json::json!({"id": "default", "name": "Predeterminado"})), ["Padrão"]);
+        assert_eq!(apply(serde_json::json!({"id": "1", "gid": "0000000000000000", "name": "Default"})), ["Padrão"]);
+        assert_eq!(apply(serde_json::json!({"id": "default", "name": "João"})), ["Padrão", "João"]);
     }
 
     #[test]
