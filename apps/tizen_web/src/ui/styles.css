@@ -2885,3 +2885,9 @@ body.anonymous .menu-profile > span.ell { display: none; }
 /* PIN */
 .pin-modal .numpad { justify-content: center; }
 .pin-slots { justify-content: center; text-align: center; }
+/* detalhe: dois grupos de botões, linha de dados e sinopse ausente */
+.detail .btns .btn.group-start { margin-left: 12px; }
+body:not(.pointer) .detail .btns .btn-back { display: none; }
+.detail .meta { color: var(--muted); }
+.detail-noplot { font-size: 24px; margin: 14px 0 24px; }
+.detail-backdrop:empty { display: none; }

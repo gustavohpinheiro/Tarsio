@@ -89,7 +89,7 @@ export function renderDetailLoadingIndicator(label: string): HTMLElement {
   return loadingIndicator(label, true);
 }
 
-type DetailButton = { label: string; run: () => void; primary?: boolean; icon?: string; isCast?: boolean; iconOnly?: boolean; on?: boolean };
+type DetailButton = { label: string; run: () => void; primary?: boolean; icon?: string; isCast?: boolean; iconOnly?: boolean; on?: boolean; gap?: boolean; back?: boolean };
 
 export class DetailScreen implements Screen {
   readonly el: HTMLElement;
@@ -335,7 +335,8 @@ export class DetailScreen implements Screen {
       // só o ícone: o nome aparece sob o botão em foco, fora do fluxo, sem mover os vizinhos
       ? h('span', { class: 'btn focusable icon-only' + (b.on ? ' on' : ''), attrs: { role: 'button', 'aria-label': b.label.replace('✓ ', ''), 'aria-pressed': String(!!b.on) } },
         h('span', { class: 'btn-tip', text: b.label }))
-      : h('span', { class: 'btn focusable' + (b.primary ? ' primary' : ''), text: b.label });
+      : h('span', { class: 'btn focusable' + (b.primary ? ' primary' : '') + (b.back ? ' btn-back' : ''), text: b.label });
+    if (b.gap) el.className += ' group-start';
     if (b.icon) el.insertBefore(h('span', { html: ICONS[b.icon], attrs: { 'aria-hidden': 'true' } }), el.firstChild);
     this.btnRuns.set(el, b.run);
     el.addEventListener('mouseenter', () => {
@@ -432,6 +433,13 @@ export class DetailScreen implements Screen {
       this.castKey = castMode;
       if (castMode !== 'hidden') b.push({ icon: 'cast', label: tr(castMode === 'stop' ? 'cast.stop' : 'cast.button'), run: () => this.castHere(castMode === 'stop'), isCast: true });
     }
+    if (this.item.kind === 'series') b.unshift(this.seriesPlayButton());
+    b.push({
+      icon: 'favorites',
+      label: this.item.fav ? tr('detail.unfavorite') : tr('detail.favorite'),
+      run: () => this.toggleFav(),
+    });
+    const secondGroup = b.length;
     if (this.meta?.trailer_youtube_key) {
       const key = this.meta.trailer_youtube_key;
       b.push({
@@ -471,13 +479,47 @@ export class DetailScreen implements Screen {
         });
       }
     }
-    b.push({
-      icon: 'favorites',
-      label: this.item.fav ? tr('detail.unfavorite') : tr('detail.favorite'),
-      run: () => this.toggleFav(),
-    });
-    b.push({ icon: 'back', label: tr('common.back'), run: () => this.dismiss() });
+    if (b.length > secondGroup) b[secondGroup].gap = true;
+    // no controle remoto a tecla Voltar basta; o botão é para o ponteiro
+    b.push({ icon: 'back', label: tr('common.back'), run: () => this.dismiss(), back: true });
     return b;
+  }
+
+  /** Série: o primeiro botão toca o episódio da vez, só com o que o aparelho já sabe (sem pedir nada ao provedor). */
+  private seriesPlayButton(): DetailButton {
+    const resume = this.ctx.resume;
+    const episodes: { id: string; season: number; number: number }[] = [];
+    for (const s of this.seasonList()) s.episodes.forEach((e, i) => episodes.push({ id: e.id, season: e.season || s.season, number: e.number ?? i + 1 }));
+    if (this.loadingEps || !episodes.length) {
+      return {
+        icon: 'series', label: tr('detail.see_eps'), primary: true,
+        run: () => {
+          if (!this.seasonList().length) return;
+          this.zone = 'seasons';
+          this.syncFocus();
+        },
+      };
+    }
+    const entryOf = (e: typeof episodes[number]) => resume.episodeEntry ? resume.episodeEntry(this.item.id, e.season, e.number, e.id) : resume.get(e.id);
+    const watched = (e: typeof episodes[number]) => resume.isEpisodeWatched ? resume.isEpisodeWatched(this.item.id, e.season, e.number, e.id) : resume.isWatched(e.id);
+    let last = -1, lastAt = 0;
+    episodes.forEach((e, i) => {
+      const at = entryOf(e)?.at ?? 0;
+      if (at > lastAt) { last = i; lastAt = at; }
+    });
+    const current = last >= 0 ? entryOf(episodes[last]) : undefined;
+    if (current && !current.done && current.pos >= MIN_RESUME_SEC && !watched(episodes[last])) {
+      const e = episodes[last];
+      return { icon: 'play', label: tr('detail.continue_ep', e.season, e.number, fmtDuration(current.pos)), primary: true, run: () => this.ctx.playItem(e.id, 'resume') };
+    }
+    const next = episodes.find((e, i) => i > last && !watched(e)) ?? episodes.find((e) => !watched(e)) ?? episodes[0];
+    return { icon: 'play', label: tr('detail.watch_ep', next.season, next.number), primary: true, run: () => this.ctx.playItem(next.id) };
+  }
+
+  /** Último botão alcançável pelas setas: sem ponteiro, o Voltar fica de fora. */
+  private lastButton(count: number): number {
+    const pointer = typeof document !== 'undefined' && !!document.body?.classList?.contains('pointer');
+    return Math.max(0, count - (pointer ? 1 : 2));
   }
 
   private toggleFav(): void {
@@ -699,7 +741,7 @@ export class DetailScreen implements Screen {
     const art = appendCover(cover, this.ctx.snap().settings.logos ? posterUrl : '', 300, 450, 'detail-cover-img', it.kind === 'live' ? 'live' : it.kind === 'vod' ? 'vod' : 'series', poster);
     if (art) art.dataset.posterUrl = posterUrl;
 
-    const metaText = formatDetailMeta(it, this.meta);
+    const metaText = [it.kind === 'live' ? '' : tr(it.kind === 'series' ? 'kind.series' : 'kind.vod'), formatDetailMeta(it, this.meta)].filter(Boolean).join('  ·  ');
     const btns = this.buttons();
     this.btnIdx = Math.min(this.btnIdx, Math.max(0, btns.length - 1));
     const btnEls = btns.map((b) => {
@@ -751,6 +793,8 @@ export class DetailScreen implements Screen {
       this.ratingsLine(it),
       directorEl,
       this.plotEl,
+      // só depois que a busca de dados terminou
+      !this.plotEl && !this.loadingMeta && !this.loadingEps && it.kind !== 'live' ? h('div', { class: 'detail-noplot muted', text: tr('detail.no_plot') }) : null,
       this.btnsEl,
     );
 
@@ -967,7 +1011,7 @@ export class DetailScreen implements Screen {
   }
 
   private moveButtonVertically(direction: 'up' | 'down'): boolean {
-    const best = verticalElement(this.btnEls, this.btnIdx, direction);
+    const best = verticalElement(this.btnEls.slice(0, this.lastButton(this.btnEls.length) + 1), this.btnIdx, direction);
     if (best < 0) return false;
     this.btnIdx = best;
     return true;
@@ -1013,7 +1057,7 @@ export class DetailScreen implements Screen {
     if (this.zone === 'buttons') {
       const btns = this.buttons();
       if (k === 'left') this.btnIdx = Math.max(0, this.btnIdx - 1);
-      else if (k === 'right') this.btnIdx = Math.min(btns.length - 1, this.btnIdx + 1);
+      else if (k === 'right') this.btnIdx = Math.min(this.lastButton(btns.length), this.btnIdx + 1);
       else if ((k === 'up' || k === 'down') && this.moveButtonVertically(k)) {
         this.syncFocus();
         return true;
