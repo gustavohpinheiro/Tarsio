@@ -206,6 +206,9 @@ describe('par provisório', () => {
     await kept.create({ provisional: true });
     kept.confirm();
     expect(kept.provisional).toBe(false);
+    const count = sockets.length;
     expect(new TvRelay('https://relay.example', () => {}).paired).toBe(true);
+    // espera a reconexão dele antes de desfazer os substitutos globais
+    await vi.waitFor(() => expect(sockets.length).toBeGreaterThan(count));
   });
 });
