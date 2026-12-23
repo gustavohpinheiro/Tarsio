@@ -504,3 +504,69 @@ it('drops the previous result from the card while the next one is pending', asyn
   expect(ctx.element('help').textContent).toContain('Waiting for the TV');
   await vi.waitFor(() => expect(ctx.sockets[0].sent.length).toBe(2));
 });
+
+const SENDS = ['sendM3u', 'sendXtream', 'sendFile', 'sendAccount'];
+const answer = async (ctx, tv, message) => {
+  for (const frame of await tv.encrypt(message)) ctx.sockets[0].onmessage({ data: frame });
+  await new Promise(resolve => setTimeout(resolve, 20));
+};
+
+it('allows one playlist or account send at a time, locked before the file is read', async () => {
+  const ctx = await load('en', { upload: true });
+  await open(ctx);
+  let read;
+  ctx.element('file').files = [{ size: 10, text: () => new Promise(resolve => { read = resolve; }) }];
+  const pending = ctx.element('sendFile').onclick();
+  for (const id of SENDS) expect(ctx.element(id).disabled, id).toBe(true);
+  ctx.element('m3u').value = 'https://example.invalid/list.m3u';
+  ctx.element('sendM3u').onclick();
+  read('#EXTM3U\n');
+  await pending;
+  await vi.waitFor(() => expect(ctx.sockets[0].sent.length).toBe(1));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(ctx.sockets[0].sent).toHaveLength(1);
+  const tv = await ctx.tv();
+  // An answer about something else does not free the buttons nor wipe what was typed.
+  await answer(ctx, tv, { type: 'ack', of: 'account', ok: true });
+  for (const id of SENDS) expect(ctx.element(id).disabled, id).toBe(true);
+  await answer(ctx, tv, { type: 'ack', of: 'source', ok: true });
+  for (const id of SENDS) expect(ctx.element(id).disabled, id).toBe(false);
+});
+
+it('starts the unlock deadline when the last frame leaves, not at the tap', async () => {
+  const ctx = await load();
+  await open(ctx);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const origEncrypt = webcrypto.subtle.encrypt.bind(webcrypto.subtle);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  vi.spyOn(webcrypto.subtle, 'encrypt').mockImplementation(async (...args) => { await gate; return origEncrypt(...args); });
+  ctx.element('m3u').value = 'https://example.invalid/list.m3u';
+  ctx.element('sendM3u').onclick();
+  await vi.advanceTimersByTimeAsync(61000);
+  expect(ctx.element('sendM3u').disabled).toBe(true);
+  release();
+  await vi.waitFor(() => expect(ctx.sockets[0].sent.filter(frame => typeof frame !== 'string').length).toBe(1));
+  await vi.advanceTimersByTimeAsync(14000);
+  expect(ctx.element('sendM3u').disabled).toBe(true);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(ctx.element('sendM3u').disabled).toBe(false);
+});
+
+it('frees the buttons when the file cannot be read or the link drops while reading', async () => {
+  const ctx = await load('en', { upload: true });
+  await open(ctx);
+  ctx.element('file').files = [{ size: 10, text: async () => { throw Error('gone'); } }];
+  await ctx.element('sendFile').onclick();
+  expect(ctx.element('status').textContent).toContain('Could not read');
+  for (const id of SENDS) expect(ctx.element(id).disabled, id).toBe(false);
+  let read;
+  ctx.element('file').files = [{ size: 10, text: () => new Promise(resolve => { read = resolve; }) }];
+  const pending = ctx.element('sendFile').onclick();
+  ctx.sockets[0].readyState = 3;
+  ctx.sockets[0].onclose({ code: 1006, reason: '' });
+  expect(ctx.element('sendFile').textContent).toBe('Send file');
+  read('#EXTM3U\n');
+  await pending;
+  expect(ctx.element('status').textContent).toContain('Disconnected');
+});

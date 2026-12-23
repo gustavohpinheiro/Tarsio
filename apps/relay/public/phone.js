@@ -6,7 +6,7 @@ const words = {
   pt: {
     subtitle: 'Controle pelo celular', viewsLabel: 'Telas', viewRemote: 'Controle', viewList: 'Lista', langLabel: 'Idioma',
     fileLabel: 'Arquivo da lista (.m3u)', fileHint: 'O conteúdo vai cifrado direto para a TV (até 3 MB).', tabFile: 'Arquivo', pickFile: 'Escolher arquivo', noFile: 'Nenhum arquivo escolhido', sendFile: 'Enviar arquivo',
-    needFile: 'Escolha um arquivo .m3u', badFile: 'Este arquivo não é uma lista M3U.', bigFile: 'Arquivo grande demais (máximo 3 MB).',
+    needFile: 'Escolha um arquivo .m3u', readError: 'Não consegui ler o arquivo. Escolha de novo.', badFile: 'Este arquivo não é uma lista M3U.', bigFile: 'Arquivo grande demais (máximo 3 MB).',
     needXtream: 'Informe endereço, usuário e senha.',
     expired: 'Este pareamento venceu ou foi encerrado.', expiredHelp: 'Na TV, abra o QR de novo e leia com a câmera.',
     lostHelp: 'Confira a internet do celular e se a TV está ligada.', unknown: 'Não sei se a TV recebeu; confira na TV.', waiting: 'Enviado. Aguardando a TV confirmar…',
@@ -35,7 +35,7 @@ const words = {
   en: {
     subtitle: 'Phone control', viewsLabel: 'Views', viewRemote: 'Remote', viewList: 'Playlist', langLabel: 'Language',
     fileLabel: 'Playlist file (.m3u)', fileHint: 'The content goes encrypted straight to the TV (up to 3 MB).', tabFile: 'File', pickFile: 'Choose file', noFile: 'No file chosen', sendFile: 'Send file',
-    needFile: 'Choose an .m3u file', badFile: 'This file is not an M3U playlist.', bigFile: 'File too large (3 MB maximum).',
+    needFile: 'Choose an .m3u file', readError: 'Could not read the file. Choose it again.', badFile: 'This file is not an M3U playlist.', bigFile: 'File too large (3 MB maximum).',
     needXtream: 'Enter address, username and password.',
     expired: 'This pairing expired or was ended.', expiredHelp: 'On the TV, open the QR again and scan it with the camera.',
     lostHelp: 'Check the phone\'s internet and that the TV is on.', unknown: 'I don\'t know whether the TV got it; check on the TV.', waiting: 'Sent. Waiting for the TV to confirm…',
@@ -64,7 +64,7 @@ const words = {
   es: {
     subtitle: 'Control desde el móvil', viewsLabel: 'Vistas', viewRemote: 'Control', viewList: 'Lista', langLabel: 'Idioma',
     fileLabel: 'Archivo de la lista (.m3u)', fileHint: 'El contenido va cifrado directo a la TV (hasta 3 MB).', tabFile: 'Archivo', pickFile: 'Elegir archivo', noFile: 'Ningún archivo elegido', sendFile: 'Enviar archivo',
-    needFile: 'Elige un archivo .m3u', badFile: 'Este archivo no es una lista M3U.', bigFile: 'Archivo demasiado grande (máximo 3 MB).',
+    needFile: 'Elige un archivo .m3u', readError: 'No pude leer el archivo. Elígelo de nuevo.', badFile: 'Este archivo no es una lista M3U.', bigFile: 'Archivo demasiado grande (máximo 3 MB).',
     needXtream: 'Introduce dirección, usuario y contraseña.',
     expired: 'Esta vinculación venció o se cerró.', expiredHelp: 'En la TV, abre el QR otra vez y escanéalo con la cámara.',
     lostHelp: 'Revisa la conexión del móvil y que la TV esté encendida.', unknown: 'No sé si la TV lo recibió; compruébalo en la TV.', waiting: 'Enviado. Esperando que la TV confirme…',
@@ -109,23 +109,29 @@ const TEXT_IDS = ['subtitle', 'viewRemote', 'viewList', 'typeTitle', 'textLabel'
   'accountTitle', 'accModeLabel', 'accOptLogin', 'accOptCreate', 'accUserLabel', 'accPassLabel', 'accDeviceLabel', 'sendAccount', 'forget', 'forgetAsk', 'forgetNo', 'forgetYes', 'goRemote', 'pickFile'];
 let current = { key: '', kind: 'wait', help: '' };
 function showFileName() { $('fileName').textContent = $('file').files?.[0]?.name || t.noFile; }
-// The button that sent something stays off until the TV answers, the link drops or this long passes.
-const SENDING_MS = 15000;
+// One playlist or account send at a time: the TV answers only with the kind, so a second one could not be
+// told apart from the first. All four buttons stay off until that kind is answered, the link drops, or this
+// long passes after the last frame left.
+const SENDING_MS = 15000, SEND_BUTTONS = ['sendM3u', 'sendXtream', 'sendFile', 'sendAccount'];
 let sending = null, sendingTimer;
-function startSending(button) {
-  stopSending(); $('sent').hidden = true;
-  sending = button; button.textContent = t.sending; button.disabled = true;
-  sendingTimer = setTimeout(stopSending, SENDING_MS);
+function lockSend(type, id) {
+  clearTimeout(sendingTimer); $('sent').hidden = true;
+  sending = { type, id };
+  for (const button of SEND_BUTTONS) $(button).disabled = true;
+  $(id).textContent = t.sending;
+  return sending;
 }
 function stopSending() {
   clearTimeout(sendingTimer);
   if (!sending) return;
-  sending.textContent = t[sending.id]; sending.disabled = !(ws && ws.readyState === WebSocket.OPEN);
+  $(sending.id).textContent = t[sending.id];
+  for (const button of SEND_BUTTONS) $(button).disabled = !(ws && ws.readyState === WebSocket.OPEN);
   sending = null;
 }
+function submit(message, job) { if (!send(message, false, job)) stopSending(); }
 function paint() {
   for (const id of TEXT_IDS) { const el = $(id); if (el) el.textContent = t[id]; }
-  if (sending) sending.textContent = t.sending;
+  if (sending) $(sending.id).textContent = t.sending;
   showFileName();
   if (!$('sent').hidden) $('sentText').textContent = t['source.ok'];
   const m3uLabel = $('m3uLabel'); if (m3uLabel) m3uLabel.textContent = pair && !pair.upload ? t.m3uUrlLabel : t.m3uLabel;
@@ -241,7 +247,7 @@ const REFUSAL_MS = 6000;
 function acknowledged(message) {
   if (!message || message.type !== 'ack' || (message.of !== 'text' && message.of !== 'source' && message.of !== 'account')) return;
   settle();
-  if (message.of !== 'text') stopSending();
+  if (sending?.type === message.of) stopSending();
   if (message.of === 'source') { $('sent').hidden = message.ok !== true; $('sentText').textContent = message.ok === true ? t['source.ok'] : ''; }
   const key = message.of + '.' + (message.ok === true ? 'ok' : String(message.reason || ''));
   const shown = t[key] ? key : message.of + '.invalid';
@@ -256,7 +262,7 @@ function acknowledged(message) {
 }
 // Keys are dropped (not queued) when the per-minute budget is spent or they waited too long: a stale
 // "up" arriving seconds later would move the TV focus unexpectedly. Pending text uses latest-wins.
-function send(message, key = false) {
+function send(message, key = false, job = null) {
   if (!ws || ws.readyState !== WebSocket.OPEN || !channel) { status('notConnected', 'err', 'lostHelp'); return; }
   const activeWs = ws, activeChannel = channel;
   const isText = message && message.type === 'text';
@@ -298,6 +304,7 @@ function send(message, key = false) {
       if (!key) unanswered = true;
     }
     // The answer is only due once the last frame left; a big playlist may take longer than the deadline to send.
+    if (job && sending === job) sendingTimer = setTimeout(stopSending, SENDING_MS);
     if (!key && unanswered) { clearTimeout(awaiting); awaiting = setTimeout(() => help('noAnswer'), 15000); }
   }).catch(() => { stopSending(); if (!stopped && ws === activeWs) status('disconnected', 'err', unanswered ? 'unknown' : 'lostHelp'); }).then(() => { queued--; });
   return true;
@@ -324,18 +331,28 @@ globalThis.addEventListener?.('blur', stopHold);
 const sendText = () => send({ type: 'text', text: $('text').value });
 $('sendText').onclick = sendText;
 $('text').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); sendText(); } });
-$('sendM3u').onclick = () => { const value = $('m3u').value.trim(); if (!value || (!pair?.upload && !/^https?:\/\//i.test(value))) { status('needUrl', 'err'); return; } if (send({ type: 'source', kind: 'm3u', value })) startSending($('sendM3u')); };
+$('sendM3u').onclick = () => {
+  if (sending) return;
+  const value = $('m3u').value.trim();
+  if (!value || (!pair?.upload && !/^https?:\/\//i.test(value))) { status('needUrl', 'err'); return; }
+  submit({ type: 'source', kind: 'm3u', value }, lockSend('source', 'sendM3u'));
+};
 // The native file control cuts its text short on a phone, so the page shows its own button and name.
 $('pickFile').onclick = () => $('file').click();
 $('file').onchange = showFileName;
 const MAX_FILE = 3 * 1024 * 1024;
 $('sendFile').onclick = async () => {
+  if (sending) return;
   const file = $('file').files?.[0];
   if (!file) { status('needFile', 'err'); return; }
   if (file.size > MAX_FILE) { status('bigFile', 'err'); return; }
-  const value = (await file.text()).replace(/^\uFEFF/, '');
-  if (!value.trimStart().startsWith('#EXTM3U')) { status('badFile', 'err'); return; }
-  if (send({ type: 'source', kind: 'm3u', value })) startSending($('sendFile'));
+  const job = lockSend('source', 'sendFile');
+  let value;
+  try { value = (await file.text()).replace(/^\uFEFF/, ''); } catch { if (sending === job) { stopSending(); status('readError', 'err'); } return; }
+  // The link may have dropped, or the pairing been forgotten, while the file was being read.
+  if (sending !== job) return;
+  if (!value.trimStart().startsWith('#EXTM3U')) { stopSending(); status('badFile', 'err'); return; }
+  submit({ type: 'source', kind: 'm3u', value }, job);
 };
 function pickView(view) { showView(view === 'remote'); if (pair) { pair.view = view; save(); } }
 $('viewRemote').onclick = () => pickView('remote');
@@ -347,17 +364,19 @@ for (const tab of Object.keys(PANES)) $(tab).onclick = () => {
   for (const [id, pane] of Object.entries(PANES)) { $(id).setAttribute('aria-pressed', String(id === tab)); $(pane).hidden = id !== tab; }
 };
 $('sendXtream').onclick = () => {
+  if (sending) return;
   const url = $('url').value.trim(), username = $('username').value, password = $('password').value;
   if (!url || !username || !password) { status('needXtream', 'err'); return; }
-  if (send({ type: 'source', kind: 'xtream', url, username, password })) startSending($('sendXtream'));
+  submit({ type: 'source', kind: 'xtream', url, username, password }, lockSend('source', 'sendXtream'));
 };
 if ($('sendAccount')) $('sendAccount').onclick = () => {
+  if (sending) return;
   const op = ($('accOp')?.value === 'create') ? 'create' : 'login';
   const username = ($('accUser')?.value || '').trim();
   const password = $('accPass')?.value || '';
   const deviceName = ($('accDevice')?.value || '').trim();
   if (!username || !password || (op === 'create' && !deviceName)) { status('needAccountFields', 'err'); return; }
-  if (send({ type: 'account', op, username, password, ...(deviceName ? { deviceName } : {}) })) startSending($('sendAccount'));
+  submit({ type: 'account', op, username, password, ...(deviceName ? { deviceName } : {}) }, lockSend('account', 'sendAccount'));
 };
 // Forgetting means scanning the QR on the TV again, so it takes a second tap.
 function askForget(asking) { $('forgetBox').hidden = !asking; $('forget').hidden = asking; }
