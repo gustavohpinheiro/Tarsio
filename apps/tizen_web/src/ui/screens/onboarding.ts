@@ -205,7 +205,6 @@ export class OnboardingScreen implements Screen {
   }
 
   private firstRunView(acts: Action[], btns: HTMLElement[]): HTMLElement {
-    const snap = this.ctx.snap();
     const phoneAvailable = !!this.ctx.relay?.enabled && !this.child();
     const steps = phoneAvailable ? ['first.step1', 'first.step2', 'first.step3'] : ['first.type_step1', 'first.type_step2', 'first.step3'];
     const panel = this.phone === 'creating' ? h('div', { class: 'first-phone' }, loadingIndicator(tr('relay.loading')))
@@ -214,7 +213,7 @@ export class OnboardingScreen implements Screen {
       : null;
     return h('div', { class: 'first-run' },
       h('div', { class: 'first-main' },
-        h('div', { class: 'first-head' }, panel ? h('div', { class: 'first-logo', html: LOGO_SVG }) : null, h('h1', { text: snap.onboarding.title })),
+        h('div', { class: 'first-head' }, panel ? h('div', { class: 'first-logo', html: LOGO_SVG }) : null, h('h1', { text: tr('first.title') })),
         h('ol', { class: 'onboarding-steps' }, ...steps.map((key, i) => h('li', { text: `${i + 1}. ${tr(key)}` }))),
         h('div', { class: 'first-actions' }, ...btns.filter((_, i) => !acts[i].small)),
         h('div', { class: 'first-more' }, ...btns.filter((_, i) => acts[i].small)),

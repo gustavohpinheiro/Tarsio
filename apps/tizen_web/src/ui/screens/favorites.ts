@@ -7,7 +7,8 @@ import type { LogicalKey } from '../../input/keys';
 import type { Item } from '../../types';
 import { cardOfItem, fillCard } from '../cards';
 import type { Ctx } from '../ctx';
-import { h, ICONS } from '../dom';
+import { h } from '../dom';
+import { emptyState } from '../empty';
 import { MainScreen } from '../shell';
 import { tr } from '../strings';
 import { moveInGrid, VirtualView } from '../virtual';
@@ -59,12 +60,7 @@ export class FavoritesScreen extends MainScreen {
       },
     });
     watchToggleClick(this.grid.el, (n) => this.grid.indexOf(n), (i) => this.toggleAt(i));
-    this.empty = h(
-      'div',
-      { class: 'empty-state' },
-      h('div', { class: 'empty-art', html: ICONS.favorites }),
-      h('p', { text: tr('favorites.empty') }),
-    );
+    this.empty = emptyState(tr('favorites.empty_title'), tr('favorites.empty'));
     this.hint = h('div', { class: 'muted hint-line', text: tr('favorites.hint') });
     this.content.appendChild(h('h1', { text: tr('nav.favorites') }));
     const organize = h('div', { class: 'btn focusable', text: tr('favorites.organize') });

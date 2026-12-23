@@ -48,7 +48,7 @@ export function fillCard(el: HTMLElement, d: CardData, o: CardOpts): void {
   el.textContent = '';
   el.classList.add('pcard');
   const box = h('div', { class: 'pc-img' + (d.logo ? ' logo' : ''), style: { height: o.imgH + 'px' } });
-  appendCover(box, d.img, o.w, o.imgH, 'pc-photo', d.logo ? 'live' : d.kind ?? 'vod', d.name);
+  appendCover(box, d.img, o.w, o.imgH, 'pc-photo', d.logo ? 'live' : d.kind ?? 'vod');
   if (d.badges && d.badges.length > 0) {
     const shown = d.badges.slice(0, 3);
     box.appendChild(
@@ -65,11 +65,13 @@ export function fillCard(el: HTMLElement, d: CardData, o: CardOpts): void {
   if (d.toggle) el.appendChild(h('span', { class: 'card-w', text: d.watched ? '↺' : '+', attrs: { title: d.watched ? tr('watched.unmark') : tr('watched.mark') } }));
   if (d.ratio && d.ratio > 0) el.appendChild(h('div', { class: 'mini-progress pc-prog' }, h('i', { style: { width: Math.round(Math.min(1, d.ratio) * 100) + '%' } })));
   if (d.imdb) el.appendChild(h('span', { class: 'pc-imdb' }, h('b', { class: 'imdb-star', text: '★' }), ' ' + ratingText(d.imdb)));
+  // sem subtítulo, o título pode usar as duas linhas da legenda (nas fileiras)
+  const capClass = 'pc-cap ell' + (d.sub ? '' : ' wrap');
   const capText = (d.num ? d.num + '  ' : '') + d.name;
   el.appendChild(
     d.fav
-      ? h('div', { class: 'pc-cap ell' }, h('b', { class: 'pc-fav', text: '★ ' }), capText)
-      : h('div', { class: 'pc-cap ell', text: capText }),
+      ? h('div', { class: capClass }, h('b', { class: 'pc-fav', text: '★ ' }), capText)
+      : h('div', { class: capClass, text: capText }),
   );
   if (d.sub) el.appendChild(h('div', { class: 'pc-sub ell', text: d.sub }));
 }

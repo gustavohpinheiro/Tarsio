@@ -15,6 +15,7 @@ import type { Item } from '../../types';
 import { cardOfItem, fillCard } from '../cards';
 import type { Ctx } from '../ctx';
 import { h } from '../dom';
+import { emptyState } from '../empty';
 import { loadingIndicator } from '../loading';
 import type { ModalBase } from '../modal';
 import { SearchField } from '../searchfield';
@@ -52,6 +53,7 @@ export class SearchScreen extends MainScreen {
   private results: Item[] = [];
   private unsubscribeLoading: (() => void) | undefined;
   private loadingNotice: HTMLElement;
+  private empty: HTMLElement | null = null;
 
   constructor(ctx: Ctx) {
     super(ctx, 'search');
@@ -119,6 +121,7 @@ export class SearchScreen extends MainScreen {
     this.content.appendChild(bar);
     this.content.appendChild(this.loadingNotice);
     this.content.appendChild(this.view.el);
+    this.showResults('');
     this.paint();
   }
 
@@ -166,7 +169,7 @@ export class SearchScreen extends MainScreen {
     const queryKey = searchKey(q, this.ctx.snap().counts);
     const renderKey = `${queryKey}|${this.ctx.stateRevision()}|${this.ctx.isLight() ? 1 : 0}`;
     if (renderKey === this.lastRenderKey) {
-      this.info.textContent = q.trim() ? (this.results.length ? tr('search.results', this.results.length) : tr('search.empty')) : tr('search.type_hint');
+      this.showResults(q);
       return;
     }
     const sameQuery = queryKey === this.lastQueryKey;
@@ -176,8 +179,18 @@ export class SearchScreen extends MainScreen {
     this.results = q.trim() ? this.ctx.core.search(q, 200) : [];
     this.view.setData(this.results.length, (i) => this.results[i]);
     if (this.results.length) this.view.setFocus(sameQuery && keep >= 0 ? Math.min(keep, this.results.length - 1) : 0);
-    this.info.textContent = q.trim() ? (this.results.length ? tr('search.results', this.results.length) : tr('search.empty')) : tr('search.type_hint');
+    this.showResults(q);
     this.paint();
+  }
+
+  /** Contagem no campo de cima; sem resultados (ou antes da busca), o aviso no lugar da grade. */
+  private showResults(query: string): void {
+    const found = this.results.length;
+    this.info.textContent = found ? tr('search.results', found) : '';
+    this.empty?.remove();
+    this.empty = found ? null : emptyState(tr(query.trim() ? 'search.empty' : 'search.start_title'), tr(query.trim() ? 'search.empty_hint' : 'search.type_hint'));
+    this.view.el.style.display = found ? '' : 'none';
+    if (this.empty) this.content.appendChild(this.empty);
   }
 
   /** Letras do teclado físico fora do campo: caem no campo. */

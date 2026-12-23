@@ -12,7 +12,8 @@ import { fmtBytes, fmtRecDuration } from '../../core/recorder';
 import type { LogicalKey } from '../../input/keys';
 import type { RecordingEntry } from '../../types';
 import type { Ctx } from '../ctx';
-import { h, ICONS } from '../dom';
+import { h } from '../dom';
+import { emptyState } from '../empty';
 import { MainScreen } from '../shell';
 import { tr } from '../strings';
 import { VirtualView } from '../virtual';
@@ -85,12 +86,7 @@ export class RecordingsScreen extends MainScreen {
       true,
     );
 
-    this.emptyEl = h(
-      'div',
-      { class: 'empty-state' },
-      h('div', { class: 'empty-art', html: ICONS.record }),
-      h('p', { text: tr('rec.empty') }),
-    );
+    this.emptyEl = emptyState(tr('rec.empty_title'), tr('rec.empty'));
     this.hintEl = h('div', { class: 'muted hint-line', text: tr('rec.hint') });
 
     this.content.appendChild(h('h1', { text: tr('rec.list_title') }));
