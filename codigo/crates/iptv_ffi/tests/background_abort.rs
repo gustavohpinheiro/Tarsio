@@ -103,3 +103,17 @@ fn playback_closes_and_defers_a_list_download() {
     call(&engine, "epg_refresh_if_stale", serde_json::json!([]));
     connections.recv_timeout(WAIT).expect("the list is downloaded after playback");
 }
+
+#[test]
+fn asking_for_the_list_again_drops_the_request_it_replaces() {
+    let (_dir, engine) = engine();
+    let (url, connections) = silent_server();
+    let add = serde_json::json!({"type": "add_source", "source": {"id": "list", "name": "List", "kind": "m3u_url", "url": format!("{url}/list.m3u")}});
+    call(&engine, "dispatch", serde_json::json!([add.to_string()]));
+    let mut first = connections.recv_timeout(WAIT).expect("list request");
+    let id = serde_json::from_str::<serde_json::Value>(&call(&engine, "snapshot_json", serde_json::json!([]))[1..]).unwrap()["sources"][0]["id"].clone();
+
+    call(&engine, "dispatch", serde_json::json!([serde_json::json!({"type": "refresh_source", "id": id}).to_string()]));
+    let _second = connections.recv_timeout(WAIT).expect("the new request");
+    assert!(closed(&mut first), "two connections to the same server");
+}

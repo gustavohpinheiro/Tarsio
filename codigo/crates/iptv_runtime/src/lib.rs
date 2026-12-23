@@ -1543,6 +1543,10 @@ impl Inner {
             },
         ) {
             old.cancel.store(true, Ordering::Relaxed);
+            // o pedido substituído fecha já: esperando o servidor, ele seria uma segunda conexão
+            if let Some(group) = lock(&self.background).remove(&key) {
+                group.abort();
+            }
         }
         *lock(&self.running.0) += 1;
         let me = Arc::clone(self);
