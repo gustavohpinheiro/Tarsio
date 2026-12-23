@@ -63,6 +63,13 @@ describe('PIN pelas setas', () => {
     expect(done).not.toHaveBeenCalled();
   });
 
+  it('confirma direto com OK quem digitou nos números', () => {
+    const done = vi.fn();
+    const pin = open(done);
+    pin.keys('4', '3', '2', '1', 'ok');
+    expect(done).toHaveBeenCalledWith('4321');
+  });
+
   it('apaga com ⌫ e com Voltar, e Voltar vazio fecha', () => {
     const cancel = vi.fn();
     const pin = open(() => {}, cancel);

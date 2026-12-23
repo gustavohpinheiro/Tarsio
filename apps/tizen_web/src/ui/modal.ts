@@ -350,6 +350,7 @@ export class ModalHost {
     const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '⌫', '0', 'OK'];
     let value = '';
     let idx = 0;
+    let byNumbers = false; // quem digitou nos números do controle confirma com OK direto
     const box = h('div', { class: 'search-box pin-slots' });
     const msg = h('div', { class: 'warn' });
     const buttons = keys.map((label) => h('span', { class: 'key focusable', text: label }));
@@ -387,12 +388,23 @@ export class ModalHost {
     this.show({
       el,
       onKey: (k) => {
-        if (isDigit(k)) type(k);
-        else if (k === 'left') idx = idx % 3 ? idx - 1 : idx;
+        if (isDigit(k)) {
+          type(k);
+          byNumbers = true;
+          paint();
+          return true;
+        }
+        if (k === 'ok') {
+          if (byNumbers) submit();
+          else press(keys[idx]);
+          paint();
+          return true;
+        }
+        byNumbers = false;
+        if (k === 'left') idx = idx % 3 ? idx - 1 : idx;
         else if (k === 'right') idx = idx % 3 < 2 ? idx + 1 : idx;
         else if (k === 'up') idx = idx >= 3 ? idx - 3 : idx;
         else if (k === 'down') idx = idx + 3 < keys.length ? idx + 3 : idx;
-        else if (k === 'ok') press(keys[idx]);
         else if (k === 'back') {
           if (value.length === 0) {
             this.closeTop();
