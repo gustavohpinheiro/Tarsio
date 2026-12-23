@@ -70,6 +70,37 @@ pub fn playable_url(url: &str) -> bool {
     matches!(scheme.as_deref(), Some("http" | "https" | "rtmp" | "rtmps" | "rtsp" | "rtp" | "udp"))
 }
 
+/// Protocols FFmpeg may use to play `url`, including what the stream refers to (HLS and DASH
+/// segments, keys, subtitle renditions, concat scripts). Never `file`: a remote playlist could
+/// otherwise read local files or, on Windows, send the user's password hash to a network share.
+fn protocols(url: &str) -> &'static str {
+    match url.split_once("://").map(|(scheme, _)| scheme.to_ascii_lowercase()).as_deref() {
+        Some("rtsp") => "rtsp,rtp,srtp,udp,tcp",
+        Some("rtmp" | "rtmps") => "rtmp,rtmps,tcp,tls",
+        Some("rtp" | "udp") => "rtp,udp",
+        _ => "http,https,tcp,tls,crypto,data",
+    }
+}
+
+/// `protocol_whitelist` as an item of an mpv key/value list; `%n%` keeps the commas in the value.
+pub fn whitelist_option(url: &str) -> String {
+    let list = protocols(url);
+    format!("protocol_whitelist=%{}%{list}", list.len())
+}
+
+/// What the stream of `url` needs on the mpv side. Applied before every `loadfile`.
+pub fn stream_settings(url: &str, live: bool) -> [(&'static str, String); 3] {
+    let whitelist = whitelist_option(url);
+    // live: read forward only, so that the player never seeks (a second request) on a stream. The
+    // libcurl backend of the Windows build ignores `seekable`, so live streams use FFmpeg's own.
+    let stream = if live { format!("{whitelist},seekable=0") } else { whitelist.clone() };
+    [
+        ("demuxer-lavf-o", whitelist),
+        ("stream-lavf-o", stream),
+        ("curl-enabled", if live { "no" } else { "yes" }.to_string()),
+    ]
+}
+
 fn emit(stage: &dyn Stage, generation: u64, mut event: Value) {
     event["g"] = json!(generation);
     let literal = event.to_string().replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029");
@@ -281,6 +312,9 @@ impl Player {
         }
         let mpv = self.engine()?;
         self.configure(&mpv, options, live);
+        for (name, value) in stream_settings(url, live) {
+            mpv.set(name, &value);
+        }
         self.stage.set_video_visible(true);
         // held until the entry is known, so the event loop cannot see the file before we do
         let mut session = lock(&self.session);
@@ -307,8 +341,6 @@ impl Player {
         let passthrough = options["passthrough"].as_bool().unwrap_or(false);
         mpv.set("audio-spdif", if passthrough { "ac3,eac3,dts" } else { "" });
         mpv.set("af", &lock(&self.audio_filter));
-        // live: read forward only, so that the player never seeks (a second request) on a stream
-        mpv.set("stream-lavf-o", if live { "seekable=0" } else { "" });
     }
 
     fn stop(&self) {
@@ -513,6 +545,14 @@ mod engine_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_network_protocols_are_allowed_below_a_stream() {
+        for url in ["http://a/b.m3u8", "HTTPS://a/b.ts", "rtsp://a/b", "rtmp://a/b", "udp://@239.0.0.1:1"] {
+            assert!(!protocols(url).split(',').any(|p| p == "file"), "{url}");
+        }
+        assert_eq!(whitelist_option("http://a"), "protocol_whitelist=%30%http,https,tcp,tls,crypto,data");
+    }
 
     #[test]
     fn only_network_streams_are_opened() {

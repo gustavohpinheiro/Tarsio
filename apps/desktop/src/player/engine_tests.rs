@@ -119,6 +119,105 @@ fn libmpv() -> PathBuf {
 
 const SILENT: [(&str, &str); 2] = [("vo", "null"), ("ao", "null")];
 
+/// Opens `url` with the application options plus `extra`; returns whether video was decoded and the
+/// messages libmpv logged.
+fn try_open(url: &str, extra: &[(&'static str, String)]) -> (bool, String) {
+    let mut settings = options(None);
+    settings.extend(SILENT.map(|(name, value)| (name, value.to_string())));
+    let mpv = Mpv::open(&mpv::library_candidates(&libmpv()), &settings).expect("libmpv");
+    for (name, value) in stream_settings(url, false) {
+        mpv.set(name, &value);
+    }
+    for (name, value) in extra {
+        mpv.set(name, value);
+    }
+    mpv.command(&["loadfile", url, "replace"]).expect("loadfile");
+    let started = Instant::now();
+    let mut messages = String::new();
+    let mut video = false;
+    while started.elapsed() < Duration::from_secs(8) && !video {
+        match mpv.wait(0.05) {
+            Event::Log(line) => messages.push_str(&(line + "\n")),
+            Event::Ended { .. } => break,
+            _ => {}
+        }
+        video = mpv.number("video-params/w").is_some();
+    }
+    // log messages arrive after the other events
+    let until = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < until {
+        if let Event::Log(line) = mpv.wait(0.05) {
+            messages.push_str(&(line + "\n"));
+        }
+    }
+    (video, messages)
+}
+
+/// `file:` plus the plain path, the form FFmpeg opens on every system (also `//server/share`).
+fn file_url(path: &Path) -> String {
+    format!("file:{}", path.to_string_lossy().replace('\\', "/"))
+}
+
+fn hls(segment: &str) -> Vec<u8> {
+    format!("#EXTM3U\n#EXT-X-TARGETDURATION:8\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:8,\n{segment}\n#EXT-X-ENDLIST\n")
+        .into_bytes()
+}
+
+#[test]
+fn a_remote_playlist_cannot_reach_local_files_or_shares() {
+    let _turn = alone();
+    let dir = std::env::temp_dir().join(format!("tarsio-hostile-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let target = dir.join("secret.ts");
+    std::fs::write(&target, CLIP).expect("write");
+    let local = file_url(&target);
+    let share = "file://tarsio-test.invalid/share/secret.ts"; // `//server/share` for FFmpeg on Windows
+
+    // the control: with `file` allowed this very playlist does read the local file
+    let server = serve(vec![("/local.m3u8", hls(&local))], false);
+    let allow = "protocol_whitelist=%20%file,http,tcp,crypto".to_string();
+    let url = format!("{}/local.m3u8", server.base);
+    let (video, _) = try_open(&url, &[("demuxer-lavf-o", allow)]);
+    assert!(video, "the hostile playlist must work without the protection, or this test proves nothing");
+
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("/local.m3u8", hls(&local)),
+        ("/share.m3u8", hls(share)),
+        ("/variant.m3u8", format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n{local}\n").into_bytes()),
+        ("/list.m3u", format!("#EXTM3U\n#EXTINF:-1,a\n{}\n#EXTINF:-1,b\n{share}\n", target.display()).into_bytes()),
+        // other spellings a plain list could use
+        ("/unc.m3u", b"#EXTM3U\n#EXTINF:-1,a\n\\\\tarsio-test.invalid\\share\\secret.ts\n".to_vec()),
+        ("/lavf.m3u", format!("#EXTM3U\n#EXTINF:-1,a\nlavf://{local}\n").into_bytes()),
+        ("/edl.m3u", format!("#EXTM3U\n#EXTINF:-1,a\nedl://{}\n", target.display()).into_bytes()),
+        ("/appending.m3u", format!("#EXTM3U\n#EXTINF:-1,a\nappending://{}\n", target.display()).into_bytes()),
+        ("/concat.ts", format!("ffconcat version 1.0\nfile '{local}'\n").into_bytes()),
+        ("/edl.ts", format!("# mpv EDL v0\n{}\n", target.display()).into_bytes()),
+        (
+            "/manifest.mpd",
+            format!(
+                "<?xml version=\"1.0\"?><MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" type=\"static\" \
+                 mediaPresentationDuration=\"PT8S\" profiles=\"urn:mpeg:dash:profile:isoff-on-demand:2011\">\
+                 <Period><AdaptationSet mimeType=\"video/mp2t\"><Representation id=\"v\" bandwidth=\"1\">\
+                 <BaseURL>{local}</BaseURL></Representation></AdaptationSet></Period></MPD>"
+            )
+            .into_bytes(),
+        ),
+    ];
+    for (path, body) in cases {
+        let name: &'static str = path;
+        let server = serve(vec![(name, body)], false);
+        let (video, messages) = try_open(&format!("{}{path}", server.base), &[]);
+        eprintln!("--- {path}\n{messages}");
+        assert!(!video, "{path} reached the local file");
+        assert!(!messages.contains("Permission denied") && !messages.contains("No such file"), "{path} touched the path");
+    }
+    // the refusal comes before the file or the server of the share is touched
+    let server = serve(vec![("/share.m3u8", hls(share))], false);
+    let (_, messages) = try_open(&format!("{}/share.m3u8", server.base), &[]);
+    assert!(messages.contains("not on whitelist"), "{messages}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 struct Recorder(Arc<Mutex<Vec<Value>>>);
 
 impl Stage for Recorder {
@@ -189,6 +288,70 @@ fn a_refused_stream_reports_the_status() {
     assert_eq!(events.first().map(|e| e["v"].clone()), Some(json!("loading")));
     drop(events);
     // an instance left alive would keep FFmpeg's log for itself
+    player.shutdown();
+}
+
+#[test]
+fn a_live_stream_is_one_request_even_when_the_server_offers_ranges() {
+    let _turn = alone();
+    let server = serve(vec![("/live.ts", CLIP.repeat(4))], true);
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/live.ts", server.base), true);
+    assert!(wait_for(&events, state("playing")), "{:?}", lock(&events));
+    std::thread::sleep(Duration::from_secs(2));
+    let log = lock(&server.log);
+    assert_eq!(log.paths, vec!["/live.ts"]);
+    drop(log);
+    player.shutdown();
+}
+
+#[test]
+fn seeking_and_zapping_keep_a_single_connection() {
+    let _turn = alone();
+    let server = serve(vec![("/movie.ts", CLIP.repeat(6)), ("/other.ts", CLIP.repeat(6))], true);
+    // a tiny cache, so that a seek has to ask the server again
+    let (player, events) = player(&[SILENT[0], SILENT[1], ("cache", "no")]);
+    open(&player, 1, &format!("{}/movie.ts", server.base), false);
+    assert!(wait_for(&events, state("playing")), "{:?}", lock(&events));
+    std::thread::sleep(Duration::from_secs(1));
+    player.call("playerSeek", &[json!(30_000)]);
+    std::thread::sleep(Duration::from_secs(2));
+    open(&player, 2, &format!("{}/other.ts", server.base), false);
+    std::thread::sleep(Duration::from_secs(2));
+    let log = lock(&server.log);
+    eprintln!("requests {:?}, most at once {}", log.paths, log.concurrent);
+    // Windows uses libcurl, which closes before asking again; FFmpeg's own HTTP may overlap briefly
+    let limit = if cfg!(windows) { 1 } else { 2 };
+    assert!(log.concurrent <= limit, "{} connections at once", log.concurrent);
+    drop(log);
+    player.shutdown();
+}
+
+/// Needs a sound device; the clip is silent. `cargo test -- --ignored audio`.
+#[test]
+#[ignore = "needs a sound device"]
+fn audio_goes_to_the_system_output_with_the_chosen_volume() {
+    let _turn = alone();
+    let server = serve(vec![("/a.ts", CLIP.repeat(3))], true);
+    let (player, events) = player(&[("vo", "null")]);
+    open(&player, 1, &format!("{}/a.ts", server.base), true);
+    assert!(wait_for(&events, state("playing")), "{:?}", lock(&events));
+    player.call("changeVolume", &[json!(-60)]);
+    let filter = r#"{"eq":[3],"bands":[["peaking",1000,1]],"gain":3,"limit":-1}"#;
+    player.call("playerAudio", &[json!(filter)]);
+    std::thread::sleep(Duration::from_secs(2));
+    let mpv = player.current().expect("engine");
+    let report = [
+        "current-ao", "audio-out-params/samplerate", "audio-out-params/channel-count", "volume", "mute",
+        "ao-volume", "af", "audio-pts",
+    ]
+    .map(|name| format!("{name}={:?}", mpv.get(name)));
+    eprintln!("{}", report.join("\n"));
+    assert!(mpv.get("current-ao").is_some_and(|ao| ao != "null"));
+    assert!(mpv.number("audio-out-params/samplerate").is_some_and(|rate| rate > 0.0));
+    assert_eq!(mpv.number("volume"), Some(40.0));
+    assert!(mpv.number("audio-pts").is_some_and(|pts| pts > 0.5));
+    drop(mpv);
     player.shutdown();
 }
 
