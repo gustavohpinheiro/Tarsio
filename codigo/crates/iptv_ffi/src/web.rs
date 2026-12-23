@@ -591,13 +591,16 @@ impl Engine {
             "onboarding_skip" => Some(Action::OnboardingSkip),
             "set_light_mode" => Some(Action::SetLightMode(v["on"].as_bool().unwrap_or(false))),
             "set_language" => Lang::parse(text("lang")).map(Action::SetLanguage),
+            // a página manda `id`, como no núcleo wasm
             "refresh_source" => {
                 self.forget_web_caches();
-                Some(Action::RefreshSource(text("source_id").to_string()))
+                Some(Action::RefreshSource(v["id"].as_str().unwrap_or_else(|| text("source_id")).to_string()))
             }
             "remove_source" => {
-                self.forget_web_source(text("source_id"));
-                Some(Action::RemoveSource(text("source_id").to_string()))
+                if !self.web_sensitive_allowed() { return Err("PIN necessário".into()); }
+                let id = v["id"].as_str().unwrap_or_else(|| text("source_id")).to_string();
+                self.forget_web_source(&id);
+                Some(Action::RemoveSource(id))
             }
             "tick" => Some(Action::Tick { now_ms: v["now_ms"].as_i64().unwrap_or(0) }),
             // importação de configuração (fontes sem senha, preferências e áudio por perfil)
