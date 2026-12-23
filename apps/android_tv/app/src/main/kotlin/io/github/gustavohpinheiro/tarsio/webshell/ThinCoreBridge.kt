@@ -14,8 +14,8 @@ import uniffi.iptv_ffi.Engine
  * e é respondida pelo núcleo Rust nativo (SQLite em disco), o mesmo do app Compose. O formato do
  * retorno (tipo + valor) está descrito em `iptv_ffi/src/web.rs`.
  *
- * Só atende enquanto a página carregada é a do app ([trusted]); erros do núcleo (resposta `e...`)
- * vão para o logcat e a página recebe `u` (indefinido).
+ * Só atende enquanto a página carregada é a do app ([trusted]); nos erros do núcleo (resposta `e...`)
+ * o logcat registra o método, e a página recebe `u` (indefinido) ou, em `dispatch`, o próprio erro.
  */
 class ThinCoreBridge(
     private val webCall: (String, String) -> String,
@@ -64,8 +64,10 @@ class ThinCoreBridge(
             return "u"
         }
         if (reply.startsWith("e")) {
-            Log.w(TAG, clean(reply))
-            return "u"
+            // só o método: o motivo pode citar um endereço com usuário e senha
+            Log.w(TAG, "$method: erro do núcleo")
+            // `dispatch`: a página lança e mostra o motivo; sem isto a ação recusada parecia ter dado certo
+            return if (method == "dispatch") "e" + clean(reply.drop(1)) else "u"
         }
         if (method in HOME_DIRTY_METHODS && !reply.startsWith("x")) {
             onHomeDirty()
