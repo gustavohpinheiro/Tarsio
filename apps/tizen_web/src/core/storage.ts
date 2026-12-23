@@ -185,6 +185,8 @@ export interface Prefs {
   dnsCustom: string;
   /** Servidor alternativo por fonte (id da fonte -> host[:porta] ou URL base). */
   altServers: Record<string, string>;
+  /** Servidor e usuário da lista quando o alternativo foi gravado. */
+  altOwners: Record<string, string>;
   /** Hosts dos streams de cada fonte M3U (para achar a fonte do item pelo host). */
   srcHosts: Record<string, string[]>;
   /** O Modo leve automático já foi avaliado neste aparelho. */
@@ -216,6 +218,7 @@ export const DEFAULT_PREFS: Prefs = {
   dnsMode: 'system',
   dnsCustom: '',
   altServers: {},
+  altOwners: {},
   srcHosts: {},
   lightChecked: false,
   reopenLastLive: true,

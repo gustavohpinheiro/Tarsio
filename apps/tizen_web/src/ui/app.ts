@@ -42,7 +42,7 @@ import { installSamsungVoice, samsungVoiceApi } from '../input/samsung-voice';
 import { deliverVoiceText, focusedVoiceField, isEditableVoiceField, routeVoiceCommand, type EditableVoiceField } from '../input/voice';
 import { dictate, voiceSupported } from '../input/dictation';
 import { CastClient, castItemEligible, type CastNotice } from '../core/cast';
-import { altUrlForItem } from '../core/altserver';
+import { altUrlForItem, reconcileAlt } from '../core/altserver';
 import { withCastNotice, withVoiceNotice } from './voice-notice';
 import type { Effect, Item, PlayRequest, Snapshot, SourceRecord } from '../types';
 import { AltOfferGate, enabledOnly, isListEnabled, nextVersion } from '../core/source-gate';
@@ -735,7 +735,7 @@ export class App implements Ctx {
     const loadCatalog = () => {
     if (thin) {
       // catálogo no SQLite nativo: redesenha a tela montada sem recriar o DOM (sem IndexedDB, wasm ou Workers)
-      (window as unknown as { __tnThinChanged?: () => void }).__tnThinChanged = () => { this.userRev++; this.refresh(); this.epg.maintainNative(); };
+      (window as unknown as { __tnThinChanged?: () => void }).__tnThinChanged = () => { this.userRev++; this.reconcileAltServers(); this.refresh(); this.epg.maintainNative(); };
       (window as unknown as { __tnThinEpgFailed?: (message: string) => void }).__tnThinEpgFailed = (message) => { this.toast(message); this.refresh(); };
       (window as unknown as { __tnThinAccessChanged?: (profile: string) => void }).__tnThinAccessChanged = (profile) => {
         this.dropHomeLinkForProfile(profile);
@@ -744,6 +744,7 @@ export class App implements Ctx {
         this.refresh();
       };
       (window as unknown as { __tnHomeLink?: () => void }).__tnHomeLink = () => { void this.handleHomeLink(); };
+      this.reconcileAltServers();
       this.syncAltServersToCore(this.prefs().altServers);
       // inicia o CastContext fora do caminho de abrir vídeo (assíncrono no lado nativo)
       if (this.cast.supported()) setTimeout(() => this.cast.getState(), 0);
@@ -1249,6 +1250,7 @@ export class App implements Ctx {
 
   applyEffects(effects: Effect[]): void {
     this.exec.execute(effects);
+    if (isThinShell()) this.reconcileAltServers();
     this.refresh();
   }
 
@@ -1659,6 +1661,12 @@ export class App implements Ctx {
     const prev = this.prefs();
     this.store.save('prefs', { ...prev, ...p });
     if (p.altServers) this.syncAltServersToCore(p.altServers, prev.altServers);
+  }
+
+  /** Casco fino: as listas mudam no núcleo; a página solta o alternativo que era de outro servidor ou usuário. */
+  private reconcileAltServers(): void {
+    const kept = reconcileAlt(this.prefs(), this.core.snapshot().sources);
+    if (kept) this.savePrefs(kept);
   }
 
   private syncAltServersToCore(next?: Record<string, string>, prev?: Record<string, string>): void {

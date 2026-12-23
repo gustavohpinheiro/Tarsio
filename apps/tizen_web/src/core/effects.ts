@@ -3,6 +3,7 @@
 
 /** Executor de efeitos: realiza no mundo real o que o núcleo Rust pediu e devolve o resultado como ação. */
 
+import { reconcileAlt, type AltPrefs } from './altserver';
 import type { Core } from './engine';
 import type { SourceLoader } from './sources';
 import type { Store } from './storage';
@@ -51,6 +52,7 @@ export class EffectExecutor {
         this.d.store.save('settings', e.settings);
         break;
       case 'persist_sources':
+        this.forgetStaleAlt(e.sources);
         this.d.store.save('sources', e.sources);
         break;
       case 'persist_profile':
@@ -80,6 +82,13 @@ export class EffectExecutor {
       default:
         break;
     }
+  }
+
+  /** Antes de a lista nova ser usada: o alternativo do servidor ou usuário anterior sai das preferências. */
+  private forgetStaleAlt(sources: SourceRecord[]): void {
+    const prefs = this.d.store.load<Record<string, unknown> & AltPrefs>('prefs', {});
+    const kept = reconcileAlt(prefs, sources, this.d.store.load<SourceRecord[]>('sources', []));
+    if (kept) this.d.store.save('prefs', { ...prefs, ...kept });
   }
 
   private recordFor(id: string, sources: { id: string }[]): SourceRecord | null {
