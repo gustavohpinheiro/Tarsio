@@ -159,7 +159,7 @@ function makeChannel() {
   return new SecureChannel(unbase64url(pair.secret), 'phone', { received: pair.received, onReceive: received => { if (pair) { pair.received = received; save(); } } });
 }
 // Controls only work while the room socket is open (the TV ignores anything else anyway).
-function link(on) { document.querySelectorAll('[data-needs-link]').forEach(el => { el.disabled = !on; }); }
+function link(on) { if (!on) stopHold(); document.querySelectorAll('[data-needs-link]').forEach(el => { el.disabled = !on; }); }
 function budget() { while (sent.length && Date.now() - sent[0] >= 61000) sent.shift(); return sent.length; }
 async function initialize() {
   link(false);
@@ -276,7 +276,25 @@ function send(message, key = false) {
     if (!key && unanswered) { clearTimeout(awaiting); awaiting = setTimeout(() => help('noAnswer'), 15000); }
   }).catch(() => { if (!stopped && ws === activeWs) status('disconnected', 'err', unanswered ? 'unknown' : 'lostHelp'); }).then(() => { queued--; });
 }
-document.querySelectorAll('[data-key]').forEach(el => el.addEventListener('click', () => send({ type: 'key', key: el.dataset.key }, true)));
+// Holding an arrow repeats it, slowly enough to stay within the per-minute budget.
+const ARROWS = new Set(['up', 'down', 'left', 'right']), REPEAT_DELAY_MS = 400, REPEAT_EVERY_MS = 600;
+let hold, repeated = false;
+function stopHold() { clearTimeout(hold); }
+function pressKey(key) { navigator.vibrate?.(10); send({ type: 'key', key }, true); }
+document.querySelectorAll('[data-key]').forEach(el => {
+  const key = el.dataset.key;
+  // The click that ends a long press was already sent by the repetition; keyboard clicks have no detail.
+  el.addEventListener('click', event => { if (repeated && event?.detail !== 0) { repeated = false; return; } pressKey(key); });
+  if (!ARROWS.has(key)) return;
+  const again = () => {
+    if (!ws || ws.readyState !== WebSocket.OPEN || budget() + queued >= LIMIT) return;
+    repeated = true; pressKey(key); hold = setTimeout(again, REPEAT_EVERY_MS);
+  };
+  el.addEventListener('pointerdown', () => { stopHold(); repeated = false; hold = setTimeout(again, REPEAT_DELAY_MS); });
+  for (const end of ['pointerup', 'pointerleave', 'pointercancel', 'blur']) el.addEventListener(end, stopHold);
+  el.addEventListener('contextmenu', event => event.preventDefault());
+});
+globalThis.addEventListener?.('blur', stopHold);
 const sendText = () => send({ type: 'text', text: $('text').value });
 $('sendText').onclick = sendText;
 $('text').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); sendText(); } });
@@ -317,7 +335,7 @@ $('forgetNo').onclick = () => askForget(false);
 $('forgetYes').onclick = () => {
   askForget(false);
   stopped = true; clearTimeout(retry); clearInterval(timer); pendingText = null; channel = null; localStorage.removeItem(STORE); pair = null; link(false); settle(); if (ws) ws.close(); unpaired('scan', 'scanHelp'); };
-document.addEventListener('visibilitychange', () => { if (document.hidden) { if (ws) ws.close(); } else if (pair && !stopped && (!ws || ws.readyState > 1)) connect(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { stopHold(); if (ws) ws.close(); } else if (pair && !stopped && (!ws || ws.readyState > 1)) connect(); });
 $('lang').onchange = () => {
   if (!words[$('lang').value]) return;
   lang = $('lang').value; t = words[lang];

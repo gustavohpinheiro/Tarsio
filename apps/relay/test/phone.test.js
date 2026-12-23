@@ -14,7 +14,7 @@ async function load(language = 'en', { languages, choice, upload = false, hash =
   const page = new URL('https://relay.example/' + (hash ? '#room=' + room + '&key=' + base64url(seed) + (upload ? '&file=1' : '') : ''));
   const elements = new Map(), keys = [], linked = [];
   const element = id => { if (!elements.has(id)) elements.set(id, { value: '', textContent: '', dataset: {}, setAttribute() {}, addEventListener(type, fn) { this[type] = fn; } }); return elements.get(id); };
-  for (const key of ['up', 'ok', 'back', 'play_pause', 'ch_up']) keys.push({ dataset: { key }, addEventListener(type, fn) { this.click = fn; } });
+  for (const key of ['up', 'ok', 'back', 'play_pause', 'ch_up']) keys.push({ dataset: { key }, addEventListener(type, fn) { this[type] = fn; } });
   const saved = new Map(), sockets = [];
   class FakeSocket {
     static OPEN = 1;
@@ -383,4 +383,33 @@ it('asks before forgetting the TV', async () => {
   ctx.element('forgetNo').onclick();
   expect(ctx.element('forgetBox').hidden).toBe(true);
   expect(ctx.saved.has('tarsio.relay.pair.v1')).toBe(true);
+});
+
+it('repeats a held arrow every 600 ms until it is released, and vibrates', async () => {
+  const ctx = await load();
+  const vibrate = vi.fn();
+  navigator.vibrate = vibrate;
+  await open(ctx);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const [up, ok] = ctx.keys;
+  expect(ok.pointerdown).toBeUndefined();
+  up.pointerdown();
+  vi.advanceTimersByTime(399);
+  expect(vibrate).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  vi.advanceTimersByTime(599);
+  expect(vibrate).toHaveBeenCalledTimes(1);
+  vi.advanceTimersByTime(1);
+  expect(vibrate).toHaveBeenCalledTimes(2);
+  up.pointerup();
+  up.click({ detail: 1 });
+  vi.advanceTimersByTime(3000);
+  expect(vibrate).toHaveBeenCalledTimes(2);
+  up.click({ detail: 1 });
+  expect(vibrate).toHaveBeenCalledTimes(3);
+  up.pointerdown();
+  ctx.sockets[0].readyState = 3;
+  ctx.sockets[0].onclose({ code: 1006, reason: '' });
+  vi.advanceTimersByTime(3000);
+  expect(vibrate).toHaveBeenCalledTimes(3);
 });
