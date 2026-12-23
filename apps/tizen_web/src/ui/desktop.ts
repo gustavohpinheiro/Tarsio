@@ -13,7 +13,7 @@ import { fmtDuration, overrideStrings, tr } from './strings';
 const BACK_HINT = ['Esc volta', 'Esc goes back', 'Esc vuelve'];
 
 /** Textos que falam em controle remoto ou em TV, na versão de computador. */
-const DESKTOP_STRINGS: Record<string, [string, string, string]> = {
+export const DESKTOP_STRINGS: Record<string, [string, string, string]> = {
   'live.press_ok': ['Clique num canal para assistir', 'Click a channel to watch', 'Haz clic en un canal para verlo'],
   'live.preview_unavailable': ['Canal indisponível no momento', 'Channel unavailable right now', 'Canal no disponible en este momento'],
   'player.hints': ['', '', ''],

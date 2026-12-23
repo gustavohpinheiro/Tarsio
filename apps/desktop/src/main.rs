@@ -788,6 +788,14 @@ mod tests {
     }
 
     #[test]
+    fn the_computer_stylesheet_is_the_last_thing_in_the_page() {
+        let html = include_str!("../../tizen_web/index.html");
+        let served = String::from_utf8(classic_scripts(html.as_bytes())).expect("utf-8");
+        assert!(served.contains(r#"<link rel="stylesheet" href="./desktop.css"></body>"#));
+        assert!(!html.contains("desktop.css"), "the TV page must not carry it");
+    }
+
+    #[test]
     fn only_the_app_origin_may_be_navigated_to() {
         for url in ["tarsio://localhost/index.html", "http://tarsio.localhost/index.html"] {
             assert!(is_app_url(&url.parse().expect("url")), "{url}");

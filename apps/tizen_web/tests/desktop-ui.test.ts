@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { FULLSCREEN } from '../src/player/adapter';
+import { DESKTOP_STRINGS } from '../src/ui/desktop';
+import { isDesktopUi, shellCall } from '../src/ui/desktopmode';
+import { applyStage } from '../src/ui/layout';
+import { overrideStrings, setLang, tr } from '../src/ui/strings';
+import { fitGrid } from '../src/ui/virtual';
+
+const computer = () => vi.stubGlobal('document', { documentElement: { classList: { contains: (name: string) => name === 'desktop' } } });
+const stage = () => ({ style: {} as Record<string, string> }) as unknown as HTMLElement;
+
+describe('interface de computador', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    overrideStrings({});
+    setLang('pt-BR');
+    FULLSCREEN.w = 1920;
+    FULLSCREEN.h = 1080;
+  });
+
+  it('só vale com a marca da casca', () => {
+    expect(isDesktopUi()).toBe(false);
+    computer();
+    expect(isDesktopUi()).toBe(true);
+  });
+
+  it('o palco é a janela, sem escala nem faixas, e o vídeo em tela cheia a acompanha', () => {
+    computer();
+    const el = stage();
+    expect(applyStage(el, 2560, 1080)).toEqual({ scale: 1, offsetX: 0, offsetY: 0 });
+    expect([el.style.width, el.style.height, el.style.transform]).toEqual(['2560px', '1080px', '']);
+    expect([FULLSCREEN.w, FULLSCREEN.h]).toEqual([2560, 1080]);
+  });
+
+  it('na TV o palco continua escalado', () => {
+    const el = stage();
+    expect(applyStage(el, 1280, 800).offsetY).toBe(40);
+    expect(el.style.transform).toContain('scale(');
+    expect(el.style.width).toBeUndefined();
+  });
+
+  it('a grade ganha colunas com a largura e a capa mantém 2:3', () => {
+    // 1200 / 170 = 7 colunas de 171 px; capa de 155 x 233 mais legenda (44) e margem (16)
+    expect(fitGrid(1200, 170)).toEqual({ cols: 7, cellW: 171, rowH: 293 });
+    expect(fitGrid(2200, 170).cols).toBe(12);
+    expect(fitGrid(100, 170).cols).toBe(1);
+  });
+
+  it('os textos de computador substituem chaves que existem e não falam em controle remoto', () => {
+    for (const [key, row] of Object.entries(DESKTOP_STRINGS)) {
+      expect(tr(key), key).not.toBe(key);
+      for (const text of row) expect(text, key).not.toMatch(/\bTV\b|\bOK\b|[Vv]ermelh|[Aa]marel|\bRed key\b|[Tt]ecla [Vv]oltar/);
+    }
+    overrideStrings(DESKTOP_STRINGS);
+    setLang('pt-BR');
+    expect(tr('first.type')).toBe('Adicionar a lista');
+    setLang('en');
+    expect(tr('first.type')).toBe('Add the playlist');
+  });
+
+  it('fora do app do computador não há chamada à casca', () => {
+    expect(shellCall('toggleMaximize')).toBeNull();
+    const call = vi.fn(() => 'ok');
+    vi.stubGlobal('window', { TarsioShell: { call } });
+    expect(shellCall('minimizeWindow', 1)).toBe('ok');
+    expect(call).toHaveBeenCalledWith('minimizeWindow', [1]);
+  });
+});

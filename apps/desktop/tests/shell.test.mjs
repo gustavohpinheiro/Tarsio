@@ -62,6 +62,19 @@ test('F and M are shortcuts only while the page does not expect text', () => {
   }
 });
 
+test('without a menu, Ctrl+O and Ctrl+Q still work, even from a text field', () => {
+  const shell = load();
+  assert.equal(shell.dispatch('keydown', { key: 'o', ctrlKey: true, target: { tagName: 'INPUT' } }), true);
+  assert.equal(shell.dispatch('keydown', { key: 'Q', ctrlKey: true }), true);
+  assert.deepEqual(shell.sent(), ['pageStarted', 'openPlaylist', 'exitApp']);
+});
+
+test('the page gets the window bridge that draws the title bar and the player controls', () => {
+  const shell = load();
+  shell.window.TarsioShell.call('toggleMaximize', []);
+  assert.deepEqual(shell.sent(), ['pageStarted', 'toggleMaximize']);
+});
+
 test('the context menu, which offers reload, only opens on text fields', () => {
   const shell = load();
   assert.equal(shell.dispatch('contextmenu', { target: { tagName: 'DIV' } }), true);
