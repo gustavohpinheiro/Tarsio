@@ -342,7 +342,12 @@ fn page_reply(method: &str, reply: String) -> String {
     }
     // the method only: the reason may quote an address with a user name and password
     eprintln!("core: {} failed", method.chars().take(60).collect::<String>());
-    if method == "dispatch" { reply } else { "u".into() }
+    if method != "dispatch" {
+        return "u".into();
+    }
+    // as the Android bridge does: short, and without line breaks or control characters
+    let reason = reply[1..].chars().take(120).map(|c| if c.is_control() { ' ' } else { c });
+    std::iter::once('e').chain(reason).collect()
 }
 
 /// `window.TarsioNative` and the shortcuts of the shell.
@@ -710,6 +715,16 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         };
         assert!(status.success(), "{status}");
+    }
+
+    #[test]
+    fn a_refused_action_reaches_the_page_and_other_errors_do_not() {
+        assert_eq!(page_reply("dispatch", "edispatch: PIN".into()), "edispatch: PIN");
+        assert_eq!(page_reply("items_page", "eitems_page: detail".into()), "u");
+        assert_eq!(page_reply("dispatch", "s[]".into()), "s[]");
+        let long = page_reply("dispatch", format!("edispatch: a\n\tb {}", "\u{e9}".repeat(300)));
+        assert!(long.starts_with("edispatch: a  b "), "{long}");
+        assert_eq!(long.chars().count(), 121);
     }
 
     #[test]
