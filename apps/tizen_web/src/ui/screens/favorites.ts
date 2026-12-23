@@ -26,6 +26,7 @@ export class FavoritesScreen extends MainScreen {
   private selected = new Set<string>();
   private grid: VirtualView<Item>;
   private empty: HTMLElement;
+  private organizeBtn!: HTMLElement;
   private hint: HTMLElement;
   private sig = '';
 
@@ -46,7 +47,7 @@ export class FavoritesScreen extends MainScreen {
           el.textContent = '';
           return;
         }
-        fillCard(el, cardOfItem(it, this.ctx.resume), { w: CELL_W - 24, imgH: 336 });
+        fillCard(el, cardOfItem(it, this.ctx.resume), { w: CELL_W - 24, imgH: 328 });
         if (this.selecting) el.appendChild(h('span', { class: 'badge', text: this.selected.has(it.id) ? '✓' : '○' }));
       },
       onHover: (i) => {
@@ -63,9 +64,9 @@ export class FavoritesScreen extends MainScreen {
     this.empty = emptyState(tr('favorites.empty_title'), tr('favorites.empty'));
     this.hint = h('div', { class: 'muted hint-line', text: tr('favorites.hint') });
     this.content.appendChild(h('h1', { text: tr('nav.favorites') }));
-    const organize = h('div', { class: 'btn focusable', text: tr('favorites.organize') });
-    organize.addEventListener('click', () => this.organize());
-    this.content.appendChild(organize);
+    this.organizeBtn = h('div', { class: 'btn focusable', text: tr('favorites.organize') });
+    this.organizeBtn.addEventListener('click', () => this.organize());
+    this.content.appendChild(this.organizeBtn);
     this.content.appendChild(this.grid.el);
     this.content.appendChild(this.empty);
     this.content.appendChild(this.hint);
@@ -83,8 +84,10 @@ export class FavoritesScreen extends MainScreen {
     this.empty.style.display = this.favs.length ? 'none' : 'flex';
     this.grid.el.style.display = this.favs.length ? '' : 'none';
     this.hint.style.display = this.favs.length ? '' : 'none';
-    this.grid.setActive(this.zone === 'content');
+    // dentro de uma pasta vazia ainda é preciso poder trocar ou apagar a pasta
+    this.organizeBtn.style.display = this.favs.length || this.folder ? '' : 'none';
     this.settleFocus();
+    this.zoneChanged();
   }
 
   private pick(it: Item): void {
@@ -126,7 +129,8 @@ export class FavoritesScreen extends MainScreen {
 
   override onKey(k: LogicalKey): boolean {
     if (k === 'blue') { this.organize(); return true; }
-    if (k === 'ok' && this.zone === 'content' && this.favs.length === 0) { this.organize(); return true; }
+    // em pasta vazia o único alvo visível é o Organizar; na lista geral vazia ele some
+    if (k === 'ok' && this.zone === 'content' && this.favs.length === 0 && this.folder) { this.organize(); return true; }
     return super.onKey(k);
   }
 
@@ -137,8 +141,13 @@ export class FavoritesScreen extends MainScreen {
     this.build();
   }
 
+  protected hasFocusTarget(): boolean {
+    return this.favs.length > 0 || !!this.folder;
+  }
+
   protected zoneChanged(): void {
     this.grid.setActive(this.zone === 'content');
+    this.organizeBtn.classList.toggle('focus', this.zone === 'content' && this.favs.length === 0 && !!this.folder);
   }
 
   private toggleAt(i: number): void {

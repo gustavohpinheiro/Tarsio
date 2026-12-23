@@ -65,6 +65,8 @@ export class LiveScreen extends MainScreen {
   private loading: CatalogLoading;
   private selecting = false;
   private selected = new Set<string>();
+  private catTitle = h('div', { class: 'col-title ell', text: tr('nav.live') });
+  private previewedRow: Element | null = null;
 
   constructor(ctx: Ctx) {
     super(ctx, 'live', false, true);
@@ -76,7 +78,7 @@ export class LiveScreen extends MainScreen {
       rowH: 76,
       viewportH: 820,
       render: (el, c) => {
-        el.className = 'vcell row cat-row focusable';
+        el.className = 'vcell row cat-row focusable' + (c?.id === this.catId ? ' current' : '');
         el.textContent = '';
         if (!c) return;
         el.title = c.name;
@@ -98,8 +100,8 @@ export class LiveScreen extends MainScreen {
       rowH: 76,
       viewportH: 748,
       showPosition: true,
-      render: (el, it) => {
-        el.className = 'vcell row focusable';
+      render: (el, it, i) => {
+        el.className = this.channelRowClass(i);
         el.textContent = '';
         if (!it) return;
         el.appendChild(h('span', { class: 'num', text: it.n ? String(it.n) : '' }));
@@ -167,7 +169,7 @@ export class LiveScreen extends MainScreen {
       if (it) this.openEpgPicker(it);
     });
     const bar = h('div', { class: 'search-bar' }, this.field.el, this.toggle, this.countEl);
-    const left = h('div', { class: 'col', style: { width: '440px' } }, h('div', { class: 'col-title', text: tr('nav.live') }), this.catView.el);
+    const left = h('div', { class: 'col', style: { width: '440px' } }, this.catTitle, this.catView.el);
     const mid = h('div', { class: 'col', style: { width: '660px' } }, bar, this.chView.el, this.loading.el, this.empty);
     const right = h(
       'div',
@@ -230,6 +232,7 @@ export class LiveScreen extends MainScreen {
 
   private selectCategory(id: string, keepFocus = false): void {
     this.catId = id;
+    this.markCategory();
     this.ctx.resume.setLastLiveCategory(id);
     this.ctx.core.raw.set_live_context(id === FAV ? '' : id);
     const cache = new PageCache<Item>((o, l) => this.ctx.core.page('live', id, o, l));
@@ -327,6 +330,30 @@ export class LiveScreen extends MainScreen {
     this.field.el.classList.toggle('focus', on && this.sub === 'search');
     this.toggle.classList.toggle('focus', on && this.sub === 'toggle');
     this.epgPickBtn.classList.toggle('focus', on && this.sub === 'epg_pick');
+    this.markPreviewed();
+  }
+
+  /** A categoria aberta fica marcada (fundo, sem borda: borda é foco) e dá nome à coluna. */
+  private markCategory(): void {
+    const name = this.cats.find((c) => c.id === this.catId)?.name;
+    this.catTitle.textContent = name ? `${tr('nav.live')}  ·  ${name}` : tr('nav.live');
+    this.catView.el.querySelectorAll<HTMLElement>('[data-i]').forEach((cell) => cell.classList.toggle('current', this.cats[Number(cell.getAttribute('data-i'))]?.id === this.catId));
+  }
+
+  /** O canal em foco é o da prévia, mas o foco visível está em outro lugar. */
+  private previewElsewhere(): boolean {
+    return this.sub === 'epg_pick' || (this.sub === 'channels' && this.zone !== 'content');
+  }
+
+  private channelRowClass(i: number): string {
+    return 'vcell row focusable' + (i === this.chView?.focusIndex && this.previewElsewhere() ? ' current' : '');
+  }
+
+  /** O canal da prévia continua marcado quando o foco vai para outro lugar. */
+  private markPreviewed(): void {
+    this.previewedRow?.classList.remove('current');
+    this.previewedRow = this.previewElsewhere() ? this.chView.el.querySelector(`[data-i="${this.chView.focusIndex}"]`) : null;
+    this.previewedRow?.classList.add('current');
   }
 
   private focused(): Item | undefined {
@@ -343,39 +370,30 @@ export class LiveScreen extends MainScreen {
     }
     const nn = this.nowNextOf(it);
     if (nn?.now) {
-      this.epgBox.appendChild(h('div', { class: 'label', text: tr('live.now') }));
-      this.epgBox.appendChild(h('div', { class: 'title', text: nn.now.t }));
-      this.epgBox.appendChild(
-        h('div', { class: 'ts', text: `${fmtClock(nn.now.s)} – ${fmtClock(nn.now.e)}` }),
-      );
+      this.epgBox.appendChild(h('div', { class: 'epg-label', text: tr('live.now') }));
+      this.epgBox.appendChild(h('div', { class: 'epg-title', text: nn.now.t }));
+      this.epgBox.appendChild(h('div', { class: 'epg-time', text: `${fmtClock(nn.now.s)} – ${fmtClock(nn.now.e)}` }));
       if (nn.now.p !== undefined) {
-        this.epgBox.appendChild(
-          h('div', { class: 'prog' }, h('i', { style: { width: `${Math.round(nn.now.p * 100)}%` } })),
-        );
+        this.epgBox.appendChild(h('div', { class: 'mini-progress epg-progress' }, h('i', { style: { width: `${Math.round(nn.now.p * 100)}%` } })));
       }
       if (nn.next) {
-        this.epgBox.appendChild(h('div', { class: 'label', style: { marginTop: '12px' }, text: tr('live.next') }));
-        this.epgBox.appendChild(
-          h('div', { class: 'next', text: `${fmtClock(nn.next.s)} ${nn.next.t}` }),
-        );
+        this.epgBox.appendChild(h('div', { class: 'epg-label epg-next-label', text: tr('live.next') }));
+        this.epgBox.appendChild(h('div', { class: 'epg-next', text: `${fmtClock(nn.next.s)} ${nn.next.t}` }));
       }
     } else {
       this.epgBox.appendChild(h('div', { class: 'muted', text: tr('live.no_epg') }));
     }
-
-    const binding = this.ctx.epg.channelBinding(it.id);
-    if (binding) {
-      const rule = binding.manual ? 'manual' : binding.rule || binding.method || 'name';
-      const ruleLabel = tr(hasKey('epg.rule_' + rule) ? 'epg.rule_' + rule : 'epg.rule_other');
-      const source = shownSourceName(binding.source_name);
-      const srcLabel = source ? ` · ${source}` : '';
-      this.epgBox.appendChild(
-        h('div', { class: 'muted epg-bind-meta', text: `${tr('epg.bind_current', binding.epg_display_name || binding.epg_id, ruleLabel)}${srcLabel}` }),
-      );
-    } else {
-      this.epgBox.appendChild(h('div', { class: 'muted epg-bind-meta', text: tr('epg.bind_none') }));
-    }
     this.epgBox.appendChild(this.epgPickBtn);
+  }
+
+  /** De onde vem a programação do canal; aparece no diálogo de vínculo, não na prévia. */
+  private bindingText(it: Item): string {
+    const binding = this.ctx.epg.channelBinding(it.id);
+    if (!binding) return tr('epg.bind_none');
+    const rule = binding.manual ? 'manual' : binding.rule || binding.method || 'name';
+    const ruleLabel = tr(hasKey('epg.rule_' + rule) ? 'epg.rule_' + rule : 'epg.rule_other');
+    const source = shownSourceName(binding.source_name);
+    return `${tr('epg.bind_current', binding.epg_display_name || binding.epg_id, ruleLabel)}${source ? ` · ${source}` : ''}`;
   }
 
   private openEpgPicker(it: Item): void {
@@ -506,7 +524,8 @@ export class LiveScreen extends MainScreen {
     });
 
     refreshList();
-    const box = h('div', { class: 'modal epg-pick-modal' }, h('h2', { text: `${tr('epg.bind_title')} — ${it.name}` }), input, listEl);
+    const box = h('div', { class: 'modal epg-pick-modal' }, h('h2', { text: `${tr('epg.bind_title')} — ${it.name}` }),
+      h('div', { class: 'muted epg-bind-meta', text: this.bindingText(it) }), input, listEl);
 
     const m: ModalBase = {
       el: box,

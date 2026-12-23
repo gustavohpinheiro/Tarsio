@@ -36,6 +36,9 @@ export class RecordingsScreen extends MainScreen {
   private activeText: HTMLElement;
   private activeStopBtn: HTMLElement;
   private emptyEl: HTMLElement;
+  private offEl: HTMLElement;
+  private offBtn: HTMLElement;
+  private off = false;
   private hintEl: HTMLElement;
   private focusActiveBanner = false;
   private refreshTick: ReturnType<typeof setInterval> | undefined;
@@ -88,12 +91,19 @@ export class RecordingsScreen extends MainScreen {
 
     this.emptyEl = emptyState(tr('rec.empty_title'), tr('rec.empty'));
     this.hintEl = h('div', { class: 'muted hint-line', text: tr('rec.hint') });
+    this.offBtn = h('span', { class: 'btn primary focusable', text: tr('rec.off_action') });
+    this.offBtn.addEventListener('mouseenter', () => this.enterContent());
+    this.offBtn.addEventListener('click', () => this.openRecordingSettings());
+    this.offEl = emptyState(tr('rec.off_title'), tr('rec.off_body'));
+    this.offEl.appendChild(this.offBtn);
+    this.offEl.style.display = 'none';
 
     this.content.appendChild(h('h1', { text: tr('rec.list_title') }));
     this.content.appendChild(this.summaryEl);
     this.content.appendChild(this.activeBanner);
     this.content.appendChild(this.view.el);
     this.content.appendChild(this.emptyEl);
+    this.content.appendChild(this.offEl);
     this.content.appendChild(this.hintEl);
     this.build();
   }
@@ -128,6 +138,8 @@ export class RecordingsScreen extends MainScreen {
       this.view.el.style.display = 'none';
       this.emptyEl.style.display = 'flex';
       this.hintEl.style.display = 'none';
+      this.offEl.style.display = 'none';
+      this.off = false;
       this.summaryEl.textContent = '';
       this.settleFocus();
       return;
@@ -145,14 +157,20 @@ export class RecordingsScreen extends MainScreen {
     const keep = this.view.focusIndex;
     this.entries = rec.list();
     this.view.setData(this.entries.length, (i) => this.entries[i]);
+    // gravando sem nada salvo ainda, o Parar é o único alvo
+    if (active && !this.entries.length) this.focusActiveBanner = true;
     if (this.entries.length > 0) {
       this.view.setFocus(Math.max(0, Math.min(keep, this.entries.length - 1)));
     }
-    this.emptyEl.style.display = this.entries.length ? 'none' : 'flex';
+    // gravação desligada e nada salvo: em vez de ensinar a usar, leva a ligar
+    this.off = !this.entries.length && !active && !rec.isRecordingEnabled();
+    this.offEl.style.display = this.off ? 'flex' : 'none';
+    this.emptyEl.style.display = this.entries.length || this.off ? 'none' : 'flex';
     this.view.el.style.display = this.entries.length ? '' : 'none';
     this.hintEl.style.display = this.entries.length ? '' : 'none';
 
-    void rec.storageSummary().then((sum) => {
+    if (this.off) this.summaryEl.textContent = '';
+    else void rec.storageSummary().then((sum) => {
       const limitText = sum.limit_mb > 0 ? fmtBytes(sum.limit_mb * 1024 * 1024) : tr('rec.limit_unlimited');
       this.summaryEl.textContent = `${tr('rec.summary', fmtBytes(sum.used_bytes), limitText, fmtBytes(sum.free_bytes))} · ${tr('rec.schedule_app_open_hint')}`;
     });
@@ -188,6 +206,14 @@ export class RecordingsScreen extends MainScreen {
     el.appendChild(h('span', { class: 'rec-del', text: '✕', attrs: { title: tr('rec.delete') } }));
   }
 
+  protected hasFocusTarget(): boolean {
+    return this.entries.length > 0 || this.off || !!this.ctx.recorder?.activeState();
+  }
+
+  private openRecordingSettings(): void {
+    this.ctx.go('settings', 'recording');
+  }
+
   protected zoneChanged(): void {
     this.paintFocus();
   }
@@ -197,6 +223,7 @@ export class RecordingsScreen extends MainScreen {
     const showBannerFocus = inContent && this.focusActiveBanner && !!this.ctx.recorder?.activeState();
     this.activeStopBtn.classList.toggle('focus', showBannerFocus);
     this.view.setActive(inContent && !showBannerFocus);
+    this.offBtn.classList.toggle('focus', inContent && this.off);
   }
 
   private openActions(i: number): void {
@@ -256,6 +283,11 @@ export class RecordingsScreen extends MainScreen {
         return true;
       }
       return false;
+    }
+    if (this.off) {
+      if (k !== 'ok') return false;
+      this.openRecordingSettings();
+      return true;
     }
     switch (k) {
       case 'up':

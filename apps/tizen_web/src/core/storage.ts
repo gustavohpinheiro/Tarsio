@@ -165,6 +165,8 @@ export interface Prefs {
   invertChannelKeys?: boolean;
   closeGuideOnSelect?: boolean;
   autoNextEpisode?: boolean;
+  /** Quantas vezes a dica de comandos do player já apareceu. */
+  playerHintViews?: number;
   /** @deprecated Legado: a preferência de áudio mora no núcleo. Só lido pela migração única e depois apagado; nunca mais gravado. */
   audioByProfile?: Record<string, import('./audio').AudioPrefs>;
   introBySeries?: Record<string, { startMs: number; endMs: number }>;

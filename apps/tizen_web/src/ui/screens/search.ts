@@ -12,7 +12,7 @@ import { cancelDictation, dictate, voiceSupported } from '../../input/dictation'
 import { withVoiceNotice } from '../voice-notice';
 import { subscribeBootStages } from '../../core/boot-metrics';
 import type { Item } from '../../types';
-import { cardOfItem, fillCard } from '../cards';
+import { cardOfItem, fillCard, type CardData } from '../cards';
 import type { Ctx } from '../ctx';
 import { h } from '../dom';
 import { emptyState } from '../empty';
@@ -40,6 +40,12 @@ export function searchKey(q: string, counts: { live: number; vod: number; series
 export const SEARCH_DEBOUNCE_MS = 180;
 
 type Zone2 = 'field' | 'kbd' | 'mic' | 'results';
+
+/** A busca mistura canais, filmes e séries: a legenda diz o que é cada um. */
+export function searchCard(it: Item, card: CardData): CardData {
+  const kind = tr(it.kind === 'live' ? 'kind.live' : it.kind === 'vod' ? 'kind.vod' : 'kind.series');
+  return { ...card, sub: card.sub ? `${kind} · ${card.sub}` : kind };
+}
 
 export class SearchScreen extends MainScreen {
   private lastQueryKey: string | null = null;
@@ -103,7 +109,7 @@ export class SearchScreen extends MainScreen {
           el.textContent = '';
           return;
         }
-        fillCard(el, cardOfItem(it, this.ctx.resume), { w: CELL_W - 24, imgH: 336 });
+        fillCard(el, searchCard(it, cardOfItem(it, this.ctx.resume)), { w: CELL_W - 24, imgH: 328 });
       },
       onHover: (i) => {
         this.enterContent();

@@ -1324,7 +1324,7 @@ export class SourceLoader {
       this.publishNews(source.id, output.news.flatMap(batch => batch.keys));
       recordTiming('update.publish', performance.now() - publishStart);
       this.status({ phase: 'done', sourceId: source.id, message: `${output.result.live}/${output.result.vod}/${output.result.series}`, ...(output.diff ? { diff: output.diff } : {}) });
-      if (!this.d.onEpgUrls) void this.autoEpg();
+      if (!this.d.onEpgUrls) void this.autoEpg().catch(() => {}); // a falha já vai para o estado da atualização
       return output.result;
     } catch (error) {
       cancel.abort();
@@ -1670,7 +1670,7 @@ export class SourceLoader {
       try { await this.clearDiff(true); } catch { /* catálogo já publicado */ }
       this.status({ phase: 'done', sourceId: id, message: `${res.live}/${res.vod}/${res.series ?? 0}`, diff });
       void this.queueParsedWrite(source, true);
-      if (!this.d.onEpgUrls) void this.autoEpg();
+      if (!this.d.onEpgUrls) void this.autoEpg().catch(() => {}); // a falha já vai para o estado da atualização
       return { live: res.live, vod: res.vod, series: res.series ?? 0 };
     } catch (e) {
       if (!committed && provisionalGeneration && !this.stagedGeneration) {
@@ -1827,7 +1827,7 @@ export class SourceLoader {
       this.publishNews(s.id, newsKeys);
       await this.clearDiff();
       this.status({ phase: 'done', sourceId: s.id, message: `${totals.live}/${totals.vod}/${totals.series}`, diff });
-      if (!this.d.onEpgUrls) void this.autoEpg();
+      if (!this.d.onEpgUrls) void this.autoEpg().catch(() => {}); // a falha já vai para o estado da atualização
       return totals;
     } catch (error) {
       if (committed) throw error;

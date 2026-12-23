@@ -44,7 +44,7 @@ export class WatchedScreen extends MainScreen {
           el.textContent = '';
           return;
         }
-        fillCard(el, cardOfItem(it, this.ctx.resume), { w: CELL_W - 24, imgH: 336 });
+        fillCard(el, cardOfItem(it, this.ctx.resume), { w: CELL_W - 24, imgH: 328 });
       },
       onHover: (i) => {
         this.enterContent();
