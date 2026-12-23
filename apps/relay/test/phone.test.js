@@ -413,3 +413,9 @@ it('repeats a held arrow every 600 ms until it is released, and vibrates', async
   vi.advanceTimersByTime(3000);
   expect(vibrate).toHaveBeenCalledTimes(3);
 });
+
+it('labels Back and places it right under the arrows, with a round OK', () => {
+  const page = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  expect(page).toMatch(/<\/div>\n<button class="back" data-key="back"[^\n]*<span data-i18n="back"><\/span><\/button>\n<div class="keys">/);
+  expect(page).toContain('justify-self:center;width:80px;height:80px');
+});

@@ -58,15 +58,16 @@ label{display:block;margin:12px 0 4px;font-size:.875rem;font-weight:600;color:va
 .part{padding:20px 0}
 .part+.part{border-top:1px solid var(--hair)}
 #sources .tabs{margin-top:12px}
-.pad{display:grid;grid-template-columns:repeat(3,88px);grid-template-rows:repeat(3,80px);gap:8px;justify-content:center;margin:0 auto 24px}
+.pad{display:grid;grid-template-columns:repeat(3,88px);grid-template-rows:repeat(3,80px);gap:8px;justify-content:center;margin:0 auto 8px}
+.back{display:flex;align-items:center;justify-content:center;gap:8px;width:184px;min-height:56px;margin:0 auto 16px}
 .pad button{padding:0;border-radius:16px;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .pad [data-key=up]{grid-column:2;grid-row:1}
 .pad [data-key=left]{grid-column:1;grid-row:2}
-.pad [data-key=ok]{grid-column:2;grid-row:2;border-color:transparent;border-radius:50%;background:var(--accent);color:var(--ink);font-size:1.25rem}
+.pad [data-key=ok]{grid-column:2;grid-row:2;justify-self:center;width:80px;height:80px;border-color:transparent;border-radius:50%;background:var(--accent);color:var(--ink);font-size:1.25rem}
 .pad [data-key=ok]:active{background:#00a8dd}
 .pad [data-key=right]{grid-column:3;grid-row:2}
 .pad [data-key=down]{grid-column:2;grid-row:3}
-.keys{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.keys{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 .keys button{min-height:56px;padding:4px;display:flex;align-items:center;justify-content:center;gap:8px}
 .keys.two{grid-template-columns:repeat(2,1fr);margin-top:8px}
 svg{width:1.5rem;height:1.5rem;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
@@ -111,8 +112,8 @@ details[open]>summary::before{content:'▾'}
 <button data-key="right" data-i18n-label="right" data-needs-link><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
 <button data-key="down" data-i18n-label="down" data-needs-link><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9l7 7 7-7"/></svg></button>
 </div>
+<button class="back" data-key="back" data-i18n-label="back" data-needs-link><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5l-7 7 7 7M3 12h18"/></svg><span data-i18n="back"></span></button>
 <div class="keys">
-<button data-key="back" data-i18n-label="back" data-needs-link><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5l-7 7 7 7M3 12h18"/></svg></button>
 <button data-key="rw" data-i18n-label="rw" data-needs-link><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5L3 12l8 7zM21 5l-8 7 8 7z"/></svg></button>
 <button data-key="play_pause" data-i18n-label="play_pause" data-needs-link><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5l10 7-10 7zM17 5v14M21 5v14"/></svg></button>
 <button data-key="ff" data-i18n-label="ff" data-needs-link><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5l8 7-8 7zM13 5l8 7-8 7z"/></svg></button>
