@@ -152,6 +152,7 @@ input[type='checkbox'].switch:checked::after { background: var(--accent-ink); tr
   border: 1px solid var(--hair); border-radius: var(--radius-panel); background: var(--panel);
 }
 .banner { margin-bottom: 16px; }
+.banner.toast { position: fixed; left: 16px; right: 16px; bottom: 88px; z-index: 30; max-width: 32rem; margin: 0 auto; background: var(--raised); }
 .banner.ok > .icon { color: var(--ok); }
 .banner.err { border-color: rgba(224, 100, 92, 0.5); }
 .banner.err > .icon { color: var(--danger-text); }
@@ -352,6 +353,7 @@ select.lang option { background: var(--panel); color: var(--text); }
   .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 24rem); align-items: start; gap: 48px; }
   .split.even { grid-template-columns: minmax(0, 24rem) minmax(0, 1fr); }
   .working { bottom: 24px; }
+  .banner.toast { left: 15rem; bottom: 24px; }
 }
 
 @media (min-width: 1600px) {

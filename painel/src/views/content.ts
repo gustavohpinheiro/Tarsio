@@ -23,7 +23,7 @@ import {
   type WasmCore,
 } from '../api';
 import { t } from '../i18n';
-import { errorText, go, invalid, reloadAfterConflict, rerender, run, state } from '../state';
+import { errorText, go, invalid, offerUndo, reloadAfterConflict, rerender, run, state } from '../state';
 import { button, confirmDialog, emptyState, field, h, icon, segmented, selectField } from '../ui';
 import { mascotUrl, noTv, pageHead, selectedTv, tvPicker } from './common';
 
@@ -251,6 +251,32 @@ const favoriteKind = (kind: string): string => {
   return t('profile.fav_item');
 };
 
+type Favorite = DrawerProfile['favorites'][number];
+
+const sameFavorite = (a: Favorite, b: Favorite): boolean => a.id === b.id && a.source_id === b.source_id && a.kind === b.kind;
+
+/** Remove na hora e oferece "Desfazer", que devolve o favorito ao mesmo lugar. */
+function removeFavorite(wasm: WasmCore, session: PanelSession, dev: AccountDevice, profileId: string, favorite: Favorite): void {
+  const draft = draftFor(session, dev);
+  const target = draft.profiles.find((p) => p.id === profileId);
+  const index = target ? target.favorites.findIndex((f) => sameFavorite(f, favorite)) : -1;
+  if (!target || index < 0) return;
+  target.favorites.splice(index, 1);
+  target.favorites_cleared = !target.favorites.length;
+  const undo = (): void => {
+    const current = draftFor(session, dev);
+    const profile = current.profiles.find((p) => p.id === profileId);
+    if (!profile || profile.favorites.some((f) => sameFavorite(f, favorite))) return;
+    profile.favorites.splice(index, 0, favorite);
+    profile.favorites_cleared = false;
+    commit(wasm, session, current, t('del.undone'));
+  };
+  void run(t('common.saving'), async (alive) => {
+    await saveDrawerPayload(wasm, session, draft.device_id, draft);
+    if (alive()) offerUndo(t('profile.fav_removed', favorite.name || favorite.id), t('del.undo'), undo);
+  });
+}
+
 function profileCard(wasm: WasmCore, session: PanelSession, dev: AccountDevice, profile: DrawerProfile, position: number): HTMLElement {
   const change = (mutate: (p: DrawerProfile, draft: DrawerPayload) => void, done: string): void => {
     const draft = draftFor(session, dev);
@@ -295,12 +321,11 @@ function profileCard(wasm: WasmCore, session: PanelSession, dev: AccountDevice, 
               h('span', { class: 'fav-star' }, icon('star')),
               h('span', { class: 'ell', text: fav.name || fav.id }),
               h('span', { class: 'muted small', text: favoriteKind(fav.kind) }),
-              button('×', () => {
-                change((p) => {
-                  p.favorites = p.favorites.filter((f) => !(f.id === fav.id && f.source_id === fav.source_id && f.kind === fav.kind));
-                  p.favorites_cleared = !p.favorites.length;
-                }, t('profile.saved'));
-              }, { kind: 'ghost', ariaLabel: t('profile.fav_remove', fav.name || fav.id) })
+              button('×', () => removeFavorite(wasm, session, dev, profile.id, fav), {
+                kind: 'ghost',
+                ariaLabel: t('profile.fav_remove', fav.name || fav.id),
+                id: `unfav-${profile.id}-${fav.id}`,
+              })
             )
           )
         )

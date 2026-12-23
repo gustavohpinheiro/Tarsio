@@ -15,6 +15,8 @@ export interface Banner {
   kind: 'ok' | 'err';
   text: string;
   action?: { label: string; run: () => void };
+  /** Aviso passageiro, visível onde a pessoa estiver. */
+  toast?: boolean;
 }
 
 export const state: {
@@ -86,6 +88,20 @@ export function invalid(key: string, message: string): void {
   state.focusField = key;
   state.banner = null;
   rerender();
+}
+
+export const UNDO_MS = 8000;
+
+/** Aviso com "Desfazer", que some sozinho. */
+export function offerUndo(text: string, label: string, undo: () => void): void {
+  const banner: Banner = { kind: 'ok', text, action: { label, run: undo }, toast: true };
+  state.banner = banner;
+  setTimeout(() => {
+    if (state.banner !== banner) return;
+    state.banner = null;
+    // só tira o aviso: redesenhar a tela moveria o cursor de quem está digitando
+    document.querySelector?.('.banner.toast')?.remove?.();
+  }, UNDO_MS);
 }
 
 /** Executa uma ação que fala com o servidor, mostrando o andamento e o resultado. */

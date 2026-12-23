@@ -63,10 +63,10 @@ export function banner(): HTMLElement | null {
     state.banner = null;
     rerender();
   });
-  const { kind, text, action } = state.banner;
+  const { kind, text, action, toast } = state.banner;
   return h(
     'div',
-    { class: `banner ${kind}` },
+    { class: toast ? `banner ${kind} toast` : `banner ${kind}` },
     icon(kind === 'ok' ? 'check' : 'alert'),
     h('span', { class: 'banner-text', text }),
     action ? button(action.label, action.run, { id: 'banner-action' }) : null,

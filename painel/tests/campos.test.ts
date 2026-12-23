@@ -5,10 +5,10 @@
 
 import { createRequire } from 'node:module';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { addTvDevice, createAccountFromPanel, type WasmCore } from '../src/api';
+import { addTvDevice, emptyDrawer, saveDrawerPayload, createAccountFromPanel, type WasmCore } from '../src/api';
 import { setLang, t } from '../src/i18n';
 import { render, setWasmForTest, state } from '../src/main';
-import { clearFieldErrors, resetSession, type Page } from '../src/state';
+import { clearFieldErrors, offerUndo, resetSession, UNDO_MS, type Page } from '../src/state';
 import { MockEl } from './fake-dom';
 import { syncedAgo } from '../src/views/tvs';
 import { makeRelayBackend } from './relay-backend';
@@ -118,5 +118,34 @@ describe('Entrando', () => {
     expect(submit.findAll((e) => e.textContent === t('auth.working_signin'))).toHaveLength(1);
     expect(ctx.root.findAll((e) => e.className === 'working')).toHaveLength(0);
     state.busy = null;
+  });
+});
+
+describe('Desfazer favorito', () => {
+  it('offers to undo for eight seconds and puts the favourite back where it was', async () => {
+    const ctx = await open();
+    const session = state.session!;
+    const id = session.index.devices[0].id;
+    const fav = (n: string) => ({ source_id: 's', kind: 'live', id: n, name: n });
+    const draft = emptyDrawer(id, 'Sala', 1);
+    draft.profiles = [{ id: 'p', name: 'Lena', child: false, favorites: [fav('a'), fav('b'), fav('c')] }];
+    await saveDrawerPayload(new Engine(), session, id, draft);
+    state.page = 'profiles';
+    state.selectedTvId = id;
+    await render();
+    const names = () => session.drawers[id].payload!.profiles[0].favorites.map((f) => f.id);
+    const click = (target: string) => ctx.root.findAll((e) => e.attrs.id === target)[0].click();
+    click('unfav-p-b');
+    await new Promise((r) => setTimeout(r, 200));
+    expect(names()).toEqual(['a', 'c']);
+    expect(state.banner?.text).toBe(t('profile.fav_removed', 'b'));
+    click('banner-action');
+    await new Promise((r) => setTimeout(r, 200));
+    expect(names()).toEqual(['a', 'b', 'c']);
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    offerUndo('x', 'y', () => undefined);
+    vi.advanceTimersByTime(UNDO_MS);
+    expect(state.banner).toBeNull();
+    vi.useRealTimers();
   });
 });
