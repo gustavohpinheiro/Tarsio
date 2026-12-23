@@ -186,3 +186,21 @@ describe('Versões anteriores', () => {
     expect(body).toContain(t('history.now', summaryOf(session.drawers[id].payload)));
   });
 });
+
+describe('Código de recuperação', () => {
+  it('offers copy and file, and says why Continue is off', async () => {
+    const ctx = await open();
+    state.pendingRecovery = { code: 'ABCD-EFGH', session: state.session!, remember: false };
+    state.session = null;
+    await render();
+    const byId = (id: string) => ctx.root.findAll((e) => e.attrs.id === id);
+    expect(byId('rec-copy')).toHaveLength(1);
+    expect(byId('rec-download')).toHaveLength(1);
+    expect(byId('rec-continue')[0].disabled).toBe(true);
+    expect(byId('rec-need-ack')[0].textContent).toBe(t('recovery.need_ack'));
+    state.form['rec.ack'] = '1';
+    await render();
+    expect(byId('rec-need-ack')[0].attrs.hidden).toBe('');
+    state.pendingRecovery = null;
+  });
+});

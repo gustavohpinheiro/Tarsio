@@ -222,6 +222,8 @@ export function recoveryView(): HTMLElement {
     void run(t('common.loading'), (alive) => enter(session, remember, alive));
   }, { kind: 'primary', id: 'rec-continue', disabled: !ack.checked });
   done.className = 'btn primary wide';
+  const needAck = h('p', { class: 'hint', id: 'rec-need-ack', text: t('recovery.need_ack') });
+  if (ack.checked) needAck.setAttribute('hidden', '');
   if (state.busy) {
     done.disabled = true;
     done.innerHTML = '';
@@ -230,13 +232,35 @@ export function recoveryView(): HTMLElement {
   ack.addEventListener('change', () => {
     state.form['rec.ack'] = ack.checked ? '1' : '';
     done.disabled = !ack.checked;
+    if (ack.checked) needAck.setAttribute('hidden', '');
+    else needAck.removeAttribute('hidden');
+    card.className = ack.checked ? 'card recovery acked' : 'card recovery';
   });
   const copy = button(t('recovery.copy'), () => {
     void navigator.clipboard?.writeText(pending.code).then(() => {
       setBanner('ok', t('recovery.copied'));
       rerender();
     });
-  });
+  }, { id: 'rec-copy' });
+  const download = button(t('recovery.download'), () => {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([pending.code + '\n'], { type: 'text/plain' }));
+    link.download = 'tarsio-codigo-de-recuperacao.txt';
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(link.href), 1500);
+  }, { id: 'rec-download' });
+  const card = h(
+    'div',
+    { class: ack.checked ? 'card recovery acked' : 'card recovery' },
+    h('h1', { id: 'page-title', tabindex: '-1', text: t('recovery.title') }),
+    h('p', { class: 'warn-text', text: t('recovery.warn') }),
+    h('p', { class: 'code', text: pending.code }),
+    h('div', { class: 'actions rec-actions' }, copy, download),
+    qr,
+    h('label', { class: 'check', for: 'ack' }, ack, h('span', { text: t('recovery.ack') })),
+    done,
+    needAck
+  );
   return h(
     'div',
     { class: 'welcome' },
@@ -245,17 +269,7 @@ export function recoveryView(): HTMLElement {
       'main',
       { class: 'narrow' },
       banner(),
-      h(
-        'div',
-        { class: 'card recovery' },
-        h('h1', { id: 'page-title', tabindex: '-1', text: t('recovery.title') }),
-        h('p', { class: 'warn-text', text: t('recovery.warn') }),
-        h('p', { class: 'code', text: pending.code }),
-        copy,
-        qr,
-        h('label', { class: 'check', for: 'ack' }, ack, h('span', { text: t('recovery.ack') })),
-        done
-      )
+      card
     )
   );
 }

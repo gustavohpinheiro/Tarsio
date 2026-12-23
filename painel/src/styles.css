@@ -209,6 +209,12 @@ select.lang option { background: var(--panel); color: var(--text); }
   width: 100%; padding: 16px; border-radius: var(--radius); background: var(--field-bg); border: 1px solid var(--line);
   font-family: ui-monospace, Consolas, monospace; font-size: 1.125rem; font-weight: 600; letter-spacing: 1px; overflow-wrap: anywhere; user-select: all;
 }
+.rec-actions { justify-content: center; }
+/* no celular não dá para fotografar o próprio QR: copiar é o caminho até a pessoa confirmar */
+@media (max-width: 719px) {
+  .recovery:not(.acked) #rec-copy { border-color: transparent; background: var(--accent); color: var(--accent-ink); }
+  .recovery:not(.acked) #rec-continue { background: var(--raised); color: var(--text); }
+}
 .qr { width: 200px; height: 200px; border-radius: var(--radius); background: #fff; }
 
 /* casca do painel: barra no topo e navegação embaixo no celular */
