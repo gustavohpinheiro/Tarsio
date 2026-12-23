@@ -1802,6 +1802,11 @@ impl Engine {
             .map_err(js)
     }
 
+    /// Exclusões só são registradas com conta conectada: `owner` é o id do aparelho na conta.
+    pub fn account_deletions_bind(&mut self, owner: &str) {
+        self.inner.account_deletions_bind(owner);
+    }
+
     /// A conta recebeu as exclusões feitas neste aparelho.
     pub fn account_deletions_published(&mut self) {
         self.inner.account_deletions_published();

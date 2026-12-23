@@ -605,6 +605,9 @@ pub struct DrawerProfileFavorite {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DrawerProfile {
     pub id: String,
+    /// Identidade estável do perfil em qualquer aparelho, gerada uma vez.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gid: Option<String>,
     pub name: String,
     #[serde(default)]
     pub child: bool,
@@ -641,6 +644,10 @@ pub struct DrawerPayload {
 pub const DELETION_TTL_SECS: i64 = 90 * 24 * 60 * 60;
 /// Teto de marcas guardadas; as mais antigas saem primeiro.
 pub const MAX_DELETIONS: usize = 50;
+/// Quanto as cópias para "Desfazer" podem ocupar na gaveta; passando disso saem as mais antigas.
+pub const MAX_UNDO_BYTES: usize = 128 * 1024;
+/// Folga tolerada para uma marca "do futuro" (relógio do aparelho que a escreveu).
+const CLOCK_SLACK_SECS: i64 = 24 * 60 * 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -653,22 +660,77 @@ pub enum DeletionKind {
 pub struct DrawerDeletion {
     pub kind: DeletionKind,
     pub id: String,
-    /// Só para exibir: a exclusão é casada pelo id.
+    /// Identidade do perfil que vale em qualquer aparelho (ids como "2" se repetem entre TVs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gid: Option<String>,
     #[serde(default)]
     pub name: String,
     pub at: i64,
+    /// Pedida pelo painel e ainda sem resposta da TV.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waiting: bool,
     /// Cópia do item tirado pelo painel, para desfazer enquanto a TV não confirma. A TV não usa.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<serde_json::Value>,
 }
 
-/// Tira marcas vencidas e repetidas (vale a mais nova) e aplica o teto.
-pub fn prune_deletions(marks: &mut Vec<DrawerDeletion>, now_secs: i64) {
-    marks.retain(|m| !m.id.is_empty() && now_secs.saturating_sub(m.at) < DELETION_TTL_SECS);
+fn same_name(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
+/// Mesmo perfil? Com identidade global dos dois lados, só ela vale; sem ela (gaveta antiga), id e nome juntos.
+/// Na dúvida não é o mesmo.
+pub fn same_profile(a: (&str, Option<&str>, &str), b: (&str, Option<&str>, &str)) -> bool {
+    match (a.1, b.1) {
+        (Some(x), Some(y)) => x == y,
+        _ => a.0 == b.0 && same_name(a.2, b.2),
+    }
+}
+
+impl DrawerDeletion {
+    fn key(&self) -> &str {
+        self.gid.as_deref().unwrap_or(&self.id)
+    }
+
+    /// A marca é deste perfil da gaveta?
+    pub fn matches_profile(&self, p: &DrawerProfile) -> bool {
+        self.kind == DeletionKind::Profile
+            && same_profile((&self.id, self.gid.as_deref(), &self.name), (&p.id, p.gid.as_deref(), &p.name))
+    }
+
+    pub fn matches_source(&self, id: &str) -> bool {
+        self.kind == DeletionKind::Source && self.id == id
+    }
+
+    fn expired(&self, reference_secs: i64) -> bool {
+        // uma data muito à frente da referência é relógio errado: vale como agora
+        let at = if self.at > reference_secs.saturating_add(CLOCK_SLACK_SECS) { reference_secs } else { self.at };
+        reference_secs.saturating_sub(at) >= DELETION_TTL_SECS
+    }
+}
+
+/// Tira marcas vencidas e repetidas (vale a mais nova) e aplica o teto. A referência é a data de quem gravou
+/// a gaveta, nunca o relógio de quem a lê.
+pub fn prune_deletions(marks: &mut Vec<DrawerDeletion>, reference_secs: i64) {
+    marks.retain(|m| !m.id.is_empty() && !m.expired(reference_secs));
     marks.sort_by_key(|m| std::cmp::Reverse(m.at));
     let mut seen = HashSet::new();
-    marks.retain(|m| seen.insert((m.kind == DeletionKind::Profile, m.id.clone())));
+    marks.retain(|m| seen.insert((m.kind == DeletionKind::Profile, m.key().to_string())));
     marks.truncate(MAX_DELETIONS);
+}
+
+/// Guarda cópias para desfazer só até `budget` bytes, das marcas mais novas para as mais antigas.
+fn limit_undo_copies(marks: &mut [DrawerDeletion], budget: usize) {
+    let mut order: Vec<usize> = (0..marks.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(marks[i].at));
+    let mut used = 0usize;
+    for i in order {
+        let Some(item) = &marks[i].item else { continue };
+        used = used.saturating_add(item.to_string().len());
+        if used > budget {
+            marks[i].item = None;
+        }
+    }
 }
 
 /// O que a TV guarda sobre uma exclusão.
@@ -677,6 +739,8 @@ pub struct LedgerEntry {
     pub kind: DeletionKind,
     /// Id do item neste aparelho.
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gid: Option<String>,
     #[serde(default)]
     pub name: String,
     pub at: i64,
@@ -688,18 +752,29 @@ pub struct LedgerEntry {
     pub published: bool,
 }
 
-/// Registro local de exclusões de uma TV (nunca passa de um aparelho para outro).
+impl LedgerEntry {
+    fn key(&self) -> &str {
+        self.gid.as_deref().unwrap_or(&self.id)
+    }
+}
+
+/// Registro local de exclusões de uma TV. Vale só para o aparelho da conta em que foi feito (`owner`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DeletionLedger {
+    /// Id do aparelho na conta; vazio sem conta conectada (nada é registrado).
+    pub owner: String,
     pub entries: Vec<LedgerEntry>,
-    /// Id que o item tem na gaveta -> id dado por este aparelho, quando diferem.
+    /// Id que o item tem na gaveta -> id dado por este aparelho (só gavetas sem identidade global).
     pub aliases: BTreeMap<String, String>,
+    /// Marcas já respondidas aqui (tipo, identidade, data): não são perguntadas nem aplicadas de novo.
+    pub resolved: Vec<(DeletionKind, String, i64)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LocalProfileView {
     pub id: String,
+    pub gid: String,
     pub name: String,
     pub child: bool,
     pub has_pin: bool,
@@ -723,23 +798,37 @@ pub struct PlannedDeletion {
     pub blocked: &'static str,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DeletionDecision {
     /// A pessoa confirmou.
     Delete,
     /// "Manter nesta TV": a marca é descartada e o item volta para a conta.
     Keep,
     /// Sem resposta ou durante a reprodução: fica pendente.
+    #[default]
     Defer,
 }
 
-impl DeletionDecision {
+/// Resposta da tela de confirmação: a decisão vale só para os itens que foram mostrados (`tipo:id`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct DeletionRequest {
+    pub choice: DeletionDecision,
+    pub items: Vec<String>,
+}
+
+impl DeletionRequest {
     pub fn parse(raw: &str) -> Self {
-        match raw {
-            "delete" => Self::Delete,
-            "keep" => Self::Keep,
-            _ => Self::Defer,
-        }
+        serde_json::from_str(raw).unwrap_or_default()
+    }
+
+    fn shown(&self, item: &PlannedDeletion) -> bool {
+        let kind = match item.kind {
+            DeletionKind::Source => "source",
+            DeletionKind::Profile => "profile",
+        };
+        self.items.iter().any(|i| i.split_once(':') == Some((kind, item.id.as_str())))
     }
 }
 
@@ -761,14 +850,31 @@ impl DeletionContext<'_> {
 
 impl DeletionLedger {
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.aliases.is_empty()
+        self.owner.is_empty() && self.entries.is_empty() && self.aliases.is_empty() && self.resolved.is_empty()
     }
 
-    fn local_id<'a>(&'a self, ctx: &DeletionContext<'_>, kind: DeletionKind, id: &'a str) -> &'a str {
-        if ctx.has(kind, id) {
-            return id;
+    /// Liga o registro ao aparelho da conta. Entrar, sair ou trocar de aparelho começa um registro vazio.
+    pub fn bind(&mut self, owner: &str) -> bool {
+        if self.owner == owner {
+            return false;
         }
-        self.aliases.get(id).map_or(id, String::as_str)
+        *self = Self { owner: owner.to_string(), ..Self::default() };
+        true
+    }
+
+    /// Id local a que a marca se refere, se o item existe aqui.
+    fn local_id(&self, ctx: &DeletionContext<'_>, mark: &DrawerDeletion) -> Option<String> {
+        match mark.kind {
+            DeletionKind::Source => ctx.has(mark.kind, &mark.id).then(|| mark.id.clone()),
+            DeletionKind::Profile => {
+                if let Some(gid) = mark.gid.as_deref() {
+                    return ctx.profiles.iter().find(|p| p.gid == gid).map(|p| p.id.clone());
+                }
+                // gaveta antiga: o apelido vale mais que o id, e o nome tem de ser o mesmo
+                let id = self.aliases.get(&mark.id).map_or(mark.id.as_str(), String::as_str);
+                ctx.profiles.iter().find(|p| p.id == id && same_name(&p.name, &mark.name)).map(|p| p.id.clone())
+            }
+        }
     }
 
     pub fn alias(&mut self, drawer_id: &str, local_id: &str) {
@@ -780,13 +886,25 @@ impl DeletionLedger {
         }
     }
 
+    fn is_resolved(&self, mark: &DrawerDeletion) -> bool {
+        self.resolved.iter().any(|(k, key, at)| *k == mark.kind && key == mark.key() && *at == mark.at)
+    }
+
+    fn resolve(&mut self, kind: DeletionKind, key: &str, at: i64) {
+        // cada pedido respondido fica: a marca antiga e a exclusão daqui têm datas diferentes
+        self.resolved.retain(|(k, x, t)| (*k, x.as_str(), *t) != (kind, key, at));
+        self.resolved.push((kind, key.to_string(), at));
+        let excess = self.resolved.len().saturating_sub(2 * MAX_DELETIONS);
+        self.resolved.drain(..excess);
+    }
+
     fn put(&mut self, entry: LedgerEntry) {
         self.forget(entry.kind, &entry.id);
         self.entries.push(entry);
         self.prune(0);
     }
 
-    pub fn forget(&mut self, kind: DeletionKind, id: &str) {
+    fn forget(&mut self, kind: DeletionKind, id: &str) {
         self.entries.retain(|e| e.kind != kind || e.id != id);
     }
 
@@ -802,17 +920,48 @@ impl DeletionLedger {
         }
     }
 
-    /// Item apagado neste aparelho.
-    pub fn record(&mut self, kind: DeletionKind, id: &str, name: &str, now_secs: i64) {
-        self.put(LedgerEntry { kind, id: id.into(), name: name.into(), at: now_secs, pending: false, published: false });
+    /// Item apagado neste aparelho. Sem conta conectada nada é registrado.
+    pub fn record(&mut self, kind: DeletionKind, id: &str, gid: Option<&str>, name: &str, now_secs: i64) {
+        if self.owner.is_empty() {
+            return;
+        }
+        let entry = LedgerEntry {
+            kind,
+            id: id.into(),
+            gid: gid.map(str::to_string),
+            name: name.into(),
+            at: now_secs,
+            pending: false,
+            published: false,
+        };
+        self.resolve(kind, entry.key(), now_secs);
+        self.put(entry);
+    }
+
+    /// O item foi criado de novo aqui (a demonstração usa sempre o mesmo id): a marca antiga deixa de valer.
+    pub fn restored(&mut self, kind: DeletionKind, id: &str) {
+        let old: Vec<(String, i64)> =
+            self.entries.iter().filter(|e| e.kind == kind && e.id == id).map(|e| (e.key().to_string(), e.at)).collect();
+        for (key, at) in old {
+            self.resolve(kind, &key, at);
+        }
+        self.forget(kind, id);
     }
 
     /// Exclusão feita aqui que a conta ainda não recebeu: o conteúdo que chega não devolve o item.
-    pub fn blocks(&self, kind: DeletionKind, id: &str) -> bool {
-        let local = self.aliases.get(id).map(String::as_str);
-        self.entries
-            .iter()
-            .any(|e| e.kind == kind && !e.pending && !e.published && (e.id == id || Some(e.id.as_str()) == local))
+    pub fn blocks_source(&self, id: &str) -> bool {
+        self.entries.iter().any(|e| e.kind == DeletionKind::Source && !e.pending && !e.published && e.id == id)
+    }
+
+    pub fn blocks_profile(&self, p: &DrawerProfile) -> bool {
+        let local = self.aliases.get(&p.id).map(String::as_str);
+        self.entries.iter().any(|e| {
+            let id = if local == Some(e.id.as_str()) { e.id.as_str() } else { p.id.as_str() };
+            e.kind == DeletionKind::Profile
+                && !e.pending
+                && !e.published
+                && same_profile((&e.id, e.gid.as_deref(), &e.name), (id, p.gid.as_deref(), &p.name))
+        })
     }
 
     pub fn mark_published(&mut self) {
@@ -821,25 +970,35 @@ impl DeletionLedger {
         }
     }
 
-    /// Confere o que ficou pendente com o conteúdo que chegou: item de volta sem marca é exclusão desfeita, e
-    /// perfil recriado com o mesmo nome não é apagado pela marca do antigo.
+    /// Confere o que chegou com o que este aparelho já sabe: marcas já respondidas saem, perfil recriado com o
+    /// mesmo nome não é apagado pela marca do antigo e item de volta sem marca é exclusão desfeita.
     pub fn reconcile(&mut self, payload: &mut DrawerPayload) {
-        let same_name = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
         let profiles = &payload.profiles;
         payload.deletions.retain(|m| {
-            m.kind != DeletionKind::Profile || !profiles.iter().any(|p| p.id != m.id && same_name(&p.name, &m.name))
+            !self.is_resolved(m)
+                && (m.kind != DeletionKind::Profile
+                    || !profiles.iter().any(|p| !m.matches_profile(p) && same_name(&p.name, &m.name)))
         });
-        let marked = |kind: DeletionKind, id: &str| payload.deletions.iter().any(|m| m.kind == kind && m.id == id);
         let aliases = &self.aliases;
         self.entries.retain(|e| {
-            if !e.pending || marked(e.kind, &e.id) {
+            if !e.pending {
                 return true;
             }
             !match e.kind {
-                DeletionKind::Source => payload.config.sources.iter().any(|s| s.id == e.id),
+                DeletionKind::Source => {
+                    !payload.deletions.iter().any(|m| m.matches_source(&e.id))
+                        && payload.config.sources.iter().any(|s| s.id == e.id)
+                }
                 DeletionKind::Profile => payload.profiles.iter().any(|p| {
-                    let same = p.id == e.id || aliases.get(&p.id) == Some(&e.id) || same_name(&p.name, &e.name);
-                    same && !marked(e.kind, &p.id)
+                    let same = match (e.gid.as_deref(), p.gid.as_deref()) {
+                        (Some(a), Some(b)) => a == b,
+                        _ => {
+                            let id = aliases.get(&p.id).unwrap_or(&p.id);
+                            *id == e.id && same_name(&p.name, &e.name)
+                        }
+                    };
+                    // o mesmo nome basta: recriado com outra identidade, o perfil também não é o que se quis apagar
+                    (same || same_name(&p.name, &e.name)) && !payload.deletions.iter().any(|m| m.matches_profile(p))
                 }),
             }
         });
@@ -851,37 +1010,44 @@ impl DeletionLedger {
             .entries
             .iter()
             .filter(|e| e.pending == ctx.has(e.kind, &e.id))
-            .map(|e| DrawerDeletion { kind: e.kind, id: e.id.clone(), name: e.name.clone(), at: e.at, item: None })
+            .map(Self::mark_of)
             .collect();
         prune_deletions(&mut out, now_secs);
         out
     }
 
-    /// Exclusões (da gaveta e as que ficaram pendentes) que alcançam itens deste aparelho.
-    pub fn plan(&self, remote: &[DrawerDeletion], ctx: &DeletionContext<'_>, now_secs: i64) -> Vec<PlannedDeletion> {
-        let mut marks: Vec<DrawerDeletion> = remote.to_vec();
-        marks.extend(self.entries.iter().filter(|e| e.pending).map(|e| DrawerDeletion {
+    fn mark_of(e: &LedgerEntry) -> DrawerDeletion {
+        DrawerDeletion {
             kind: e.kind,
             id: e.id.clone(),
+            gid: e.gid.clone(),
             name: e.name.clone(),
             at: e.at,
+            waiting: false,
             item: None,
-        }));
-        prune_deletions(&mut marks, now_secs);
+        }
+    }
+
+    /// Exclusões (da gaveta, com data de referência `written_at`, e as que ficaram pendentes) que alcançam itens
+    /// deste aparelho.
+    pub fn plan(&self, remote: &[DrawerDeletion], written_at: i64, ctx: &DeletionContext<'_>) -> Vec<PlannedDeletion> {
+        let mut marks: Vec<DrawerDeletion> = remote.iter().filter(|m| !self.is_resolved(m)).cloned().collect();
+        prune_deletions(&mut marks, written_at);
+        marks.extend(self.entries.iter().filter(|e| e.pending).map(Self::mark_of));
         let mut adults = ctx.profiles.iter().filter(|p| !p.child).count();
         let mut out: Vec<PlannedDeletion> = Vec::new();
         for mark in &marks {
-            let id = self.local_id(ctx, mark.kind, &mark.id);
+            let Some(id) = self.local_id(ctx, mark) else { continue };
             if out.iter().any(|p| p.kind == mark.kind && p.id == id) {
                 continue;
             }
             match mark.kind {
                 DeletionKind::Source => {
-                    let Some((_, name)) = ctx.sources.iter().find(|(s, _)| s == id) else { continue };
+                    let Some((_, name)) = ctx.sources.iter().find(|(s, _)| *s == id) else { continue };
                     out.push(PlannedDeletion {
                         kind: mark.kind,
-                        id: id.into(),
                         name: name.clone(),
+                        id,
                         child: false,
                         has_pin: false,
                         has_recordings: false,
@@ -904,7 +1070,7 @@ impl DeletionLedger {
                     }
                     out.push(PlannedDeletion {
                         kind: mark.kind,
-                        id: p.id.clone(),
+                        id,
                         name: p.name.clone(),
                         child: p.child,
                         has_pin: p.has_pin,
@@ -917,48 +1083,70 @@ impl DeletionLedger {
         out
     }
 
-    /// Guarda o resultado da decisão e devolve o que deve ser apagado agora (cada item é então registrado com
-    /// [`DeletionLedger::record`]) e se a conta precisa receber o estado novo.
+    /// Guarda a resposta e devolve o que deve ser apagado agora (cada item é então registrado com
+    /// [`DeletionLedger::record`]) e se a conta precisa receber o estado novo. Chamar antes de importar a gaveta.
     pub fn settle(
         &mut self,
         remote: &[DrawerDeletion],
+        written_at: i64,
         ctx: &DeletionContext<'_>,
-        decision: DeletionDecision,
+        request: &DeletionRequest,
         now_secs: i64,
     ) -> (Vec<PlannedDeletion>, bool) {
-        let plan = self.plan(remote, ctx, now_secs);
+        let plan = self.plan(remote, written_at, ctx);
+        let mut marks: Vec<DrawerDeletion> = remote.iter().filter(|m| !self.is_resolved(m)).cloned().collect();
+        prune_deletions(&mut marks, written_at);
         let mut publish = false;
-        // Marca de item que este aparelho não tem: continua valendo contra cópias de outras TVs.
-        let mut absent: Vec<DrawerDeletion> = remote.to_vec();
-        prune_deletions(&mut absent, now_secs);
-        for mark in absent {
-            let id = self.local_id(ctx, mark.kind, &mark.id).to_string();
-            // pedido do painel para algo que não está aqui: a conta precisa saber que não há o que apagar
-            publish |= mark.item.is_some() && !ctx.has(mark.kind, &id);
-            if !ctx.has(mark.kind, &id) && !self.entries.iter().any(|e| e.kind == mark.kind && e.id == id) {
-                self.put(LedgerEntry { kind: mark.kind, id, name: mark.name, at: mark.at, pending: false, published: true });
+        // Marca de item que este aparelho não tem: nada a perguntar; o painel precisa saber.
+        for mark in marks.iter().filter(|m| self.local_id(ctx, m).is_none()).cloned().collect::<Vec<_>>() {
+            publish |= mark.waiting;
+            if self.owner.is_empty() || self.entries.iter().any(|e| e.kind == mark.kind && e.key() == mark.key()) {
+                continue;
             }
+            self.resolve(mark.kind, mark.key(), mark.at);
+            // continua valendo contra cópias de outras TVs
+            self.put(LedgerEntry {
+                kind: mark.kind,
+                id: mark.id,
+                gid: mark.gid,
+                name: mark.name,
+                at: mark.at,
+                pending: false,
+                published: true,
+            });
         }
         let mut delete = Vec::new();
         for item in plan {
+            let mark = marks.iter().find(|m| m.kind == item.kind && self.local_id(ctx, m).as_deref() == Some(item.id.as_str()));
+            let gid = ctx.profiles.iter().find(|p| item.kind == DeletionKind::Profile && p.id == item.id).map(|p| p.gid.clone());
+            let at = mark
+                .map(|m| m.at)
+                .or_else(|| self.entries.iter().find(|e| e.kind == item.kind && e.id == item.id).map(|e| e.at))
+                .unwrap_or(now_secs);
+            let key = mark.map(|m| m.key().to_string()).or_else(|| gid.clone()).unwrap_or_else(|| item.id.clone());
+            let shown = request.shown(&item);
             let never = item.blocked == BLOCKED_MAIN || item.blocked == BLOCKED_LAST_ADULT;
-            if never || decision == DeletionDecision::Keep {
+            if never || (shown && request.choice == DeletionDecision::Keep) {
                 self.forget(item.kind, &item.id);
+                self.resolve(item.kind, &key, at);
                 publish = true;
-            } else if decision == DeletionDecision::Delete && item.blocked.is_empty() {
+            } else if shown && request.choice == DeletionDecision::Delete && item.blocked.is_empty() {
+                self.resolve(item.kind, &key, at);
+                self.forget(item.kind, &item.id);
                 delete.push(item);
                 publish = true;
             } else {
-                let at = remote
-                    .iter()
-                    .find(|m| m.kind == item.kind && self.local_id(ctx, m.kind, &m.id) == item.id)
-                    .map(|m| m.at)
-                    .or_else(|| self.entries.iter().find(|e| e.kind == item.kind && e.id == item.id).map(|e| e.at))
-                    .unwrap_or(now_secs);
-                self.put(LedgerEntry { kind: item.kind, id: item.id, name: item.name, at, pending: true, published: false });
+                self.put(LedgerEntry {
+                    kind: item.kind,
+                    id: item.id,
+                    gid,
+                    name: item.name,
+                    at,
+                    pending: true,
+                    published: false,
+                });
             }
         }
-        self.prune(now_secs);
         (delete, publish)
     }
 }
@@ -1085,8 +1273,20 @@ pub fn update_envelope_index(
 
 pub fn seal_drawer(dek: &[u8; 32], drawer_id: &str, payload: &DrawerPayload) -> Result<Vec<u8>, AccountError> {
     let mut payload = payload.clone();
-    prune_deletions(&mut payload.deletions, payload.updated_at);
-    let json = serde_json::to_string(&payload).map_err(|_| AccountError::InvalidFormat)?;
+    let written_at = payload.updated_at;
+    for mark in &mut payload.deletions {
+        if mark.at > written_at.saturating_add(CLOCK_SLACK_SECS) {
+            mark.at = written_at;
+        }
+    }
+    prune_deletions(&mut payload.deletions, written_at);
+    limit_undo_copies(&mut payload.deletions, MAX_UNDO_BYTES);
+    let mut json = serde_json::to_string(&payload).map_err(|_| AccountError::InvalidFormat)?;
+    if json.len() > MAX_BACKUP_BYTES {
+        // as cópias nunca podem ser o motivo de a gaveta não caber
+        limit_undo_copies(&mut payload.deletions, 0);
+        json = serde_json::to_string(&payload).map_err(|_| AccountError::InvalidFormat)?;
+    }
     if json.len() > MAX_BACKUP_BYTES {
         return Err(AccountError::TooLarge);
     }
@@ -1142,15 +1342,9 @@ pub fn transfer_drawer(
     next.updated_at = now_secs;
     // As marcas são de cada TV: o destino mantém as suas, o que ele apagou (ou a origem está apagando) não é copiado.
     let mut origin = source.clone();
-    let marked = |kind: DeletionKind, id: &str, name: Option<&str>| {
-        let in_target = target.deletions.iter().any(|m| {
-            // Ids de perfil como "1" se repetem entre aparelhos: na outra TV só vale com o mesmo nome.
-            m.kind == kind && m.id == id && name.is_none_or(|n| n.trim().eq_ignore_ascii_case(m.name.trim()))
-        });
-        in_target || source.deletions.iter().any(|m| m.kind == kind && m.id == id)
-    };
-    origin.config.sources.retain(|s| !marked(DeletionKind::Source, &s.id, None));
-    origin.profiles.retain(|p| !marked(DeletionKind::Profile, &p.id, Some(&p.name)));
+    let marked_source = |id: &str| target.deletions.iter().chain(&source.deletions).any(|m| m.matches_source(id));
+    origin.config.sources.retain(|s| !marked_source(&s.id));
+    origin.profiles.retain(|p| !target.deletions.iter().chain(&source.deletions).any(|m| m.matches_profile(p)));
     let source = &origin;
 
     match scope {
@@ -1452,7 +1646,29 @@ mod tests {
     }
 
     fn mark(kind: DeletionKind, id: &str, name: &str, at: i64) -> DrawerDeletion {
-        DrawerDeletion { kind, id: id.into(), name: name.into(), at, item: None }
+        DrawerDeletion { kind, id: id.into(), gid: None, name: name.into(), at, waiting: false, item: None }
+    }
+
+    fn view(id: &str, gid: &str, name: &str, child: bool) -> LocalProfileView {
+        LocalProfileView { id: id.into(), gid: gid.into(), name: name.into(), child, has_pin: false, has_recordings: false }
+    }
+
+    fn drawer(profiles: serde_json::Value, deletions: serde_json::Value) -> DrawerPayload {
+        serde_json::from_value(serde_json::json!({
+            "v": 1, "device_id": "D", "device_name": "TV", "logical_clock": 1, "updated_at": 100,
+            "config": {"version": 1, "sources": [], "preferences": {}}, "profiles": profiles, "deletions": deletions,
+        }))
+        .unwrap()
+    }
+
+    fn connected() -> DeletionLedger {
+        let mut ledger = DeletionLedger::default();
+        ledger.bind("DEV");
+        ledger
+    }
+
+    fn ask(choice: DeletionDecision, items: &[&str]) -> DeletionRequest {
+        DeletionRequest { choice, items: items.iter().map(|s| s.to_string()).collect() }
     }
 
     #[test]
@@ -1469,6 +1685,38 @@ mod tests {
     }
 
     #[test]
+    fn relogio_errado_nao_apaga_nem_eterniza_marcas() {
+        // a referência é a data de quem gravou: o relógio da TV não entra
+        let sources = [("s1".to_string(), "Lista".to_string())];
+        let ctx = DeletionContext { sources: &sources, profiles: &[], active_profile: "1", main_profile: "1" };
+        let written = 1_000_000;
+        assert_eq!(connected().plan(&[mark(DeletionKind::Source, "s1", "L", written - 5)], written, &ctx).len(), 1);
+        assert_eq!(connected().plan(&[mark(DeletionKind::Source, "s1", "L", written + 400 * 86_400)], written, &ctx).len(), 1);
+        // gravada com o relógio adiantado: a data é trazida para a da gravação
+        let mut payload = drawer(serde_json::json!([]), serde_json::json!([]));
+        payload.deletions = vec![mark(DeletionKind::Source, "s1", "L", 100 + 400 * 86_400)];
+        let dek = generate_dek();
+        let opened = open_drawer(&dek, "D", &seal_drawer(&dek, "D", &payload).unwrap()).unwrap();
+        assert_eq!(opened.deletions[0].at, 100);
+    }
+
+    #[test]
+    fn copias_para_desfazer_tem_teto_e_as_antigas_saem_primeiro() {
+        let big = serde_json::Value::String("x".repeat(MAX_UNDO_BYTES * 2 / 3));
+        let mut payload = drawer(serde_json::json!([]), serde_json::json!([]));
+        for (id, at) in [("velha", 50), ("nova", 90)] {
+            let mut m = mark(DeletionKind::Source, id, id, at);
+            (m.waiting, m.item) = (true, Some(big.clone()));
+            payload.deletions.push(m);
+        }
+        let dek = generate_dek();
+        let opened = open_drawer(&dek, "D", &seal_drawer(&dek, "D", &payload).unwrap()).unwrap();
+        let copy = |id: &str| opened.deletions.iter().find(|m| m.id == id).unwrap().item.is_some();
+        assert!(copy("nova") && !copy("velha"));
+        assert!(opened.deletions.iter().all(|m| m.waiting), "sem a cópia o pedido continua");
+    }
+
+    #[test]
     fn gaveta_sem_marcas_nao_muda_e_campo_desconhecido_e_ignorado() {
         let old = r#"{"v":1,"device_id":"D","device_name":"Sala","logical_clock":1,"updated_at":1,"config":{"version":1,"sources":[],"preferences":{}},"novo":1}"#;
         let p: DrawerPayload = serde_json::from_str(old).unwrap();
@@ -1477,105 +1725,172 @@ mod tests {
     }
 
     #[test]
-    fn plano_protege_principal_ultimo_adulto_e_ativo_e_so_apaga_com_confirmacao() {
-        let view = |id: &str, child: bool| LocalProfileView { id: id.into(), name: id.into(), child, has_pin: false, has_recordings: false };
-        let profiles = [view("default", false), view("ana", false), view("kid", true)];
+    fn plano_protege_principal_ultimo_adulto_e_ativo_e_so_apaga_o_que_foi_mostrado() {
+        let profiles = [view("default", "g0", "D", false), view("ana", "g1", "A", false), view("kid", "g2", "K", true)];
         let sources = [("s1".to_string(), "Lista".to_string())];
         let ctx = DeletionContext { sources: &sources, profiles: &profiles, active_profile: "ana", main_profile: "default" };
         let remote = [
             mark(DeletionKind::Source, "s1", "nome antigo", 10),
             mark(DeletionKind::Source, "outra", "Lista", 10),
-            mark(DeletionKind::Profile, "default", "d", 10),
-            mark(DeletionKind::Profile, "ana", "a", 10),
-            mark(DeletionKind::Profile, "kid", "k", 10),
+            mark(DeletionKind::Profile, "default", "D", 10),
+            mark(DeletionKind::Profile, "ana", "A", 10),
+            mark(DeletionKind::Profile, "kid", "K", 10),
         ];
-        let plan = DeletionLedger::default().plan(&remote, &ctx, 20);
+        let plan = connected().plan(&remote, 20, &ctx);
         let blocked = |id: &str| plan.iter().find(|p| p.id == id).map(|p| p.blocked);
         assert_eq!((blocked("s1"), blocked("outra")), (Some(""), None));
         assert_eq!(blocked("default"), Some(BLOCKED_MAIN));
         assert_eq!(blocked("ana"), Some(BLOCKED_ACTIVE));
         assert_eq!(blocked("kid"), Some(""));
 
-        let mut ledger = DeletionLedger::default();
-        let (none, publish) = ledger.settle(&remote, &ctx, DeletionDecision::Defer, 20);
-        assert!(none.is_empty());
+        let mut ledger = connected();
+        let (none, publish) = ledger.settle(&remote, 20, &ctx, &ask(DeletionDecision::Delete, &[]), 20);
+        assert!(none.is_empty(), "nada que não foi mostrado é apagado");
         assert!(publish, "o principal nunca é apagado: a marca é descartada");
         assert_eq!(ledger.entries.iter().filter(|e| e.pending).count(), 3);
 
-        let (delete, _) = ledger.settle(&remote, &ctx, DeletionDecision::Delete, 20);
-        assert_eq!(delete.iter().map(|p| p.id.as_str()).collect::<HashSet<_>>(), HashSet::from(["s1", "kid"]));
-        ledger.settle(&remote, &ctx, DeletionDecision::Keep, 20);
+        let (delete, _) = ledger.settle(&remote, 20, &ctx, &ask(DeletionDecision::Delete, &["source:s1", "profile:ana"]), 20);
+        assert_eq!(delete.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["s1"]);
+        ledger.settle(&remote, 20, &ctx, &ask(DeletionDecision::Keep, &["profile:kid", "profile:ana"]), 20);
         assert!(!ledger.entries.iter().any(|e| e.pending));
+        assert!(ledger.plan(&remote, 20, &ctx).iter().all(|p| p.id == "default"), "respondido não volta");
 
         // o único adulto não é apagado mesmo sem ser o principal
-        let only = [view("default", true), view("ana", false)];
+        let only = [view("default", "g0", "default", true), view("ana", "g1", "A", false)];
         let ctx = DeletionContext { sources: &[], profiles: &only, active_profile: "default", main_profile: "default" };
-        assert_eq!(DeletionLedger::default().plan(&remote[3..4], &ctx, 20)[0].blocked, BLOCKED_LAST_ADULT);
+        assert_eq!(connected().plan(&remote[3..4], 20, &ctx)[0].blocked, BLOCKED_LAST_ADULT);
+    }
+
+    #[test]
+    fn id_numerico_repetido_entre_tvs_nao_apaga_o_perfil_errado() {
+        // nesta TV "2" é Bia; Ana veio de outra TV, onde era "2", e aqui ganhou o id "7"
+        let profiles = [view("1", "g0", "Padrão", false), view("2", "gb", "Bia", false), view("7", "ga", "Ana", false)];
+        let ctx = DeletionContext { sources: &[], profiles: &profiles, active_profile: "1", main_profile: "1" };
+        let mut ledger = connected();
+        ledger.alias("2", "7");
+        let planned = |m: DrawerDeletion| ledger.plan(&[m], 100, &ctx).iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+        let mut with_gid = mark(DeletionKind::Profile, "2", "Ana", 10);
+        with_gid.gid = Some("ga".into());
+        assert_eq!(planned(with_gid.clone()), ["7"]);
+        // identidade desconhecida aqui: nada, mesmo com id e nome iguais aos de um perfil
+        with_gid.gid = Some("outro".into());
+        with_gid.name = "Bia".into();
+        assert!(planned(with_gid).is_empty());
+        // gaveta antiga: o apelido vem antes do id e o nome tem de bater
+        assert_eq!(planned(mark(DeletionKind::Profile, "2", "Ana", 10)), ["7"]);
+        assert!(planned(mark(DeletionKind::Profile, "2", "Bia", 10)).is_empty());
+    }
+
+    #[test]
+    fn so_registra_com_conta_e_troca_de_aparelho_zera() {
+        let mut ledger = DeletionLedger::default();
+        ledger.record(DeletionKind::Source, "s1", None, "L", 10);
+        assert!(ledger.entries.is_empty());
+        assert!(ledger.bind("DEV"));
+        ledger.record(DeletionKind::Source, "s1", None, "L", 10);
+        assert!(ledger.blocks_source("s1"));
+        assert!(!ledger.bind("DEV"));
+        ledger.bind("OUTRO");
+        assert!(ledger.entries.is_empty() && ledger.resolved.is_empty());
+        ledger.bind("");
+        assert!(ledger.entries.is_empty());
     }
 
     #[test]
     fn exclusao_feita_na_tv_bloqueia_a_volta_ate_a_conta_receber() {
-        let mut ledger = DeletionLedger::default();
+        let mut ledger = connected();
         ledger.alias("p_painel", "3");
-        ledger.record(DeletionKind::Profile, "3", "Ana", 10);
-        assert!(ledger.blocks(DeletionKind::Profile, "3") && ledger.blocks(DeletionKind::Profile, "p_painel"));
-        assert!(!ledger.blocks(DeletionKind::Source, "3"));
+        ledger.record(DeletionKind::Profile, "3", Some("ga"), "Ana", 10);
+        let profile = |id: &str, gid: serde_json::Value| -> DrawerProfile {
+            serde_json::from_value(serde_json::json!({"id": id, "gid": gid, "name": "Ana"})).unwrap()
+        };
+        assert!(ledger.blocks_profile(&profile("9", "ga".into())));
+        assert!(ledger.blocks_profile(&profile("p_painel", serde_json::Value::Null)));
+        assert!(!ledger.blocks_profile(&profile("3", "outro".into())));
         let ctx = DeletionContext { sources: &[], profiles: &[], active_profile: "1", main_profile: "1" };
         assert_eq!(ledger.export(&ctx, 20).len(), 1);
         ledger.mark_published();
-        assert!(!ledger.blocks(DeletionKind::Profile, "3"));
+        assert!(!ledger.blocks_profile(&profile("9", "ga".into())));
+    }
+
+    #[test]
+    fn recriar_o_mesmo_id_nao_e_apagado_pela_marca_antiga() {
+        let sources = [("demo".to_string(), "Demo".to_string())];
+        let ctx = DeletionContext { sources: &sources, profiles: &[], active_profile: "1", main_profile: "1" };
+        let mut ledger = connected();
+        ledger.record(DeletionKind::Source, "demo", None, "Demo", 10);
+        ledger.mark_published();
+        ledger.restored(DeletionKind::Source, "demo");
+        assert!(ledger.entries.is_empty());
+        // a gaveta ainda traz a marca daquela exclusão
+        assert!(ledger.plan(&[mark(DeletionKind::Source, "demo", "Demo", 10)], 20, &ctx).is_empty());
+        // um pedido novo vale
+        assert_eq!(ledger.plan(&[mark(DeletionKind::Source, "demo", "Demo", 15)], 20, &ctx).len(), 1);
     }
 
     #[test]
     fn desfazer_e_recriar_vencem_a_marca_antiga() {
-        let payload = |profiles: serde_json::Value, deletions: serde_json::Value| -> DrawerPayload {
-            serde_json::from_value(serde_json::json!({
-                "v": 1, "device_id": "D", "device_name": "TV", "logical_clock": 1, "updated_at": 1,
-                "config": {"version": 1, "sources": [], "preferences": {}}, "profiles": profiles, "deletions": deletions,
-            }))
-            .unwrap()
+        let pending = || {
+            let mut ledger = connected();
+            ledger.entries.push(LedgerEntry {
+                kind: DeletionKind::Profile,
+                id: "a".into(),
+                gid: Some("ga".into()),
+                name: "Ana".into(),
+                at: 1,
+                pending: true,
+                published: false,
+            });
+            ledger
         };
-        let pending = || DeletionLedger {
-            entries: vec![LedgerEntry { kind: DeletionKind::Profile, id: "a".into(), name: "Ana".into(), at: 1, pending: true, published: false }],
-            aliases: BTreeMap::new(),
-        };
-        let mark = serde_json::json!([{"kind": "profile", "id": "a", "name": "Ana", "at": 1}]);
+        let profile = serde_json::json!([{"id": "a", "gid": "ga", "name": "Ana"}]);
+        let request = serde_json::json!([{"kind": "profile", "id": "a", "gid": "ga", "name": "Ana", "at": 1}]);
         // a marca continua: segue pendente
         let mut ledger = pending();
-        ledger.reconcile(&mut payload(serde_json::json!([{"id": "a", "name": "Ana"}]), mark.clone()));
+        ledger.reconcile(&mut drawer(profile.clone(), request.clone()));
         assert_eq!(ledger.entries.len(), 1);
-        // o painel desfez: o item volta sem marca
-        ledger.reconcile(&mut payload(serde_json::json!([{"id": "a", "name": "Ana"}]), serde_json::json!([])));
+        // o painel desfez (ou um app anterior gravou por cima, sem os campos novos): o item volta sem marca
+        ledger.reconcile(&mut drawer(profile, serde_json::json!([])));
         assert!(ledger.entries.is_empty());
-        // recriado com o mesmo nome e outro id
         let mut ledger = pending();
-        let mut recreated = payload(serde_json::json!([{"id": "b", "name": "ana"}]), mark);
+        ledger.reconcile(&mut drawer(serde_json::json!([{"id": "a", "name": "Ana"}]), serde_json::json!([])));
+        assert!(ledger.entries.is_empty());
+        // recriado com o mesmo nome e outra identidade
+        let mut ledger = pending();
+        let mut recreated = drawer(serde_json::json!([{"id": "b", "gid": "gb", "name": "ana"}]), request);
         ledger.reconcile(&mut recreated);
         assert!(recreated.deletions.is_empty() && ledger.entries.is_empty());
     }
 
     #[test]
     fn transferencia_e_envio_nao_levam_marcas_nem_ressuscitam() {
-        let drawer = |sources: ConfigExport, deletions: Vec<DrawerDeletion>| DrawerPayload {
-            v: 1,
-            device_id: "D".into(),
-            device_name: "TV".into(),
-            logical_clock: 1,
-            updated_at: 100,
-            config: sources,
-            profiles: vec![],
-            deletions,
+        let tv = |sources: ConfigExport, profiles: serde_json::Value, deletions: Vec<DrawerDeletion>| {
+            let mut p = drawer(profiles, serde_json::json!([]));
+            (p.config, p.deletions) = (sources, deletions);
+            p
         };
-        let src = drawer(sample_config("A"), vec![mark(DeletionKind::Source, "x", "X", 5)]);
-        let dst = drawer(ConfigExport::new(&[], Preferences::default()), vec![mark(DeletionKind::Source, "s1", "A", 5)]);
+        let src = tv(
+            sample_config("A"),
+            serde_json::json!([{"id": "2", "gid": "ga", "name": "Ana"}, {"id": "3", "gid": "gb", "name": "Bia"}]),
+            vec![mark(DeletionKind::Source, "x", "X", 5)],
+        );
+        let mut removed = mark(DeletionKind::Profile, "9", "Outro nome", 5);
+        removed.gid = Some("ga".into());
+        let dst = tv(
+            ConfigExport::new(&[], Preferences::default()),
+            serde_json::json!([]),
+            vec![mark(DeletionKind::Source, "s1", "A", 5), removed, mark(DeletionKind::Profile, "3", "Carla", 5)],
+        );
         for scope in [TransferScope::Full, TransferScope::Sources { source_ids: None }] {
             let next = transfer_drawer(&dst, &src, &scope, 200);
             assert!(next.config.sources.is_empty());
             assert_eq!(next.deletions, dst.deletions);
         }
+        let full = transfer_drawer(&dst, &src, &TransferScope::Full, 200);
+        assert_eq!(full.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Bia"]);
         let sent = send_source_to_drawer(&dst, src.config.sources[0].clone(), 200);
         assert_eq!(sent.config.sources.len(), 1);
-        assert!(sent.deletions.is_empty());
+        assert!(!sent.deletions.iter().any(|m| m.kind == DeletionKind::Source));
     }
 
     #[test]
@@ -1605,6 +1920,7 @@ mod tests {
             config: sample_config("Lista A"),
             profiles: vec![DrawerProfile {
                 id: "default".into(),
+                gid: None,
                 name: "Principal".into(),
                 child: false,
                 ask_pin_on_open: false,

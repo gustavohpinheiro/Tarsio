@@ -286,6 +286,7 @@ impl Store {
         tx.execute("DELETE FROM settings WHERE key = ?1", [Self::child_policy_key(id)])?;
         tx.execute("DELETE FROM settings WHERE key = ?1", [Self::favorite_folders_key(id)])?;
         tx.execute("DELETE FROM settings WHERE key = ?1", [Self::audio_key(id)])?;
+        tx.execute("DELETE FROM settings WHERE key = ?1", [Self::profile_gid_key(id)])?;
         tx.execute("DELETE FROM settings WHERE key = ?1", [Self::recording_key(id)])?;
         tx.execute("DELETE FROM settings WHERE key = ?1", [Self::profile_pin_key(id)])?;
         tx.execute("DELETE FROM settings WHERE key = ?1", [Self::profile_pin_throttle_key(id)])?;
@@ -303,6 +304,27 @@ impl Store {
         }
         self.conn.execute("DELETE FROM settings WHERE key = ?1", [Self::profile_pin_key(id)])?;
         self.remove_profile(id)
+    }
+
+    fn profile_gid_key(id: i64) -> String { format!("profile.gid.{id}") }
+
+    /// Identidade estável do perfil entre aparelhos: gerada na primeira leitura.
+    pub fn profile_gid(&mut self, id: i64, fresh: &str) -> Result<String> {
+        if let Some(gid) = self.get_setting(&Self::profile_gid_key(id))? {
+            return Ok(gid);
+        }
+        self.set_setting(&Self::profile_gid_key(id), fresh)?;
+        Ok(fresh.to_string())
+    }
+
+    pub fn set_profile_gid(&mut self, id: i64, gid: &str) -> Result<()> {
+        self.set_setting(&Self::profile_gid_key(id), gid)
+    }
+
+    /// Passa os registros com arquivo para outro perfil, antes de apagar o dono.
+    pub fn move_recordings(&mut self, from: i64, to: i64) -> Result<()> {
+        self.conn.execute("UPDATE recordings SET profile_id = ?2 WHERE profile_id = ?1 AND file_path <> ''", [from, to])?;
+        Ok(())
     }
 
     fn profile_pin_key(id: i64) -> String { format!("profile.pin.{id}") }

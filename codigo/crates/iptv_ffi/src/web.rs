@@ -109,6 +109,7 @@ const GUARDED_METHODS: &[&str] = &[
     "account_tv_preview_drawer",
     "account_tv_apply_drawer",
     "account_deletions_published",
+    "account_deletions_bind",
     "account_tv_rewrap_password",
     "account_tv_rotate_recovery",
     "audio_prefs",
@@ -1553,6 +1554,8 @@ impl Engine {
             "account_tv_seal_drawer" => s(self.account_tv_seal_drawer_json(&arg_str(a, 5), arg_f64(a, 3) as u64, arg_f64(a, 4) as i64, &arg_str(a, 7)).map_err(web_err)?),
             "account_tv_preview_drawer" => s(self.account_tv_preview_drawer_json(&arg_str(a, 1), &arg_str(a, 2), &arg_str(a, 3)).map_err(web_err)?),
             "account_tv_apply_drawer" => s(self.account_tv_apply_drawer_json(&arg_str(a, 1), &arg_str(a, 2), &arg_str(a, 3), &arg_str(a, 4)).map_err(web_err)?),
+            // o registro nativo se liga sozinho ao aparelho guardado no cofre
+            "account_deletions_bind" => undef(),
             "account_deletions_published" => {
                 self.account_deletions_published().map_err(web_err)?;
                 undef()
