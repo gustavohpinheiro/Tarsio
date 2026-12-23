@@ -488,7 +488,6 @@ const S: Record<string, Row> = {
   'imdb.done': ['Notas do IMDb atualizadas.', 'IMDb ratings updated.', 'Notas de IMDb actualizadas.'],
   'imdb.auto': ['Atualização diária automática', 'Automatic daily update', 'Actualización diaria automática'],
   'imdb.dev_dir': ['Pasta local das bases IMDb (dev)', 'Local folder with IMDb datasets (dev)', 'Carpeta local de las bases IMDb (dev)'],
-  'imdb.pending': ['sem nota ainda', 'no rating yet', 'sin nota aún'],
   'imdb.sort': ['Ordem: {0}', 'Order: {0}', 'Orden: {0}'],
   'imdb.sort.default': ['padrão', 'default', 'predeterminado'],
   'imdb.sort.rating': ['melhor nota', 'best rating', 'mejor nota'],

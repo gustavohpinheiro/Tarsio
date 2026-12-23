@@ -89,7 +89,7 @@ export function renderDetailLoadingIndicator(label: string): HTMLElement {
   return loadingIndicator(label, true);
 }
 
-type DetailButton = { label: string; run: () => void; primary?: boolean; icon?: string; isCast?: boolean };
+type DetailButton = { label: string; run: () => void; primary?: boolean; icon?: string; isCast?: boolean; iconOnly?: boolean; on?: boolean };
 
 export class DetailScreen implements Screen {
   readonly el: HTMLElement;
@@ -331,7 +331,11 @@ export class DetailScreen implements Screen {
   }
 
   private makeBtnEl(b: DetailButton): HTMLElement {
-    const el = h('span', { class: 'btn focusable' + (b.primary ? ' primary' : ''), text: b.label });
+    const el = b.iconOnly
+      // só o ícone: o nome aparece sob o botão em foco, fora do fluxo, sem mover os vizinhos
+      ? h('span', { class: 'btn focusable icon-only' + (b.on ? ' on' : ''), attrs: { role: 'button', 'aria-label': b.label, 'aria-pressed': String(!!b.on) } },
+        h('span', { class: 'btn-tip', text: b.label }))
+      : h('span', { class: 'btn focusable' + (b.primary ? ' primary' : ''), text: b.label });
     if (b.icon) el.insertBefore(h('span', { html: ICONS[b.icon], attrs: { 'aria-hidden': 'true' } }), el.firstChild);
     this.btnRuns.set(el, b.run);
     el.addEventListener('mouseenter', () => {
@@ -457,6 +461,8 @@ export class DetailScreen implements Screen {
         b.push({
           icon: vote === 1 ? 'like' : 'dislike',
           label: (selected ? '✓ ' : '') + tr(vote === 1 ? 'recommend.like' : 'recommend.dislike'),
+          iconOnly: true,
+          on: selected,
           run: () => {
             this.ctx.core.raw.toggle_vote?.(this.item.id, vote, this.ctx.nowSec());
             this.ctx.persistUser();
@@ -496,8 +502,6 @@ export class DetailScreen implements Screen {
           h('span', { class: 'muted', text: ' · ' + votesText(it.imdb.v, getLang()) + ' · IMDb' }),
         ),
       );
-    } else if (it.imdb_pending) {
-      children.push(h('span', { class: 'muted', text: tr('imdb.pending') }));
     }
     const tmdbScore = this.meta?.tmdb_rating;
     const providerScore = this.meta?.provider_rating ?? it.rating;
