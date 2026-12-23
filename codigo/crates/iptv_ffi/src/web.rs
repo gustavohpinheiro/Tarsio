@@ -694,6 +694,10 @@ impl Engine {
                 }
                 let next: iptv_app::settings::Settings =
                     serde_json::from_value(current).map_err(|e| format!("configurações inválidas: {e}"))?;
+                // liberar um servidor sem HTTPS mexe na proteção: os ajustes comuns seguem livres
+                if next.allowed_cleartext_hosts != self.rt.snapshot().settings.allowed_cleartext_hosts && !self.web_sensitive_allowed() {
+                    return Err("PIN necessário".into());
+                }
                 self.rt.update_settings(|settings| *settings = next.clone());
                 effects.push(json!({"type": "persist_settings", "settings": next}));
                 None

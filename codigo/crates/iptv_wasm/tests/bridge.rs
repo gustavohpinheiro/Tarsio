@@ -2141,3 +2141,14 @@ fn perfil_casado_por_nome_converge_a_identidade_e_a_exclusao_o_alcanca() {
     tv.account_tv_apply_drawer(&dek, "D", &blob, "", r#"{"choice":"delete","items":["profile:ana"]}"#).unwrap();
     assert_eq!(gid(&mut tv), None);
 }
+
+#[test]
+fn perfil_infantil_muda_ajuste_comum_mas_nao_libera_servidor_sem_https() {
+    let mut tv = Engine::new();
+    let set = |tv: &mut Engine, patch: Value| tv.dispatch(&serde_json::json!({"type": "set_settings", "patch": patch}).to_string()).is_ok();
+    tv.profiles();
+    assert!(set(&mut tv, serde_json::json!({"allowed_cleartext_hosts": ["a.invalid"]})));
+    tv.configure_child("default", true, "").unwrap();
+    assert!(set(&mut tv, serde_json::json!({"epg_shift_hours": 1.0})));
+    assert!(!set(&mut tv, serde_json::json!({"allowed_cleartext_hosts": ["a.invalid", "b.invalid"]})));
+}

@@ -7482,6 +7482,10 @@ impl Engine {
                 }
                 let s: Settings = serde_json::from_value(cur)
                     .map_err(|e| format!("configurações inválidas: {e}"))?;
+                // liberar um servidor sem HTTPS mexe na proteção: os ajustes comuns seguem livres
+                if s.allowed_cleartext_hosts != self.core.snapshot().settings.allowed_cleartext_hosts && !self.sensitive_allowed() {
+                    return Err("PIN necessário".into());
+                }
                 extra.push(json!({"type": "persist_settings", "settings": s}));
                 Some(Action::SettingsLoaded(Box::new(s)))
             }

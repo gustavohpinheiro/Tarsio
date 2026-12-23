@@ -3217,3 +3217,18 @@ fn toda_acao_da_pagina_e_conhecida_pelo_nativo() {
     }
     assert!(action(&e, serde_json::json!({"type": "nao_existe"})).contains("ação desconhecida"));
 }
+
+#[test]
+fn perfil_infantil_muda_ajuste_comum_mas_nao_libera_servidor_sem_https() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let set = |patch: Value| action(&e, serde_json::json!({"type": "set_settings", "patch": patch}));
+    assert!(set(serde_json::json!({"allowed_cleartext_hosts": ["a.invalid"]})).starts_with('s'));
+    let kid = e.add_profile("Kids".into()).unwrap();
+    assert_eq!(call(&e, "set_pin", r#"["1234","s"]"#), "u");
+    let configured = call(&e, "configure_child", &format!(r#"["{kid}",true,"1234"]"#));
+    assert!(!configured.starts_with('x') && !configured.starts_with('e'), "{configured}");
+    e.select_profile(kid).unwrap();
+    assert!(set(serde_json::json!({"epg_shift_hours": 1.0})).starts_with('s'));
+    assert!(set(serde_json::json!({"allowed_cleartext_hosts": ["a.invalid", "b.invalid"]})).contains("PIN"));
+}
