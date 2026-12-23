@@ -652,4 +652,5 @@ describe('parada do AVPlay sem travar a interface', () => {
     } finally { delete (globalThis as unknown as { document?: unknown }).document; }
   });
 });
+it('o botão Voltar do player tem só a seta do ícone', () => { expect(readFileSync('src/ui/screens/player.ts', 'utf8')).toContain("mk(tr('common.back'), 'back'"); });
 it('dá nome à faixa sem idioma nem rótulo', async () => { const { trackName, setLang } = await import('../src/ui/strings'); setLang('pt-BR'); expect(trackName({ lang: '', label: '' }, 0, 'Áudio')).toBe('Áudio 1'); expect(trackName({ lang: '', label: 'Comentários' }, 1, 'Áudio')).toBe('Comentários'); expect(trackName({ lang: 'por', label: 'x' }, 0, 'Áudio')).toBe('Português'); });

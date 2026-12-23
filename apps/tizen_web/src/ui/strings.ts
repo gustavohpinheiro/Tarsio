@@ -641,7 +641,6 @@ const S: Record<string, Row> = {
   'player.rew': ['−10 s', '−10 s', '−10 s'],
   'player.fwd': ['+10 s', '+10 s', '+10 s'],
   'player.options': ['Faixas', 'Tracks', 'Pistas'],
-  'player.back': ['← Voltar', '← Back', '← Volver'],
   'diagnosis.unknown': ['Não foi possível acessar a lista. Confira os dados e tente novamente; se persistir, consulte o provedor.', 'Could not access the playlist. Check its details and retry; if it continues, contact the provider.', 'No se pudo acceder a la lista. Comprueba los datos e inténtalo de nuevo; si persiste, consulta al proveedor.'],
   'diagnosis.offline': ['Este aparelho está sem conexão. Verifique a rede e tente de novo.', 'This device is offline. Check its network and try again.', 'Este dispositivo está sin conexión. Comprueba la red y vuelve a intentarlo.'],
   'diagnosis.dns': ['Não foi possível localizar o servidor. Confira o endereço e o DNS da rede.', 'The server address could not be resolved. Check the address and network DNS.', 'No se pudo encontrar el servidor. Comprueba la dirección y el DNS de la red.'],

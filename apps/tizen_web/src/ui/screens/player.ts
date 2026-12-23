@@ -187,7 +187,7 @@ export class PlayerScreen implements Screen {
     this.btnCast.style.display = 'none';
     const btnMore = mk(tr('player.more'), 'more', () => this.moreMenu());
     btnMore.dataset.more = '1';
-    const btnBack = mk(tr('player.back'), 'back', () => this.onKey('back'), 'back');
+    const btnBack = mk(tr('common.back'), 'back', () => this.onKey('back'), 'back');
     const ctl = h('div', { class: 'ctl' }, this.btnRew, this.btnPlay, this.btnFwd, this.btnDown, this.btnUp, btnAudio, btnSub, btnNext, btnCatchup, btnFav, btnLast, this.btnMiniGuide, this.btnSkip, this.btnRecord, this.btnCast, this.btnRetry, btnMore, btnBack);
     // clique na barra = ir para aquele ponto (somente VOD)
     this.bar.addEventListener('click', (e) => {
