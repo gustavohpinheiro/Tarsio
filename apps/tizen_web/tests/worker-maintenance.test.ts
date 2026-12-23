@@ -112,6 +112,34 @@ describe('atualização em Worker', () => {
     await update;
   });
 
+  it.each([
+    ['o alternativo já tinha entregue a lista recusada', true],
+    ['outra parte é baixada depois de uma interpretada', false],
+  ])('para o download no Worker quando %s', async (_name, alternate) => {
+    let attempts = 0;
+    let progress: (event: { stage: string; percent: number }) => void = () => {};
+    const call = vi.fn(async (method: string, _args: unknown[], options: { signal?: AbortSignal }) => {
+      if (method === 'restore') return { counts: { live: 0, vod: 0, series: 0 } };
+      progress({ stage: 'download', percent: 1 });
+      if (++attempts === 1) progress({ stage: 'parse', percent: 100 });
+      if (attempts === 1 && alternate) throw new Error('lista recusada');
+      if (!alternate) progress({ stage: 'download', percent: 50 });
+      return new Promise<never>((_resolve, reject) => {
+        options.signal?.addEventListener('abort', () => reject(new DOMException('Cancelado', 'AbortError')));
+      });
+    });
+    const worker = { ...fake(call), subscribeProgress: vi.fn((listener: typeof progress) => { progress = listener; return () => {}; }) };
+    const loader = setup(worker) as unknown as SourceLoader;
+    if (alternate) (loader as unknown as { d: { store: Store } }).d.store.save('prefs', { altServers: { s: 'http://alt.invalid' } });
+    let failure = '';
+    void loader.refresh(source, true).catch((error: Error) => { failure = error.message; });
+    await vi.waitFor(() => expect(call.mock.calls.filter(([method]) => method === 'refresh')).toHaveLength(alternate ? 2 : 1));
+    await loader.interruptForPlayback();
+    const last = call.mock.calls[call.mock.calls.length - 1];
+    expect((last[2] as { signal: AbortSignal }).signal.aborted).toBe(true);
+    await vi.waitFor(() => expect(failure).toBe('maintenance_deferred'));
+  });
+
   it('encerra o Worker que não confirma o cancelamento', async () => {
     const call = stuck(false);
     const worker = fake(call);

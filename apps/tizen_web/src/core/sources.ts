@@ -1287,7 +1287,9 @@ export class SourceLoader {
         return allowed;
       });
       worker.subscribeProgress(event => {
-        if (event.stage === 'parse') download.done = true; // the list arrived; only local work is left
+        // parse: the part arrived and only local work is left, until another download starts
+        if (event.stage === 'parse') download.done = true;
+        else if (event.stage === 'download') download.done = false;
         if (event.stage === 'download' || event.stage === 'parse') this.status({ phase: event.stage, sourceId: source.id, message: source.name, ...(event.percent > 0 ? { loaded: event.percent, total: 100 } : event.percent < 0 ? { loaded: -event.percent } : {}) });
       });
       try {
@@ -1488,6 +1490,8 @@ export class SourceLoader {
         const stop = this.d.isCancelled?.() || (e instanceof Error && (e.message === 'source_removed' || e.message === 'maintenance_deferred' || e.name === 'AbortError'));
         if (stop || !this.alt(source) || this.altBypass.has(source.id)) throw e;
         this.altBypass.add(source.id);
+        // The first server may have delivered its whole answer: this attempt connects again.
+        download.done = false;
         try { return await this.refreshCatalog(source, manual, download); }
         finally { this.altBypass.delete(source.id); }
       }
