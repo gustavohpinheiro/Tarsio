@@ -10,7 +10,7 @@ A TV registra a sala antes de mostrar o QR. O token de entrada, derivado separad
 
 O servidor vê metadados, token de entrada e tamanhos, não a semente; quem o controla pode interromper a sala ou ocupar um papel. Quem controla a publicação também pode alterar a página do celular e roubar o segredo: confie no publicador e verifique a integridade antes de abrir o QR. A página fixa hashes SRI dos scripts, mas isso não protege contra alteração do próprio HTML nem elimina riscos de repetição. Proteja também o QR e os dispositivos pareados.
 
-Os limites do código incluem 60 conexões e 10 criações por minuto por IP e localidade, 100 novas salas por minuto globalmente, quadros de até 64 KiB e 120 mensagens por minuto por conexão. Cada sala aceita uma conexão por papel. Respostas incluem CSP restritiva, HSTS, `no-store` e outras proteções; a página exige origem compatível; o papel TV também aceita a origem opaca `null` do app Tizen empacotado e `https://appassets.androidplatform.net` do casco Android WebView fino. A página do celular oferece controle remoto (setas, OK, voltar, reproduzir/pausar, retroceder/avançar, canal +/−), digitação no campo em foco na TV e envio de fontes, em português, inglês e espanhol; a TV responde a texto e fontes com confirmações cifradas. O volume do sistema não é controlável pelo app web.
+Os limites do código incluem 60 conexões e 10 criações por minuto por IP e localidade, 100 novas salas por minuto globalmente, quadros de até 64 KiB e 120 mensagens por minuto por conexão. Cada sala aceita uma conexão por papel. Respostas incluem CSP restritiva, HSTS, `no-store` e outras proteções; a página exige origem compatível; o papel TV também aceita a origem opaca `null` do app Tizen empacotado e `https://appassets.androidplatform.net` do casco Android WebView fino, além de `http://tarsio.localhost` e `tarsio://localhost` do app de computador. A página do celular oferece controle remoto (setas, OK, voltar, reproduzir/pausar, retroceder/avançar, canal +/−), digitação no campo em foco na TV e envio de fontes, em português, inglês e espanhol; a TV responde a texto e fontes com confirmações cifradas. O volume do sistema não é controlável pelo app web.
 
 ## Pré-requisitos
 
@@ -82,7 +82,7 @@ O proxy TMDb encaminha consultas sem armazenar cache de respostas e mantém a ch
 
 ## Integridade da página do celular
 
-A página `public/index.html` fixa o hash SRI (sha384) de `protocol.js` e `phone.js`. Ao alterar um desses arquivos, recalcule o hash (por exemplo `openssl dgst -sha384 -binary public/protocol.js | openssl base64 -A`) e atualize o atributo `integrity`; `npm test` (`test/integrity.test.js`) falha enquanto houver divergência. Nunca publique com esse teste falhando: o navegador recusaria o módulo e a página do celular deixaria de funcionar.
+A página `public/index.html` fixa o hash SRI (sha384) de `protocol.js` e `phone.js`. Ao alterar um desses arquivos, recalcule o hash (por exemplo `openssl dgst -sha384 -binary public/protocol.js | openssl base64 -A`) e atualize o atributo `integrity`; `npm test` (`test/integrity.test.js`) falha enquanto houver divergência. Nunca publique com esse teste falhando: o navegador recusaria o módulo e a página do celular deixaria de funcionar. `node scripts/integrity.mjs` grava os hashes. A fonte e o mascote vão embutidos no HTML, porque a CSP bloqueia carregá-los por URL; `python scripts/embed_assets.py` (fonttools e brotli) os gera a partir dos arquivos do app.
 
 ## TMDb
 

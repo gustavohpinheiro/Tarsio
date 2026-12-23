@@ -153,7 +153,9 @@ body.light .focus {
   display: flex;
 }
 .menu {
-  width: 280px;
+  /* "Configurações" precisa da mesma margem interna dos outros itens */
+  width: 304px;
+  flex: none;
   background: var(--panel);
   border-right: 1px solid var(--line);
   padding: 36px 20px;
@@ -1022,12 +1024,6 @@ body.pointer .menu-back {
   padding: 18px;
   box-sizing: border-box;
 }
-.pc-ph {
-  color: var(--muted);
-  font-size: 46px;
-  font-weight: 700;
-  opacity: 0.7;
-}
 .pc-prog {
   position: relative;
   height: 6px;
@@ -1444,7 +1440,7 @@ body.pointer .poster:hover .card-w {
   padding: 0 0 28px;
 }
 .screen.compact-menu.menu-open .menu {
-  width: 280px;
+  width: 304px;
   box-shadow: 24px 0 48px rgba(0, 0, 0, 0.55);
 }
 
@@ -1622,7 +1618,7 @@ body.theme-light.native-video #stage {
   opacity: 1;
 }
 .pcard.watched .pc-photo,
-.pcard.watched .pc-ph {
+.pcard.watched .cover-ph {
   opacity: 0.4;
 }
 .pc-q {
@@ -2144,6 +2140,8 @@ body.has-player .status-bar { display: none; }
 }
 .epg-pick-btn {
   margin-top: 10px;
+  color: var(--text);
+  font-family: inherit;
   font-size: 20px;
   padding: 8px 16px;
   height: auto;
@@ -2793,3 +2791,96 @@ body.theme-light .rec-row.focus {
   border: 1px solid var(--line);
   font-size: 22px;
 }
+
+/* capa padrão (sem capa, capa com falha ou ainda carregando) */
+.cover-box { position: relative; }
+.cover-box > img { position: relative; }
+.cover-box.has-art > .cover-ph { display: none; }
+.cover-ph {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  background: linear-gradient(155deg, var(--raised), var(--bg));
+}
+.cover-ph-mascot {
+  position: absolute;
+  right: -8%;
+  bottom: -6%;
+  width: 62%;
+  opacity: 0.14;
+  line-height: 0;
+}
+.cover-ph-img { display: block; width: 100%; height: auto; }
+.cover-ph-icon { position: relative; font-size: 52px; line-height: 0; color: var(--accent); }
+.cover-ph-title {
+  position: relative;
+  margin-top: 16px;
+  padding: 0 14px;
+  max-height: 3.75em;
+  overflow: hidden;
+  font-size: 24px;
+  line-height: 1.25;
+  font-weight: 800;
+  color: var(--text);
+  overflow-wrap: break-word;
+  word-wrap: break-word;
+}
+.cover-ph.compact .cover-ph-icon { font-size: 30px; }
+.hero-bg > .cover-ph.compact > .cover-ph-mascot { display: block; right: 4%; width: 190px; }
+.logo-box { flex: none; width: 56px; height: 56px; overflow: hidden; border-radius: 8px; }
+.logo-box > img { display: block; }
+.logo-box > .logo { margin: 0; }
+.cover-box > .hero-photo { position: absolute; top: 0; left: 0; }
+.hero-bg.cover-box { position: absolute; }
+body .row .logo-box:not(.has-art) > .logo, .cover-box:not(.has-art) > .detail-ep-thumb { background: transparent; }
+.detail-ep-thumbbox { flex: none; width: 148px; height: 84px; overflow: hidden; border-radius: 8px; }
+.rec-thumb { flex: none; width: 96px; height: 64px; overflow: hidden; border-radius: 8px; }
+.rec-logo { width: 100%; height: 100%; object-fit: contain; display: block; }
+body.light .detail-ep-thumbbox { display: none; }
+/* nas miniaturas só o ícone: o mascote atrás dele vira borrão */
+.cover-ph.compact .cover-ph-mascot { display: none; }
+.detail .cover.cover-box { overflow: hidden; }
+
+.news-modal { width: 1100px; }
+.news-body { max-height: 520px; overflow: hidden; margin-bottom: 24px; font-size: 26px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: break-word; word-wrap: break-word; }
+
+/* filtro de imagem no AVPlay: uma camada só, sobre o plano de vídeo */
+.video-shade { display: none; position: absolute; top: 0; right: 0; bottom: 0; left: 0; pointer-events: none; }
+.video-shade.warm { display: block; background: rgba(255, 128, 0, 0.16); }
+.video-shade.dim { display: block; background: rgba(0, 0, 0, 0.45); }
+
+/* primeira abertura: tela toda, legível a 3 metros (texto corrente a partir de 28px); um só gradiente, sem custo */
+body.onboarding-active #stage .screen { background: linear-gradient(135deg, var(--raised) 0%, var(--panel) 35%, var(--bg) 100%); }
+.onboarding-active .center-box p, .onboarding-active .onboarding-steps, .onboarding-active .disclaimer { font-size: 28px; }
+.first-run { display: flex; align-items: center; justify-content: space-between; width: 100%; height: 100%; padding: 0 110px; box-sizing: border-box; }
+.first-main { width: 1000px; }
+.first-head { display: flex; align-items: center; margin-bottom: 26px; }
+.first-head h1 { margin: 0; font-size: 84px; line-height: 1.1; }
+.first-logo { margin-right: 28px; line-height: 0; }
+.first-logo .brand-mascot { width: 130px; height: 130px; }
+.first-main .onboarding-steps { display: block; margin: 0 0 36px; font-size: 34px; line-height: 1.5; color: var(--text); }
+.first-actions { display: flex; flex-direction: column; align-items: flex-start; }
+.first-actions > .btn { width: 760px; height: 100px; margin-bottom: 18px; justify-content: center; font-size: 36px; }
+.first-more { display: flex; margin-top: 6px; }
+.first-more > .btn { height: 72px; margin-right: 18px; padding: 0 34px; font-size: 28px; }
+.first-main .disclaimer { margin-top: 30px; width: 760px; box-sizing: border-box; text-align: center; }
+.first-mascot { width: 600px; line-height: 0; text-align: center; }
+.first-mascot .brand-mascot { width: 520px; height: 520px; }
+.first-phone { width: 640px; padding: 34px 0; text-align: center; background: var(--panel); border: 1px solid var(--line); border-radius: 20px; }
+.first-phone h2 { margin: 0 0 24px; font-size: 40px; }
+.first-phone p { margin: 26px 20px 0; font-size: 30px; color: var(--muted); }
+.first-qr { display: block; width: 560px; height: 560px; margin: 0 auto; border-radius: 10px; }
+.center-box.first-done { display: flex; flex-direction: column; align-items: center; justify-content: center; width: 100%; max-width: none; height: 100%; margin: 0; }
+.first-done h1 { margin: 0 0 40px; font-size: 84px; }
+.first-done .loading-mark .brand-mascot { width: 380px; height: 380px; }
+.first-done .loading-label { margin-top: 20px; font-size: 40px; }
+.first-done .loading-label-window { max-width: 1400px; }
+.first-done .loading-dots { font-size: 30px; }

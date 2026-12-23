@@ -6,14 +6,14 @@ import { readFileSync } from 'node:fs';
 import { ICONS } from '../src/ui/dom';
 
 describe('ícones do player', () => {
-  it('atribui um desenho exclusivo a cada botão e coloca estatísticas antes de voltar', () => {
+  it('atribui um desenho exclusivo a cada botão e coloca "Mais" antes de voltar', () => {
     const source = readFileSync(new URL('../src/ui/screens/player.ts', import.meta.url), 'utf8');
     const buttons = Array.from(source.matchAll(/\bmk\(tr\('[^']+'\), '([^']+)'/g), m => m[1]);
-    expect(buttons.length).toBe(23);
+    expect(buttons.length).toBe(18);
     const drawings = buttons.map(name => ICONS[name]);
     expect(drawings.every(Boolean)).toBe(true);
     expect(new Set(drawings).size).toBe(drawings.length);
-    expect(source).toMatch(/this\.btnRetry, btnStats, btnBack\)/);
+    expect(source).toMatch(/this\.btnRetry, btnMore, btnBack\)/);
   });
   it('mantém desenhos diferentes nos controles Android e estatísticas antes de fechar', () => {
     const source = readFileSync(new URL('../../android_tv/app/src/main/kotlin/io/github/gustavohpinheiro/tarsio/ui/screens/DetailPlayerScreens.kt', import.meta.url), 'utf8');

@@ -16,7 +16,8 @@ const security = {
   'Cache-Control': 'no-store'
 };
 // Packaged Tizen apps send `null` on fetch but `file://` on WebSocket (seen on Tizen 5.5 and 6.5 TVs).
-const TV_ORIGINS = ['null', 'file://', 'https://appassets.androidplatform.net'];
+// The computer app serves the TV page from `http://tarsio.localhost` (Windows) or `tarsio://localhost` (Linux, macOS).
+const TV_ORIGINS = ['null', 'file://', 'https://appassets.androidplatform.net', 'http://tarsio.localhost', 'tarsio://localhost'];
 const response = (body, status) => new Response(body, { status, headers: security });
 
 export default {
@@ -34,7 +35,7 @@ export default {
     if (!match) return response('Not found', 404);
     const origin = request.headers.get('Origin');
     // Packaged Tizen apps use the opaque file:// origin and the thin Android WebView shell serves the app from its own
-    // fixed https origin; phone browsers must be same-origin. Both exceptions apply to the TV role only.
+    // fixed https origin; phone browsers must be same-origin. These exceptions apply to the TV role only.
     if (origin && origin !== url.origin && !(TV_ORIGINS.includes(origin) && url.searchParams.get('role') === 'tv')) return response('Forbidden', 403);
     if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return response('Upgrade required', 426);
     if (!['tv', 'phone'].includes(url.searchParams.get('role'))) return response('Invalid role', 400);

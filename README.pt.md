@@ -51,11 +51,16 @@ A sincronização opcional entre várias TVs (`Ajustes -> Conta Tarsio`) e o pai
 - **Tratamento de IP, logs e retenção (LGPD):** o Worker da Cloudflare recebe o IP em claro na borda; o limitador por minuto o utiliza transitoriamente em memória; nos contadores diários do D1 vai apenas um **HMAC-SHA256** (agrupando IPv6 em `/48`), apagado automaticamente **no dia seguinte (UTC)** durante gravações/leituras ou pelo cron diário às `04:17 UTC`. A plataforma Cloudflare pode manter logs próprios de rede/Worker conforme a sua política. Os blobs cifrados expiram após **180 dias** sem uso (**30 dias** no histórico de versões).
 - **Exclusão ativa vs. cópias de recuperação:** ao apagar a conta ou uma TV pelo painel, a exclusão é **imediata no banco ativo** (`db.batch` transacional), mas a Cloudflare pode manter cópias automáticas de recuperação (**Time Travel do D1**) por alguns dias antes do expurgo definitivo.
 - **Chave e armazenamento local:** perder a senha e também o código de recuperação de 128 bits significa perder os dados para sempre. No Android, os segredos da sessão ficam no Keystore do sistema; no Tizen não há cofre de hardware, portanto sessões lembradas ficam no armazenamento local do app (`localStorage`), havendo a opção de manter a sessão apenas na RAM.
+- **"Continuar conectado" no painel:** vem desmarcado. Se você marcar, aquele navegador guarda só o necessário para reabrir a conta (endereço, token de escrita, chave dos dados e usuário, nunca a senha), cifrado com uma chave WebCrypto não exportável no IndexedDB. O registro deixa de valer após 30 dias e é apagado quando o painel é aberto depois disso, ou enquanto está aberto. Quem usar o navegador nesse período entra na conta: não use em computador compartilhado. Sair ou trocar a senha apaga o registro.
 - **Base legal e contato do controlador:** execução de serviço solicitado pelo titular e legítimo interesse contra abusos. Dúvidas, solicitações de titular ou relatos de segurança podem ser enviados via **Issues** ou **Security Advisory privado** no repositório GitHub do projeto.
 
 ## App para computador
 
 Há uma primeira versão para Windows, Linux e macOS; o vídeo atrás da interface por enquanto só funciona no Windows. Veja [`apps/desktop`](apps/desktop/README.pt.md).
+
+## Avisos do projeto
+
+O app lê um arquivo estático, [`announcements.json`](https://gustavohpinheiro.github.io/Tarsio/announcements.json) (outro endereço pode ser definido no build com `VITE_ANNOUNCEMENTS_URL`), no máximo uma vez por dia e nunca durante a reprodução. Nenhum dado seu é enviado: há apenas o acesso normal a esse endereço, como a qualquer arquivo da web. A busca pode ser desligada em Ajustes > Avisos.
 
 ## Como começar e contribuir
 

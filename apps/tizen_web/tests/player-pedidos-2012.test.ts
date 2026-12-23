@@ -3,7 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
-import { DEFAULT_PREFS, MemoryKV, Store, loadPrefs, shouldShowPlayerClock, type Prefs } from '../src/core/storage';
+import { DEFAULT_PREFS, MemoryKV, Store, importPlayerPrefs, loadPrefs, shouldShowPlayerClock, type Prefs } from '../src/core/storage';
 import { AvPlayAdapter, type AvPlayApi } from '../src/player/avplay';
 import { AndroidPlayerAdapter, type NativeBridge } from '../src/player/android';
 import { Html5Adapter } from '../src/player/html5';
@@ -93,10 +93,10 @@ afterEach(() => {
 });
 
 describe('relógio do player desativável', () => {
-  it('resolve corretamente Sempre, Só no ao vivo e Nunca (padrão = Sempre)', () => {
-    expect(DEFAULT_PREFS.playerClock).toBe('always');
-    expect(shouldShowPlayerClock(undefined, false)).toBe(true);
-    expect(shouldShowPlayerClock(undefined, true)).toBe(true);
+  it('resolve corretamente Sempre, Só no ao vivo e Nunca (padrão = Nunca)', () => {
+    expect(DEFAULT_PREFS.playerClock).toBeUndefined();
+    expect(shouldShowPlayerClock(undefined, false)).toBe(false);
+    expect(shouldShowPlayerClock(undefined, true)).toBe(false);
     expect(shouldShowPlayerClock('always', false)).toBe(true);
     expect(shouldShowPlayerClock('always', true)).toBe(true);
     expect(shouldShowPlayerClock('live', true)).toBe(true);
@@ -107,11 +107,36 @@ describe('relógio do player desativável', () => {
 
   it('persiste junto das demais preferências em Store', () => {
     const store = new Store(new MemoryKV());
+    expect(loadPrefs(store).playerClock).toBeUndefined();
+    store.save('prefs', { ...loadPrefs(store), playerClock: 'always', playerClockChosen: true });
     expect(loadPrefs(store).playerClock).toBe('always');
     store.save('prefs', { ...loadPrefs(store), playerClock: 'live' });
     expect(loadPrefs(store).playerClock).toBe('live');
     store.save('prefs', { ...loadPrefs(store), playerClock: 'never' });
     expect(loadPrefs(store).playerClock).toBe('never');
+  });
+
+  it('migra uma única vez o padrão antigo gravado sem escolha da pessoa', () => {
+    const store = new Store(new MemoryKV());
+    store.save('prefs', { playerClock: 'always', volume: 80 });
+    expect(loadPrefs(store)).toMatchObject({ volume: 80 });
+    expect(loadPrefs(store).playerClock).toBeUndefined();
+    // depois da migração nada volta a ser mexido, e gravar outra opção não grava o relógio
+    store.save('prefs', { ...loadPrefs(store), volume: 50 });
+    expect(store.load<Record<string, unknown>>('prefs', {})).not.toHaveProperty('playerClock');
+    store.save('prefs', { ...loadPrefs(store), playerClock: 'always' });
+    expect(loadPrefs(store).playerClock).toBe('always');
+  });
+
+  it('mantém quem já tinha escolhido e não aceita o padrão antigo vindo de outra cópia', () => {
+    for (const choice of ['live', 'never'] as const) {
+      const store = new Store(new MemoryKV());
+      store.save('prefs', { playerClock: choice });
+      expect(loadPrefs(store).playerClock).toBe(choice);
+    }
+    expect(importPlayerPrefs({ playerClock: 'always' })).not.toHaveProperty('playerClock');
+    expect(importPlayerPrefs({ playerClock: 'always', playerClockChosen: true })).toMatchObject({ playerClock: 'always', playerClockChosen: true });
+    expect(importPlayerPrefs({ playerClock: 'live' })).toMatchObject({ playerClock: 'live' });
   });
 
   it('oculta ou mostra .player-clock no PlayerScreen conforme live/VOD e preferência', () => {

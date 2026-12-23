@@ -9,7 +9,8 @@ import type { ResumeStore, ResumeEntry } from '../core/resume';
 import { episodeTag, ratioOf, seriesOfEpisodeId } from '../core/resume';
 import type { Item } from '../types';
 import { h } from './dom';
-import { lazyImg, releaseImages } from './img';
+import { appendCover, type CoverKind } from './cover';
+import { releaseImages } from './img';
 import { ratingText } from '../core/imdb';
 import { tr } from './strings';
 
@@ -19,6 +20,8 @@ export interface CardData {
   img?: string | null;
   /** Logo de canal (quadrado, "contain") em vez de pôster. */
   logo?: boolean;
+  /** Tipo do ícone da capa padrão. */
+  kind?: CoverKind;
   sub?: string;
   ratio?: number;
   fav?: boolean;
@@ -39,19 +42,13 @@ export interface CardOpts {
   imgH: number;
 }
 
-function initials(name: string): string {
-  const w = name.trim().split(/\s+/).slice(0, 2);
-  return w.map((x) => x.charAt(0)).join('').toUpperCase() || '·';
-}
-
 /** Preenche (ou reaproveita) o elemento do cartão. Idempotente: limpa o conteúdo anterior. */
 export function fillCard(el: HTMLElement, d: CardData, o: CardOpts): void {
   releaseImages(el);
   el.textContent = '';
   el.classList.add('pcard');
   const box = h('div', { class: 'pc-img' + (d.logo ? ' logo' : ''), style: { height: o.imgH + 'px' } });
-  if (d.img) box.appendChild(lazyImg(d.img, o.w, o.imgH, 'pc-photo'));
-  else box.appendChild(h('span', { class: 'pc-ph', text: initials(d.name) }));
+  appendCover(box, d.img, o.w, o.imgH, 'pc-photo', d.logo ? 'live' : d.kind ?? 'vod', d.name);
   if (d.badges && d.badges.length > 0) {
     const shown = d.badges.slice(0, 3);
     box.appendChild(
@@ -100,6 +97,7 @@ export function cardOfItem(it: Item, resume?: ResumeStore): CardData {
     name: q.title,
     img: live ? it.logo : it.cover || it.logo,
     logo: live,
+    kind: live ? 'live' : it.kind === 'series' || it.kind === 'episode' ? 'series' : 'vod',
     ratio,
     fav: it.fav,
     num: live ? it.n : null,
@@ -116,6 +114,7 @@ export function cardOfResume(e: ResumeEntry): CardData {
     id: e.id,
     name: e.kind === 'episode' && e.series ? e.series : e.name,
     img: e.img,
+    kind: e.kind === 'episode' ? 'series' : 'vod',
     ratio: ratioOf(e),
     sub: tag ? `${tag} · ${e.name}` : '',
   };

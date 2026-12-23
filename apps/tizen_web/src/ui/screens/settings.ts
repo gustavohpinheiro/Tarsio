@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 gustavohpinheiro
 
+import { isThinShell, thinSourceAction } from '../../core/thin';
+import { announcementText } from '../../core/announcements';
+import { showAnnouncement } from '../announcement-modal';
+import { clampPercent } from '../../core/progress';
 import { detectKeyProfile, defaultBindings, keyName, isBackCode, remapKey } from '../../input/keys';
 /** Configurações: fontes, EPG, player, controle parental, idioma/aparência, backup e sobre. */
 
@@ -30,8 +34,12 @@ import {
   createTvAccount,
   evaluateAccountPassword,
   finishTvSignInDevice,
+  syncErrorKey,
+  registerTvAsNewDevice,
+  isFreshTv,
   isNativeAccountVault,
   readAccountInfo,
+  recordTvDeviceSync,
   recoverTvAccountByCode,
   renameTvAccountDevice,
   rotateTvRecoveryCode,
@@ -40,10 +48,12 @@ import {
   unlockTvAccountPassword,
   type AccountDeviceEntry,
   type AccountEnvelopeDoc,
+  type DeletionChoice,
+  type PlannedDeletion,
 } from '../../core/account';
 import { customDnsKind, DNS_MODES, type DnsMode } from '../../core/dns';
 import { normalizeAltServer } from '../../core/altserver';
-import { applyEdit, editFields } from '../../core/source-edit';
+import { applyEdit, losesHiddenSecret, editFields } from '../../core/source-edit';
 import { diagnosticKey } from '../../core/errors';
 import { isTizen } from '../../core/platform';
 import { isAndroidShell, isDesktopShell } from '../../core/net';
@@ -59,7 +69,7 @@ import { loadingIndicator, withLoading } from '../loading';
 import { MainScreen } from '../shell';
 import { estimateMb, type ImdbState } from '../../core/imdb';
 import { TMDB_SITE } from '../../core/tmdb';
-import { epgErrorText, setLang, sourceErrorText, tr, browserDeviceLang, mapLocaleToLang, readTizenLocale, type Lang } from '../strings';
+import { epgErrorText, getLang, setLang, sourceErrorText, tr, browserDeviceLang, mapLocaleToLang, readTizenLocale, type Lang } from '../strings';
 import { applyTheme, THEME_PREFS, type ThemePref } from '../theme';
 import { VirtualView } from '../virtual';
 import QRCode from 'qrcode';
@@ -88,7 +98,7 @@ interface Row {
   disabled?: boolean;
 }
 
-type SectionId = 'profiles' | 'sources' | 'relay' | 'epg' | 'imdb' | 'tmdb' | 'player' | 'recording' | 'network' | 'parental' | 'look' | 'account' | 'backup' | 'about';
+type SectionId = 'profiles' | 'sources' | 'relay' | 'epg' | 'imdb' | 'tmdb' | 'player' | 'recording' | 'network' | 'parental' | 'look' | 'account' | 'backup' | 'news' | 'about';
 
 const SECTIONS: { id: SectionId; key: string }[] = [
   { id: 'profiles', key: 'profile.title' },
@@ -104,6 +114,7 @@ const SECTIONS: { id: SectionId; key: string }[] = [
   { id: 'look', key: 'set.appearance' },
   { id: 'account', key: 'account.title' },
   { id: 'backup', key: 'set.backup' },
+  { id: 'news', key: 'news.title' },
   { id: 'about', key: 'set.about' },
 ];
 
@@ -135,14 +146,20 @@ export function realignRowFocus(prevLabels: string[], prevIdx: number, labels: s
 }
 
 export function imdbProgressLines(st: ImdbState): string[] {
-  const pct = Math.round(st.fraction * 100);
+  const pct = clampPercent(st.fraction * 100);
   if (st.mode !== 'full') return [tr('imdb.running_ratings', pct)];
   const lines = [tr('imdb.running_full_head'), tr('imdb.running_download', pct)];
   if (st.matched !== null && st.needed > 0) {
-    const matchPct = Math.round((st.matched / st.needed) * 100);
+    const matchPct = clampPercent((st.matched / st.needed) * 100);
     lines.push(tr('imdb.running_match', st.matched, st.needed, matchPct));
   }
   return lines;
+}
+
+/** Aparelho preparado pelo painel e ainda sem TV tem `last_sync_at` zero. */
+export function deviceLabel(device: AccountDeviceEntry): string {
+  const name = device.name + ' (' + device.id.slice(0, 6) + ')';
+  return device.last_sync_at ? name : name + ' · ' + tr('account.awaiting_tv');
 }
 
 export function scrollPositionForFocus(scrollTop: number, height: number, top: number, itemHeight: number): number {
@@ -535,6 +552,8 @@ export class SettingsScreen extends MainScreen {
                   this.ctx.resume.removeProfile(profile.id);
                   const active = (JSON.parse(this.ctx.core.raw.profiles()) as { active: string }).active;
                   this.ctx.selectProfile(active);
+                  // grava a marca da exclusão junto com os dados
+                  this.ctx.persistUser();
                 };
                 if (this.ctx.recorder) {
                   void this.ctx.recorder
@@ -715,7 +734,7 @@ export class SettingsScreen extends MainScreen {
         const st = im.state;
         const known = im.known();
         if (st.running) {
-          rows.push({ label: tr('background.progress', Math.round(st.fraction * 100)), note: true });
+          rows.push({ label: tr('background.progress', clampPercent(st.fraction * 100)), note: true });
           imdbProgressLines(st).forEach((label, i) => rows.push({ label, note: true, loading: i === 0 }));
           rows.push({ label: tr('background.continue'), run: () => { this.area = 'sections'; this.paint(); } });
           rows.push({ label: tr('background.stop'), run: () => this.ctx.modal.confirm(tr('background.stop_hint'), () => im.cancel(), tr('background.stop')) });
@@ -770,7 +789,7 @@ export class SettingsScreen extends MainScreen {
         if (!tm.supported) {
           rows.push({ label: tr('tmdb.unsupported'), note: true });
         } else if (st.running) {
-          if (st.total) rows.push({ label: tr('background.progress', Math.round(st.done * 100 / st.total)), note: true });
+          if (st.total) rows.push({ label: tr('background.progress', clampPercent(st.done * 100 / st.total)), note: true });
           rows.push({
             label: st.phase === 'ratings' ? tr('tmdb.running_ratings') : tr('tmdb.running_checking', st.done, st.total),
             note: true, loading: true,
@@ -868,7 +887,7 @@ export class SettingsScreen extends MainScreen {
         });
         rows.push({ label: tr('set.invert_channels'), value: this.ctx.prefs().invertChannelKeys ? tr('common.on') : tr('common.off'), run: () => { this.ctx.savePrefs({ invertChannelKeys: !this.ctx.prefs().invertChannelKeys }); this.refresh(); } });
         rows.push({ label: tr('set.close_guide'), value: this.ctx.prefs().closeGuideOnSelect !== false ? tr('common.on') : tr('common.off'), run: () => { this.ctx.savePrefs({ closeGuideOnSelect: this.ctx.prefs().closeGuideOnSelect === false }); this.refresh(); } });
-        const clockMode = this.ctx.prefs().playerClock ?? 'always';
+        const clockMode = this.ctx.prefs().playerClock ?? 'never';
         const clockModes = ['always', 'live', 'never'] as const;
         rows.push({
           label: tr('set.player_clock'),
@@ -878,7 +897,7 @@ export class SettingsScreen extends MainScreen {
               tr('set.player_clock'),
               clockModes.map((value) => ({ label: tr('set.player_clock_' + value), value, selected: value === clockMode })),
               (value) => {
-                this.ctx.savePrefs({ playerClock: value });
+                this.ctx.savePrefs({ playerClock: value, playerClockChosen: true });
                 this.refresh();
               },
             );
@@ -1166,6 +1185,22 @@ export class SettingsScreen extends MainScreen {
         rows.push({ label: tr('set.backup_note') });
         break;
       }
+      case 'news': {
+        const on = this.ctx.prefs().announcements !== false;
+        rows.push({ label: tr('news.fetch'), value: on ? tr('common.on') : tr('common.off'), run: () => { this.ctx.savePrefs({ announcements: !on }); this.refresh(); } });
+        const news = this.ctx.announcements;
+        const items = news?.current() ?? [];
+        const fresh = news?.unseen('info').map(a => a.id) ?? [];
+        for (const item of items) rows.push({
+          label: announcementText(item.title, getLang()),
+          run: () => showAnnouncement(this.ctx.modal, item, () => { news?.markSeen([item.id]); this.refresh(); }),
+        });
+        if (!items.length) rows.push({ label: tr('news.none'), note: true });
+        rows.push({ label: tr('news.privacy'), note: true });
+        // a lista está na tela: os informativos contam como vistos e o ponto do menu some
+        if (fresh.length) news?.markSeen(fresh);
+        break;
+      }
       case 'about': {
         rows.push(...aboutRows(snap.counts, () => this.clearCache()));
         break;
@@ -1202,6 +1237,9 @@ export class SettingsScreen extends MainScreen {
       el.classList.toggle('focus', this.zone === 'content' && this.area === 'sections' && i === this.secIdx);
       el.style.color = i === this.secIdx ? 'var(--accent)' : '';
     });
+    const newsAt = SECTIONS.findIndex(s => s.id === 'news');
+    const dot = this.ctx.announcements?.unseen('info').length ? ' •' : '';
+    if (this.secEls[newsAt]) this.secEls[newsAt].textContent = tr('news.title') + dot;
     const previousScroll = this.panel.scrollTop;
     clear(this.panel);
     const box = h('div');
@@ -1341,9 +1379,9 @@ export class SettingsScreen extends MainScreen {
       ...[6, 12, 24, 48].map((hours) => ({ label: tr('set.refresh_every', hours), value: hours })),
       { label: tr('set.refresh_manual'), value: 0 },
     ], (hours) => {
-      const sources = this.ctx.store.load<SourceRecord[]>('sources', []);
+      const sources = isThinShell() ? this.ctx.snap().sources as SourceRecord[] : this.ctx.store.load<SourceRecord[]>('sources', []);
       const next = sources.map((source) => source.id === id ? { ...source, refresh_hours: hours } : source);
-      this.ctx.store.save('sources', next);
+      if (!isThinShell()) this.ctx.store.save('sources', next);
       this.ctx.dispatch({ type: 'sources_loaded', sources: next });
       this.refresh();
     });
@@ -1355,17 +1393,32 @@ export class SettingsScreen extends MainScreen {
    */
   editSource(id: string, focusKey?: string): void {
     if (!this.ctx.core.raw.sensitive_allowed()) { this.ctx.toast(tr('profile.child_pin_required')); return; }
-    const rec = this.ctx.store.load<SourceRecord[]>('sources', []).find((s) => s.id === id);
+    const rec = this.sourceRecord(id);
     if (!rec) return;
-    const hasPass = !!(rec.secret_ref && this.ctx.store.load<Secrets>('secrets', {})[rec.secret_ref]);
+    // no casco fino a senha guardada não vem para a página: basta saber que existe
+    const stored: Secrets = isThinShell()
+      ? (rec.secret_ref ? { [rec.secret_ref]: '*' } : {})
+      : this.ctx.store.load<Secrets>('secrets', {});
+    const hasPass = !!(rec.secret_ref && stored[rec.secret_ref]);
     const fields = editFields(rec, hasPass, (this.ctx.prefs().altServers ?? {})[id]).map((f) => ({ key: f.key, label: tr(f.labelKey), type: f.type, value: f.value, required: f.required }));
     this.ctx.modal.form(`${tr('set.edit_source')} — ${rec.name}`, fields, tr('common.save'), (v) => {
-      const r = applyEdit(rec, v, this.ctx.store.load<Secrets>('secrets', {}));
+      const r = applyEdit(rec, v, isThinShell() ? stored : this.ctx.store.load<Secrets>('secrets', {}));
       if ('error' in r) return tr(r.error);
-      if (r.next.secret_ref && r.secrets[r.next.secret_ref] !== undefined) this.ctx.store.save('secrets', r.secrets);
-      if (r.alt !== undefined) this.setAlt(id, r.alt);
-      this.commitSource(r.next);
-      this.ctx.toast(tr('set.source_saved'));
+      const ref = r.next.secret_ref;
+      if (isThinShell()) {
+        // só a senha nova fica na página, e apenas até a ação levá-la ao cofre
+        if (ref && v.pass) this.ctx.store.save('secrets', { ...this.ctx.store.load<Secrets>('secrets', {}), [ref]: v.pass });
+      } else if (ref && r.secrets[ref] !== undefined) this.ctx.store.save('secrets', r.secrets);
+      const save = (): void => {
+        if (r.alt !== undefined) this.setAlt(id, r.alt);
+        this.commitSource(r.next);
+        this.ctx.toast(tr('set.source_saved'));
+      };
+      const hidden = !!(rec as SourceRecord & { url_redacted?: boolean }).url_redacted;
+      // depois que o formulário fecha, senão a confirmação seria fechada junto
+      if (isThinShell() && losesHiddenSecret(rec.url, hidden, v.url ?? rec.url)) {
+        window.setTimeout(() => this.ctx.modal.confirm(tr('set.url_hidden_lost'), save), 0);
+      } else save();
     }, undefined, focusKey);
   }
 
@@ -1400,30 +1453,53 @@ export class SettingsScreen extends MainScreen {
     if (!this.ctx.core.raw.sensitive_allowed()) { this.ctx.toast(tr('profile.child_pin_required')); return; }
     this.ctx.modal.confirm(tr('confirm.remove', name), () => {
       if (!this.ctx.core.raw.sensitive_allowed()) { this.ctx.toast(tr('profile.child_pin_required')); return; }
-      this.setAlt(id, null);
-      const prefs = this.ctx.prefs();
-      const formats = { ...prefs.xtreamFormats }; delete formats[id];
-      const channels = { ...prefs.xtreamChannelFormats };
-      for (const key of Object.keys(channels)) if (key.startsWith(id + ':')) delete channels[key];
-      this.ctx.savePrefs({ xtreamFormats: formats, xtreamChannelFormats: channels });
       this.ctx.dispatch({ type: 'remove_source', id });
-      this.ctx.sourceRemoved?.(id);
-      this.ctx.loader.forget(id);
-      const fetched = this.ctx.store.load<Record<string, number>>('fetched', {});
-      if (id in fetched) {
-        delete fetched[id];
-        this.ctx.store.save('fetched', fetched);
-      }
-      const secrets = this.ctx.store.load<Secrets>('secrets', {});
-      delete secrets['src:' + id];
-      this.ctx.store.save('secrets', secrets);
+      this.forgetRemovedSource(id);
+      // grava a marca da exclusão junto com os dados
+      this.ctx.persistUser();
       this.ctx.refresh();
     });
   }
 
-  private commitSource(src: SourceRecord): void {
+  /** O que a casca guarda de uma lista, depois de o núcleo apagá-la. */
+  private forgetRemovedSource(id: string): void {
+    this.setAlt(id, null);
+    const prefs = this.ctx.prefs();
+    const formats = { ...prefs.xtreamFormats }; delete formats[id];
+    const channels = { ...prefs.xtreamChannelFormats };
+    for (const key of Object.keys(channels)) if (key.startsWith(id + ':')) delete channels[key];
+    this.ctx.savePrefs({ xtreamFormats: formats, xtreamChannelFormats: channels });
+    this.ctx.sourceRemoved?.(id);
+    this.ctx.loader.forget(id);
+    const fetched = this.ctx.store.load<Record<string, number>>('fetched', {});
+    if (id in fetched) {
+      delete fetched[id];
+      this.ctx.store.save('fetched', fetched);
+    }
+    const secrets = this.ctx.store.load<Secrets>('secrets', {});
+    delete secrets['src:' + id];
+    this.ctx.store.save('secrets', secrets);
+  }
+
+  private isPlaying(): boolean {
+    return this.ctx.snap().screen === 'player' || ['loading', 'buffering', 'playing', 'paused'].includes(this.ctx.playback?.state ?? 'idle');
+  }
+
+  /** Registro da lista para editar: no casco fino quem guarda é o núcleo (endereço sem segredos). */
+  private sourceRecord(id: string): SourceRecord | undefined {
+    if (!isThinShell()) return this.ctx.store.load<SourceRecord[]>('sources', []).find((s) => s.id === id);
+    const found = this.ctx.snap().sources.find((s) => s.id === id) as SourceRecord | undefined;
+    return found && { ...found, secret_ref: found.kind === 'xtream' ? 'src:' + id : null };
+  }
+
+  private commitSource(src: SourceRecord, content?: string): void {
     void withLoading(tr('loading.add_source'), () => {
-      this.ctx.dispatch({ type: 'add_source', source: src });
+      if (isThinShell()) {
+        const secrets = this.ctx.store.load<Secrets>('secrets', {});
+        const thin = thinSourceAction(src, secrets, content);
+        if (thin.secretsChanged) this.ctx.store.save('secrets', secrets);
+        this.ctx.dispatch(thin.action);
+      } else this.ctx.dispatch({ type: 'add_source', source: src });
       this.ctx.refresh();
     }).catch((e) => this.ctx.toast(String(e instanceof Error ? e.message : e)));
   }
@@ -1486,8 +1562,9 @@ export class SettingsScreen extends MainScreen {
       if (!f) return;
       void withLoading(tr('loading.read_file'), async () => {
         const buf = await readBlobArrayBuffer(f);
-        await this.ctx.loader.storeUpload(id, new Uint8Array(buf));
-        this.commitSource({ id, name, kind: 'm3u_file', url: f.name, username: null, secret_ref: null, user_agent: null, refresh_hours: REFRESH_ON_OPEN });
+        const content = isThinShell() ? new TextDecoder().decode(new Uint8Array(buf)) : undefined;
+        if (content === undefined) await this.ctx.loader.storeUpload(id, new Uint8Array(buf));
+        this.commitSource({ id, name, kind: 'm3u_file', url: f.name, username: null, secret_ref: null, user_agent: null, refresh_hours: REFRESH_ON_OPEN }, content);
       }).catch((e) => this.ctx.toast(String(e instanceof Error ? e.message : e)));
     };
     document.body.appendChild(input);
@@ -2339,7 +2416,9 @@ export class SettingsScreen extends MainScreen {
             });
             this.refresh();
             await this.showRecoveryCodeMandatoryModal(created.recovery_code);
-            this.ctx.toast(tr('account.created_ok'));
+            // grava a identidade dos perfis que acabou de subir
+            this.ctx.withSuppressedAccountDirty?.(() => this.ctx.persistUser());
+            this.ctx.toast(tr(created.session_saved ? 'account.created_ok' : 'account.not_saved'));
           } catch (e) {
             this.ctx.toast(this.accountErrorText(e));
           }
@@ -2379,6 +2458,9 @@ export class SettingsScreen extends MainScreen {
       });
     });
   }
+
+  /** Entrar na Conta Tarsio a partir das boas-vindas (mesmo fluxo dos Ajustes). */
+  openAccountSignIn(): void { this.openSignInAccountModal(); }
 
   private openSignInAccountModal(): void {
     const relayUrl = accountRelayBase(this.ctx.relayUrl);
@@ -2424,7 +2506,7 @@ export class SettingsScreen extends MainScreen {
       }).catch((e) => this.ctx.toast(this.accountErrorText(e)));
     };
     const opts: { label: string; value: () => void }[] = (unlocked.devices || []).map((d) => ({
-      label: d.name + ' (' + d.id.slice(0, 6) + ')',
+      label: deviceLabel(d),
       value: () => complete(d.id, d.name),
     }));
     opts.push({
@@ -2563,18 +2645,25 @@ export class SettingsScreen extends MainScreen {
         this.refresh();
         return;
       }
+      // o núcleo pode ter dado identidade a perfis ao montar a gaveta
+      this.ctx.withSuppressedAccountDirty?.(() => this.ctx.persistUser());
       if (outcome.kind === 'in_sync') {
         this.ctx.toast(tr('account.in_sync'));
         this.refresh();
         return;
       }
       if (outcome.kind === 'pushed') {
+        // o núcleo anotou que a conta recebeu as exclusões
+        this.ctx.withSuppressedAccountDirty?.(() => this.ctx.persistUser());
         this.ctx.toast(tr('account.pushed', outcome.version));
         this.refresh();
         return;
       }
       // Mudança remota precisa SEMPRE de confirmação explícita na TV (e aviso se conflito descartou locais).
-      const summary = tr(
+      // TV sem dados próprios (aparelho preparado pelo painel): nada se perde; basta dizer o que vai chegar.
+      const profiles = JSON.parse(this.ctx.core.raw.profiles()) as { profiles: unknown[] };
+      const fresh = isFreshTv(readAccountInfo(this.ctx.core.raw, this.ctx.store).last_synced_version, this.ctx.snap().sources.length, profiles.profiles.length);
+      const summary = fresh ? tr('account.arriving', outcome.summary.sources_count, outcome.summary.profiles_count) : tr(
         'account.apply_summary',
         outcome.summary.device_name || outcome.summary.device_id,
         outcome.summary.sources_count,
@@ -2585,16 +2674,30 @@ export class SettingsScreen extends MainScreen {
       );
       const yesBtn = h('span', { class: 'btn primary focusable focus', text: tr('common.ok') });
       const noBtn = h('span', { class: 'btn focusable', text: tr('common.cancel') });
-      const apply = (): void => {
+      const deletions = outcome.summary.deletions || [];
+      const playing = this.isPlaying();
+      const removable = playing ? [] : deletions.filter((d) => !d.blocked);
+      const label = (d: PlannedDeletion): string => {
+        let text = tr(d.kind === 'source' ? 'account.del_source' : 'account.del_profile', d.name);
+        if (d.child) text = tr('account.del_child', text);
+        if (d.has_pin) text = tr('account.del_pin', text);
+        return text;
+      };
+      const apply = async (choice: DeletionChoice = removable.length > 0 ? 'delete' : 'defer'): Promise<void> => {
         this.ctx.modal.closeTop();
         try {
+          // como na exclusão manual, a gravação em andamento de um perfil que sai é encerrada antes
+          if (choice === 'delete' && removable.some((d) => d.kind === 'profile')) await this.ctx.recorder?.stopForProfileRemoval();
           const applied = applyConfirmedDrawer(
             this.ctx.core.raw,
             this.ctx.store,
             outcome.blobB64,
             outcome.remoteVersion,
             outcome.remoteClock,
-            pin
+            pin,
+            choice,
+            this.isPlaying(),
+            removable
           );
           if (applied.secrets && Object.keys(applied.secrets).length > 0) {
             const cur = this.ctx.store.load<Secrets>('secrets', {});
@@ -2608,17 +2711,32 @@ export class SettingsScreen extends MainScreen {
             if (Array.isArray(applied.effects) && applied.effects.length > 0) {
               this.ctx.applyEffects?.(applied.effects as Effect[]);
             }
+            for (const id of applied.deletedSources) this.forgetRemovedSource(id);
+            for (const id of applied.deletedProfiles) this.ctx.resume.removeProfile(id);
             this.ctx.persistUser();
             this.ctx.playback.applyAudio();
           });
           this.ctx.toast(tr('account.applied'));
           this.refresh();
+          void this.finishAccountApply(relayUrl, pin, applied);
         } catch (e) {
           this.ctx.toast(this.accountErrorText(e));
         }
       };
-      yesBtn.addEventListener('click', apply);
+      yesBtn.addEventListener('click', () => void apply());
       noBtn.addEventListener('click', () => this.ctx.modal.closeTop());
+      const buttons = [yesBtn, noBtn];
+      if (removable.length > 0) {
+        const keepBtn = h('span', { class: 'btn focusable', text: tr('account.del_keep') });
+        keepBtn.addEventListener('click', () => void apply('keep'));
+        buttons.push(keepBtn);
+      }
+      // Quem nunca sincronizou pode recusar de vez, sem ouvir a mesma pergunta a cada sincronização.
+      if (!readAccountInfo(this.ctx.core.raw, this.ctx.store).last_synced_version) {
+        const newBtn = h('span', { class: 'btn focusable', text: tr('account.register_new') });
+        newBtn.addEventListener('click', () => { this.ctx.modal.closeTop(); this.openRegisterNewDevice(relayUrl, pin); });
+        buttons.push(newBtn);
+      }
       const protectionWarnings: string[] = [];
       if (outcome.summary.child_restrictions_added && outcome.summary.child_restrictions_added.length > 0) {
         protectionWarnings.push(tr('account.child_added', outcome.summary.child_restrictions_added.join(', ')));
@@ -2629,37 +2747,79 @@ export class SettingsScreen extends MainScreen {
       if (outcome.summary.pin_profiles_unchanged && outcome.summary.pin_profiles_unchanged.length > 0) {
         protectionWarnings.push(tr('account.pin_kept', outcome.summary.pin_profiles_unchanged.join(', ')));
       }
+      const deletionLines: HTMLElement[] = [];
+      if (removable.length > 0) {
+        deletionLines.push(h('div', { class: 'warn', text: tr('account.del_intro', removable.map(label).join(', ')) }));
+        if (removable.some((d) => d.kind === 'profile')) deletionLines.push(h('div', { class: 'hint', text: tr('account.del_recordings') }));
+      }
+      if (playing && deletions.length > 0) deletionLines.push(h('div', { class: 'warn', text: tr('account.del_playing') }));
+      const active = deletions.filter((d) => d.blocked === 'active');
+      if (active.length > 0) deletionLines.push(h('div', { class: 'hint', text: tr('account.del_blocked_active', active.map(label).join(', ')) }));
+      const stays = deletions.filter((d) => d.blocked === 'main' || d.blocked === 'last_adult');
+      if (stays.length > 0) deletionLines.push(h('div', { class: 'hint', text: tr('account.del_blocked_keeps', stays.map(label).join(', ')) }));
       const modalEl = h(
         'div',
         { class: 'modal' },
         h('h2', { text: tr('account.apply_title') }),
-        outcome.discardedLocal ? h('div', { class: 'warn', text: tr('account.conflict_discarded') }) : null,
+        outcome.discardedLocal && !fresh ? h('div', { class: 'warn', text: tr('account.conflict_discarded') }) : null,
         h('div', { class: 'account-diff', text: summary }),
         protectionWarnings.length > 0 ? h('div', { class: 'warn', text: protectionWarnings.join('\n') }) : null,
-        h('div', { class: 'btns', style: { marginTop: '16px' } }, yesBtn, noBtn),
+        ...deletionLines,
+        h('div', { class: 'btns', style: { marginTop: '16px' } }, ...buttons),
       );
-      let focusYes = true;
+      // com algo a apagar, o foco começa em cancelar: um OK por engano não apaga nada
+      let focused = removable.length > 0 ? 1 : 0;
+      buttons.forEach((b, i) => b.classList.toggle('focus', i === focused));
       this.ctx.modal.show({
         el: modalEl,
         onKey: (k) => {
           if (k === 'back') { this.ctx.modal.closeTop(); return true; }
           if (k === 'left' || k === 'right') {
-            focusYes = !focusYes;
-            yesBtn.classList.toggle('focus', focusYes);
-            noBtn.classList.toggle('focus', !focusYes);
+            focused = (focused + (k === 'left' ? buttons.length - 1 : 1)) % buttons.length;
+            buttons.forEach((b, i) => b.classList.toggle('focus', i === focused));
             return true;
           }
           if (k === 'ok') {
-            if (focusYes) apply();
-            else this.ctx.modal.closeTop();
+            buttons[focused].click();
             return true;
           }
           return true;
         },
       });
     } catch (e) {
+      const key = syncErrorKey(e);
+      this.ctx.toast(key ? tr(key) : this.accountErrorText(e), key ? 12_000 : undefined);
+    }
+  }
+
+  /** Depois de aplicar: marca a primeira sincronização e envia o que a conta ainda não sabe. */
+  private async finishAccountApply(relayUrl: string, pin: string, applied: { publish: boolean; firstSync: boolean }): Promise<void> {
+    try {
+      if (applied.firstSync) await recordTvDeviceSync(this.ctx.core.raw, this.ctx.store, relayUrl, pin);
+      if (!applied.publish) return;
+      const prefsJson = JSON.stringify(exportPlayerPrefs(this.ctx.prefs()));
+      await syncTvAccountNow(this.ctx.core.raw, this.ctx.store, relayUrl, prefsJson, pin);
+      this.ctx.withSuppressedAccountDirty?.(() => this.ctx.persistUser());
+      this.refresh();
+    } catch (e) {
+      // o envio fica pendente para a próxima sincronização
       this.ctx.toast(this.accountErrorText(e));
     }
+  }
+
+  private openRegisterNewDevice(relayUrl: string, pin: string): void {
+    this.ctx.modal.form(
+      tr('account.register_new'),
+      [{ key: 'name', label: tr('account.device_name'), value: 'TV' }],
+      tr('common.ok'),
+      (v) => {
+        const name = v.name.trim();
+        if (!name) return tr('form.required');
+        void withLoading(tr('account.loading_sync'), () => registerTvAsNewDevice(this.ctx.core.raw, this.ctx.store, relayUrl, name, pin))
+          .then(() => this.performAccountSync(relayUrl, pin))
+          .catch((e) => this.ctx.toast(this.accountErrorText(e)));
+      }
+    );
   }
 
   private confirmAccountSignOut(): void {
@@ -2731,7 +2891,9 @@ export class SettingsScreen extends MainScreen {
             ack(true);
             this.ctx.refresh();
             await this.showRecoveryCodeMandatoryModal(created.recovery_code);
-            this.ctx.toast(tr('account.created_ok'));
+            // grava a identidade dos perfis que acabou de subir
+            this.ctx.withSuppressedAccountDirty?.(() => this.ctx.persistUser());
+            this.ctx.toast(tr(created.session_saved ? 'account.created_ok' : 'account.not_saved'));
           } catch (e) {
             const msg = e instanceof Error ? e.message : String(e);
             ack(false, msg === 'account.invalid_cred' ? 'invalid_cred' : 'rejected');

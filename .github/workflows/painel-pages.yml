@@ -10,6 +10,7 @@ on:
       - 'codigo/crates/iptv_core/**'
       - 'codigo/crates/iptv_wasm/**'
       - 'codigo/crates/iptv_wasm/**'
+      - 'apps/tizen_web/src/assets/**'
       - '.github/workflows/painel-pages.yml'
   workflow_dispatch:
 

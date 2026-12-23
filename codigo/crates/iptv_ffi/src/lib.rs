@@ -80,7 +80,11 @@ impl AccountSessionVault {
         let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
         let gs = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
         let logical_clock = v.get("logical_clock").and_then(|x| x.as_u64()).unwrap_or(0);
-        let max_seen_clock = v.get("max_seen_clock").and_then(|x| x.as_u64()).unwrap_or(0);
+        let dirty = v.get("dirty").and_then(|x| x.as_bool()).unwrap_or(false);
+        // só o que veio do servidor: com ajuste pendente, o contador local ainda não foi visto por ninguém
+        let max_seen_clock = v.get("max_seen_clock").and_then(|x| x.as_u64()).unwrap_or(if dirty { 0 } else { logical_clock });
+        // versões anteriores copiavam o contador local para cá: com ajuste pendente, esse valor não serve
+        let max_seen_clock = if dirty && max_seen_clock >= logical_clock { 0 } else { max_seen_clock };
         Ok(Self {
             account_id: gs("account_id"),
             write_token: gs("write_token"),
@@ -89,9 +93,9 @@ impl AccountSessionVault {
             device_name: gs("device_name"),
             username_display: gs("username_display"),
             logical_clock,
-            max_seen_clock: max_seen_clock.max(logical_clock),
+            max_seen_clock,
             last_synced_version: v.get("last_synced_version").and_then(|x| x.as_u64()).unwrap_or(0),
-            dirty: v.get("dirty").and_then(|x| x.as_bool()).unwrap_or(false),
+            dirty,
             last_sync_at: v.get("last_sync_at").and_then(|x| x.as_i64()).unwrap_or(0),
         })
     }
@@ -113,6 +117,7 @@ impl AccountSessionVault {
         .to_string()
     }
 }
+const SETTING_ACCOUNT_DELETIONS: &str = "account.deletions";
 const SETTING_EPG_LAST: &str = "epg_last_import";
 const SETTING_DNS_MODE: &str = "dns_mode";
 const SETTING_DNS_CUSTOM: &str = "dns_custom";
@@ -137,6 +142,12 @@ type RecentLiveUndo = (i64, String, usize, bool, Option<iptv_core::model::Channe
 type ChannelBindingsMap = Arc<HashMap<String, iptv_store::ChannelBinding>>;
 type SourceBindingsCache = Arc<Mutex<HashMap<String, (i64, ChannelBindingsMap)>>>;
 
+/// Mudança de conta à espera da confirmação do servidor: o cofre só a recebe em `account_session_commit`.
+enum PendingAccount {
+    Created(AccountSessionVault),
+    Device { id: String, name: String },
+}
+
 /// Núcleo do aplicativo exposto ao Android.
 #[derive(uniffi::Object)]
 pub struct Engine {
@@ -149,8 +160,11 @@ pub struct Engine {
         access_revision: AtomicU64,
     access_listener: Mutex<Option<Arc<dyn AccessListener>>>,
     access_gate: Mutex<()>,
+    pending_account: Mutex<Option<PendingAccount>>,
     /// Perfil (id + 1) desbloqueado pelo PIN no casco web fino (`unlock`); 0 = nenhum. Trocar de perfil bloqueia de novo.
     web_unlocked: AtomicU64,
+    /// Casco web fino: categoria de canais aberta na página (vazia = todos), usada pelo CH+/CH−.
+    web_live_context: Mutex<String>,
     /// Revisão do progresso de retomada (muda a cada gravação/limpeza de `progress`).
     progress_revision: AtomicU64,
     /// Casco web fino: índice persistido de repetidos, cursores, irmãs e progresso.
@@ -408,8 +422,25 @@ impl Engine {
             .unwrap_or_default()
     }
 
+    /// Guarda o arquivo da lista no diretório do app e importa na hora.
+    fn import_m3u_file(&self, mut source: Source, bytes: &[u8]) -> Res<()> {
+        let dir = self.data_dir.join("lists");
+        std::fs::create_dir_all(&dir).map_err(|e| FfiError::Store { detail: e.to_string() })?;
+        let path = dir.join(format!("{}.m3u", source.id));
+        std::fs::write(&path, bytes).map_err(|e| FfiError::Store { detail: e.to_string() })?;
+        source.url = path.to_string_lossy().into_owned();
+        let _ = self.source_restored(&source.id);
+        self.rt.import_m3u_bytes(&source, bytes)?;
+        self.rt.reload_sources()?;
+        self.after_source_added();
+        self.ensure_versions_bg();
+        Ok(())
+    }
+
     fn register_source(&self, source: Source) -> String {
         let id = source.id.clone();
+        // o registro de exclusões é só uma proteção: falhar nele não impede cadastrar a lista
+        let _ = self.source_restored(&id);
         self.rt.dispatch(Action::AddSource(source));
         id
     }
@@ -652,7 +683,9 @@ impl Engine {
             access_listener: Mutex::new(None),
             access_revision: AtomicU64::new(0),
             access_gate: Mutex::new(()),
+            pending_account: Mutex::new(None),
             web_unlocked: AtomicU64::new(0),
+            web_live_context: Mutex::default(),
             progress_revision: AtomicU64::new(0),
             web_versions: Arc::default(),
             versions_cond: Arc::new((Mutex::new(0), Condvar::new())),
@@ -819,28 +852,17 @@ impl Engine {
     pub fn add_source_m3u_bytes(&self, name: String, bytes: Vec<u8>) -> Res<String> {
         self.require_adult()?;
         let id = iptv_core::m3u::stable_id(&format!("bytes:{name}:{}", unix_now()));
-        let dir = self.data_dir.join("lists");
-        std::fs::create_dir_all(&dir).map_err(|e| FfiError::Store {
-            detail: e.to_string(),
-        })?;
-        let path = dir.join(format!("{id}.m3u"));
-        std::fs::write(&path, &bytes).map_err(|e| FfiError::Store {
-            detail: e.to_string(),
-        })?;
         let source = Source {
             id: id.clone(),
             name: name_or(name, "Lista M3U"),
             kind: SourceKind::M3uFile,
-            url: path.to_string_lossy().into_owned(),
+            url: String::new(),
             username: None,
             secret_ref: None,
             user_agent: None,
             refresh_hours: None,
         };
-        self.rt.import_m3u_bytes(&source, &bytes)?;
-        self.rt.reload_sources()?;
-        self.after_source_added();
-        self.ensure_versions_bg();
+        self.import_m3u_file(source, &bytes)?;
         Ok(id)
     }
 
@@ -934,6 +956,7 @@ impl Engine {
         let access_gate = lock(&self.access_gate);
         self.require_adult()?;
         let mut access_change = self.begin_access_change(true, access_gate)?;
+        self.record_source_deletion(&source_id)?;
         self.forget_web_source(&source_id);
         self.rt.dispatch(Action::RemoveSource(source_id));
         access_change.changed = true;
@@ -3111,9 +3134,16 @@ impl Engine {
                 .ok_or_else(|| FfiError::Invalid { detail: "não é possível remover o último perfil".into() })?)
         } else { None };
         // Id inexistente ou perfil que não é o ativo: nada de acesso muda, não abre mudança.
-        let exists = self.rt.read(|st| st.profiles())?.iter().any(|p| p.id == id);
+        let name = self.rt.read(|st| st.profiles())?.into_iter().find(|p| p.id == id).map(|p| p.name);
+        let gid = match &name {
+            Some(_) => Some(self.profile_gid(id)?),
+            None => None,
+        };
         if next.is_none() {
-            if exists { self.rt.write(|st| st.remove_profile(id))?; }
+            if let Some(name) = name {
+                self.rt.write(|st| st.remove_profile(id))?;
+                self.record_deletion(account::DeletionKind::Profile, &id.to_string(), gid.as_deref(), &name)?;
+            }
             return Ok(());
         }
         let mut access_change = self.begin_access_change(false, access_gate)?;
@@ -3124,6 +3154,9 @@ impl Engine {
         }
         self.rt.write(|st| st.remove_profile(id))?;
         access_change.changed = true;
+        if let Some(name) = name {
+            self.record_deletion(account::DeletionKind::Profile, &id.to_string(), gid.as_deref(), &name)?;
+        }
         Ok(())
     }
 
@@ -3498,6 +3531,9 @@ impl Engine {
         let cfg = import_json(&json).map_err(|e| FfiError::Invalid {
             detail: e.to_string(),
         })?;
+        for source in &cfg.sources {
+            self.source_restored(&source.id)?;
+        }
         let (report, imported, _) = self.import_config_doc(cfg, false)?;
         Ok((report, imported))
     }
@@ -3740,6 +3776,12 @@ impl Engine {
                 v.device_name = trimmed.to_string();
             }
         }
+        if let Some(s) = patch.get("account_id").and_then(|x| x.as_str()) {
+            v.account_id = s.to_string();
+        }
+        if let Some(s) = patch.get("write_token").and_then(|x| x.as_str()) {
+            v.write_token = s.to_string();
+        }
         if let Some(s) = patch.get("device_id").and_then(|x| x.as_str()) {
             v.device_id = s.trim().to_string();
         }
@@ -3772,16 +3814,40 @@ impl Engine {
         if v.account_id.is_empty() || v.device_id.is_empty() {
             return Ok(());
         }
+        if dirty && v.dirty && v.max_seen_clock >= v.logical_clock {
+            v.max_seen_clock = 0;
+        }
         v.dirty = dirty;
         if dirty {
             v.logical_clock = v.logical_clock.saturating_add(1).max(1);
-            v.max_seen_clock = v.max_seen_clock.max(v.logical_clock);
         }
         self.save_account_vault(&v)
     }
 
+    /// O servidor aceitou a gravação: a conta criada ou o aparelho vinculado entram no cofre.
+    pub(crate) fn account_session_commit(&self, pin: &str) -> Res<()> {
+        self.authorize_main_profile_pin(pin)?;
+        // a pendência só sai depois de gravada: se o cofre falhar, dá para repetir
+        let mut pending = lock(&self.pending_account);
+        match pending.as_ref() {
+            Some(PendingAccount::Created(v)) => self.save_account_vault(v)?,
+            Some(PendingAccount::Device { id, name }) => {
+                let mut v = self.load_account_vault()?.ok_or_else(|| FfiError::Invalid { detail: "conta não conectada".into() })?;
+                v.device_id = id.clone();
+                v.device_name = name.clone();
+                v.logical_clock = v.logical_clock.max(1);
+                self.save_account_vault(&v)?;
+            }
+            None => {}
+        }
+        *pending = None;
+        Ok(())
+    }
+
     pub(crate) fn account_session_clear(&self, pin: &str) -> Res<bool> {
         self.authorize_main_profile_pin(pin)?;
+        self.clear_deletion_ledger()?;
+        *lock(&self.pending_account) = None;
         self.rt
             .secrets()
             .delete(Self::ACCOUNT_SESSION_KEY)
@@ -3820,7 +3886,7 @@ impl Engine {
         };
         let envelope = account::create_account_envelope(&auth, &rec, &dek, &index).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
         let dek_b64 = account::encode_dek_b64(&dek);
-        self.save_account_vault(&AccountSessionVault {
+        *lock(&self.pending_account) = Some(PendingAccount::Created(AccountSessionVault {
             account_id: auth.account_id.clone(),
             write_token: (*auth.write_token).to_string(),
             dek_b64: (*dek_b64).to_string(),
@@ -3832,7 +3898,7 @@ impl Engine {
             last_synced_version: 0,
             dirty: false,
             last_sync_at: now_secs,
-        })?;
+        }));
         Ok(serde_json::json!({
             "account_id": auth.account_id,
             "write_token": &*auth.write_token,
@@ -3860,6 +3926,8 @@ impl Engine {
         let auth = account::derive_account_keys(username, password).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
         let (dek, index) = account::open_envelope_with_password(&auth, &env).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
         let dek_b64 = account::encode_dek_b64(&dek);
+        // entrar de novo começa um registro de exclusões vazio
+        self.clear_deletion_ledger()?;
         self.save_account_vault(&AccountSessionVault {
             account_id: auth.account_id.clone(),
             write_token: (*auth.write_token).to_string(),
@@ -3895,6 +3963,8 @@ impl Engine {
         let dek_b64 = account::encode_dek_b64(&dek);
         let mut vault = self.load_account_vault()?.unwrap_or_default();
         vault.dek_b64 = (*dek_b64).to_string();
+        // entrar de novo começa um registro de exclusões vazio
+        self.clear_deletion_ledger()?;
         self.save_account_vault(&vault)?;
         Ok(serde_json::json!({
             "recovery_id": rec.recovery_id,
@@ -3915,7 +3985,7 @@ impl Engine {
         pin: &str,
     ) -> Res<String> {
         self.authorize_main_profile_pin(pin)?;
-        let mut v = self.load_account_vault()?.ok_or_else(|| FfiError::Invalid { detail: "conta não conectada".into() })?;
+        let v = self.load_account_vault()?.ok_or_else(|| FfiError::Invalid { detail: "conta não conectada".into() })?;
         let dek = account::decode_dek_b64(&v.dek_b64).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
         let env: account::AccountEnvelope = serde_json::from_str(envelope_json).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
         let mut index = account::open_index(&dek, &env.index).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
@@ -3930,7 +4000,10 @@ impl Engine {
         };
         if let Some(d) = index.devices.iter_mut().find(|d| d.id == effective_id) {
             d.name = clean_name.to_string();
-            d.last_sync_at = now_secs;
+            // zero: só escolhendo o aparelho, a TV ainda não aplicou o conteúdo dele
+            if now_secs > 0 {
+                d.last_sync_at = now_secs;
+            }
         } else {
             index.devices.push(account::AccountDevice {
                 id: effective_id.clone(),
@@ -3940,12 +4013,7 @@ impl Engine {
             });
         }
         let next_env = account::update_envelope_index(&env, &dek, &index).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
-        v.device_id = effective_id.clone();
-        v.device_name = clean_name.to_string();
-        if v.logical_clock == 0 {
-            v.logical_clock = 1;
-        }
-        self.save_account_vault(&v)?;
+        *lock(&self.pending_account) = Some(PendingAccount::Device { id: effective_id.clone(), name: clean_name.to_string() });
         Ok(serde_json::json!({
             "envelope": next_env,
             "index": index,
@@ -3985,19 +4053,145 @@ impl Engine {
                     .collect();
                 out.push(account::DrawerProfile {
                     id: p.id.to_string(),
+                    gid: None,
                     name: p.name.clone(),
                     child: policy.child,
                     ask_pin_on_open,
                     avatar: p.avatar,
                     audio: audio_map.get(&p.name).copied(),
                     favorites,
+                    favorites_cleared: false,
                 });
             }
             Ok(out)
         })
     }
 
-    fn apply_ffi_drawer_profiles(&self, incoming: &[account::DrawerProfile]) -> Res<()> {
+    /// Registro ligado ao aparelho da conta conectada: sem conta, ou em outro aparelho, começa vazio.
+    fn deletion_ledger(&self) -> Res<account::DeletionLedger> {
+        let mut ledger: account::DeletionLedger = self
+            .rt
+            .read(|st| st.get_setting(SETTING_ACCOUNT_DELETIONS))?
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        let owner = self.load_account_vault()?.map(|v| v.device_id).unwrap_or_default();
+        ledger.bind(&owner);
+        Ok(ledger)
+    }
+
+    fn clear_deletion_ledger(&self) -> Res<()> {
+        self.save_deletion_ledger(&account::DeletionLedger::default())
+    }
+
+    fn save_deletion_ledger(&self, ledger: &account::DeletionLedger) -> Res<()> {
+        let raw = serde_json::to_string(ledger).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        self.rt.write(|st| st.set_setting(SETTING_ACCOUNT_DELETIONS, &raw))?;
+        Ok(())
+    }
+
+    fn record_deletion(&self, kind: account::DeletionKind, id: &str, gid: Option<&str>, name: &str) -> Res<()> {
+        let mut ledger = self.deletion_ledger()?;
+        ledger.record(kind, id, gid, name, unix_now());
+        self.save_deletion_ledger(&ledger)
+    }
+
+    /// A lista foi criada de novo aqui: a marca antiga do mesmo id deixa de valer.
+    pub(crate) fn source_restored(&self, source_id: &str) -> Res<()> {
+        let mut ledger = self.deletion_ledger()?;
+        ledger.restored(account::DeletionKind::Source, source_id);
+        self.save_deletion_ledger(&ledger)
+    }
+
+    fn profile_gid(&self, id: i64) -> Res<String> {
+        let fresh = account::generate_drawer_id();
+        Ok(self.rt.write(|st| st.profile_gid(id, &fresh))?)
+    }
+
+    pub(crate) fn record_source_deletion(&self, source_id: &str) -> Res<()> {
+        match self.rt.snapshot().sources.iter().find(|s| s.id == source_id) {
+            Some(source) => self.record_deletion(account::DeletionKind::Source, source_id, None, &source.name),
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) fn account_deletions_published(&self) -> Res<()> {
+        let mut ledger = self.deletion_ledger()?;
+        ledger.mark_published();
+        self.save_deletion_ledger(&ledger)
+    }
+
+    fn deletion_views(&self) -> Res<DeletionViews> {
+        let sources = self.rt.snapshot().sources.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
+        let mut gids = HashMap::new();
+        for p in self.rt.read(|st| st.profiles())? {
+            gids.insert(p.id, self.profile_gid(p.id)?);
+        }
+        let profiles = self.rt.read(|st| -> Res<Vec<account::LocalProfileView>> {
+            let mut out = Vec::new();
+            for p in st.profiles()? {
+                out.push(account::LocalProfileView {
+                    id: p.id.to_string(),
+                    gid: gids.get(&p.id).cloned().unwrap_or_default(),
+                    child: st.child_policy(p.id)?.child,
+                    has_pin: st.has_profile_pin(p.id)?,
+                    has_recordings: !st.recording_paths_for_profile(p.id)?.is_empty(),
+                    name: p.name,
+                });
+            }
+            Ok(out)
+        })?;
+        let default_id = DEFAULT_PROFILE_ID.to_string();
+        let main = profiles.iter().find(|p| p.id == default_id).or_else(|| profiles.first()).map_or(default_id.clone(), |p| p.id.clone());
+        Ok(DeletionViews { sources, profiles, active: self.profile_id().to_string(), main })
+    }
+
+    /// Tira do que chegou o que foi apagado aqui (ou já está marcado e não existe aqui). Devolve se algo que
+    /// a conta não sabe que foi apagado ficou de fora.
+    /// Trabalha sobre uma cópia do registro: nada é gravado se a importação não terminar.
+    fn drop_deleted_items(&self, ledger: &mut account::DeletionLedger, payload: &mut account::DrawerPayload) -> Res<bool> {
+        let views = self.deletion_views()?;
+        // na primeira sincronização deste aparelho nada apagado aqui barra o que a conta traz
+        if self.load_account_vault()?.is_some_and(|v| v.last_synced_version == 0) {
+            ledger.mark_published();
+        }
+        ledger.reconcile(payload);
+        let marks = payload.deletions.clone();
+        let mut unknown = false;
+        payload.config.sources.retain(|s| {
+            let local = ledger.blocks_source(&s.id);
+            unknown |= local;
+            !local && (!marks.iter().any(|m| m.matches_source(&s.id)) || views.sources.iter().any(|(id, _)| *id == s.id))
+        });
+        payload.profiles.retain(|p| {
+            let local = ledger.blocks_profile(p);
+            unknown |= local;
+            let here = views.profiles.iter().any(|v| ledger.is_local_profile(v, p));
+            !local && (!marks.iter().any(|m| m.matches_profile(p)) || here)
+        });
+        Ok(unknown)
+    }
+
+    /// Perfil daqui que a gaveta descreve: pela identidade global e, sem ela, pelo nome (nunca pelo id numérico).
+    fn find_drawer_profile(
+        &self,
+        ledger: &account::DeletionLedger,
+        existing: &[iptv_store::Profile],
+        dp: &account::DrawerProfile,
+    ) -> Res<Option<i64>> {
+        if let Some(gid) = dp.gid.as_deref() {
+            let alias = ledger.alias_of(gid);
+            for p in existing {
+                if self.profile_gid(p.id)? == gid || alias == Some(&p.id.to_string()) {
+                    return Ok(Some(p.id));
+                }
+            }
+        }
+        let named = existing.iter().find(|p| p.name.eq_ignore_ascii_case(dp.name.trim()));
+        let main = || existing.iter().find(|p| p.id == DEFAULT_PROFILE_ID && account::same_untouched_main(dp, &p.name));
+        Ok(named.or_else(main).map(|p| p.id))
+    }
+
+    fn apply_ffi_drawer_profiles(&self, ledger: &mut account::DeletionLedger, incoming: &[account::DrawerProfile]) -> Res<()> {
         if incoming.is_empty() {
             return Ok(());
         }
@@ -4007,11 +4201,23 @@ impl Engine {
             if name.is_empty() {
                 continue;
             }
-            let pid = if let Some(found) = existing.iter().find(|p| p.name.eq_ignore_ascii_case(name)) {
-                found.id
+            let pid = if let Some(found) = self.find_drawer_profile(ledger, &existing, dp)? {
+                if let Some(incoming) = dp.gid.as_deref() {
+                    let local = self.profile_gid(found)?;
+                    let kept = ledger.unify_gid(&found.to_string(), &local, incoming);
+                    if kept != local {
+                        self.rt.write(|st| st.set_profile_gid(found, &kept))?;
+                    }
+                }
+                found
             } else {
-                self.rt.write(|st| st.add_profile(name))?
+                let id = self.rt.write(|st| st.add_profile(name))?;
+                if let Some(gid) = dp.gid.as_deref() {
+                    self.rt.write(|st| st.set_profile_gid(id, gid))?;
+                }
+                id
             };
+            ledger.alias(dp.id.trim(), &pid.to_string());
             // Sincronização é monotônica: só restringe (adulto -> infantil), nunca libera.
             if dp.child {
                 self.rt.write(|st| st.restrict_profile_to_child(pid))?;
@@ -4026,6 +4232,10 @@ impl Engine {
                     Ok(()) | Err(FfiError::WrongPin) | Err(FfiError::Locked) => {}
                     Err(e) => return Err(e),
                 }
+            }
+            // vazio sem a marca é "sem informação": os favoritos do aparelho ficam
+            if dp.favorites.is_empty() && !dp.favorites_cleared {
+                continue;
             }
             let items: Vec<(String, CategoryKind, String)> = dp
                 .favorites
@@ -4075,7 +4285,13 @@ impl Engine {
         })
         .with_audio(audio)
         .with_player_prefs(player_prefs);
-        let profiles = self.export_ffi_drawer_profiles()?;
+        let mut profiles = self.export_ffi_drawer_profiles()?;
+        for p in &mut profiles {
+            if let Ok(id) = p.id.parse() {
+                p.gid = Some(self.profile_gid(id)?);
+            }
+        }
+        let deletions = self.deletion_ledger()?.export(&self.deletion_views()?.context(), updated_at);
         let eff_clock = if logical_clock > 0 { logical_clock } else { v.logical_clock.max(1) };
         let payload = account::DrawerPayload {
             v: 1,
@@ -4085,20 +4301,21 @@ impl Engine {
             updated_at,
             config,
             profiles,
+            deletions,
         };
         let blob_b64 = account::seal_drawer_base64(&dek, &v.device_id, &payload).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
-        Ok(serde_json::json!({
-            "blob_b64": blob_b64,
-            "payload": payload,
-        })
-        .to_string())
+        // a gaveta em claro tem as senhas das listas: a página só recebe o texto cifrado
+        Ok(serde_json::json!({ "blob_b64": blob_b64 }).to_string())
     }
 
     pub(crate) fn account_tv_preview_drawer_json(&self, drawer_id: &str, blob_b64: &str, pin: &str) -> Res<String> {
         self.authorize_main_profile_pin(pin)?;
         let v = self.load_account_vault()?.ok_or_else(|| FfiError::Invalid { detail: "conta não conectada".into() })?;
         let dek = account::decode_dek_b64(&v.dek_b64).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
-        let payload = account::open_drawer_base64(&dek, drawer_id, blob_b64).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let mut payload = account::open_drawer_base64(&dek, drawer_id, blob_b64).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let mut ledger = self.deletion_ledger()?;
+        self.drop_deleted_items(&mut ledger, &mut payload)?;
+        let deletions = ledger.plan(&payload.deletions, payload.updated_at, &self.deletion_views()?.context());
         let cur_sources: HashSet<String> = self.rt.snapshot().sources.iter().map(|s| s.id.clone()).collect();
         let added = payload.config.sources.iter().filter(|s| s.kind != SourceKind::M3uFile && !cur_sources.contains(&s.id)).count();
         let updated = payload.config.sources.iter().filter(|s| s.kind != SourceKind::M3uFile && cur_sources.contains(&s.id)).count();
@@ -4112,7 +4329,8 @@ impl Engine {
             if name.is_empty() {
                 continue;
             }
-            if let Some(existing) = cur_profiles.iter().find(|p| p.name.eq_ignore_ascii_case(name)) {
+            let found = self.find_drawer_profile(&ledger, &cur_profiles, dp)?;
+            if let Some(existing) = cur_profiles.iter().find(|p| found == Some(p.id)) {
                 let cur_child = self.rt.read(|st| st.child_policy(existing.id)).map(|c| c.child).unwrap_or(false);
                 if dp.child && !cur_child {
                     child_restrictions_added.push(existing.name.clone());
@@ -4127,7 +4345,6 @@ impl Engine {
             }
         }
         Ok(serde_json::json!({
-            "payload": payload,
             "summary": {
                 "device_id": payload.device_id,
                 "device_name": payload.device_name,
@@ -4141,21 +4358,67 @@ impl Engine {
                 "child_restrictions_added": child_restrictions_added,
                 "child_unlock_ignored": child_unlock_ignored,
                 "pin_profiles_unchanged": pin_profiles_unchanged,
+                "deletions": deletions,
             }
         })
         .to_string())
     }
 
-    pub(crate) fn account_tv_apply_drawer_json(&self, drawer_id: &str, blob_b64: &str, pin: &str) -> Res<String> {
+    pub(crate) fn account_tv_apply_drawer_json(&self, drawer_id: &str, blob_b64: &str, pin: &str, decision: &str) -> Res<String> {
         self.authorize_main_profile_pin(pin)?;
         let v = self.load_account_vault()?.ok_or_else(|| FfiError::Invalid { detail: "conta não conectada".into() })?;
         let dek = account::decode_dek_b64(&v.dek_b64).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
-        let payload = account::open_drawer_base64(&dek, drawer_id, blob_b64).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let mut payload = account::open_drawer_base64(&dek, drawer_id, blob_b64).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let mut ledger = self.deletion_ledger()?;
+        let mut publish = self.drop_deleted_items(&mut ledger, &mut payload)?;
+        // O plano é o da tela (antes de importar) e só o que foi mostrado é apagado.
+        let views = self.deletion_views()?;
+        let (delete, settled) = ledger.settle(
+            &payload.deletions,
+            payload.updated_at,
+            &views.context(),
+            &account::DeletionRequest::parse(decision),
+            unix_now(),
+        );
+        publish |= settled;
+        for item in &delete {
+            match item.kind {
+                account::DeletionKind::Source => payload.config.sources.retain(|s| s.id != item.id),
+                account::DeletionKind::Profile => {
+                    let gone = views.profiles.iter().find(|v| v.id == item.id);
+                    payload.profiles.retain(|p| !gone.is_some_and(|v| ledger.is_local_profile(v, p)));
+                }
+            }
+        }
         let (_report, imported, player_prefs) = self.import_config_doc(payload.config, true)?;
-        self.apply_ffi_drawer_profiles(&payload.profiles)?;
+        self.apply_ffi_drawer_profiles(&mut ledger, &payload.profiles)?;
+        let (mut deleted_sources, mut deleted_profiles) = (Vec::new(), Vec::new());
+        for item in delete {
+            match item.kind {
+                account::DeletionKind::Source => {
+                    self.remove_source(item.id.clone())?;
+                    ledger.record(item.kind, &item.id, None, &item.name, unix_now());
+                    deleted_sources.push(item.id);
+                }
+                account::DeletionKind::Profile => {
+                    let id: i64 = item.id.parse().map_err(|_| FfiError::Invalid { detail: "perfil inexistente".into() })?;
+                    let main: i64 = views.main.parse().unwrap_or(DEFAULT_PROFILE_ID);
+                    let gid = self.profile_gid(id)?;
+                    self.rt.write(|st| st.move_recordings(id, main))?;
+                    self.rt.write(|st| st.remove_profile_confirmed(id))?;
+                    ledger.record(item.kind, &item.id, Some(&gid), &item.name, unix_now());
+                    deleted_profiles.push(item.id);
+                }
+            }
+        }
+        // só agora a resposta vale: se algo acima falhar, a pergunta volta
+        self.save_deletion_ledger(&ledger)?;
         self.forget_web_caches();
         Ok(serde_json::json!({
             "effects": [{"type": "config_imported", "sources": imported}],
+            "publish": publish,
+            "deleted_sources": deleted_sources,
+            "deleted_profiles": deleted_profiles,
             "player_prefs": player_prefs,
             "logical_clock": payload.logical_clock,
             "updated_at": payload.updated_at,
@@ -4172,17 +4435,14 @@ impl Engine {
         pin: &str,
     ) -> Res<String> {
         self.authorize_main_profile_pin(pin)?;
-        let mut v = self.load_account_vault()?.ok_or_else(|| FfiError::Invalid { detail: "conta não conectada".into() })?;
+        // nada é gravado aqui: o cofre só muda depois que o servidor confirma (`account_session_update`)
+        let v = self.load_account_vault()?.ok_or_else(|| FfiError::Invalid { detail: "conta não conectada".into() })?;
         let dek = account::decode_dek_b64(&v.dek_b64).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
         let env: account::AccountEnvelope = serde_json::from_str(envelope_json).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
-        let norm_user = account::normalize_username(new_username).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        account::normalize_username(new_username).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
         account::require_strong_password(new_password, Some(new_username)).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
         let new_auth = account::derive_account_keys(new_username, new_password).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
         let next_env = account::rewrap_envelope_password(&env, &dek, &new_auth).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
-        v.account_id = new_auth.account_id.clone();
-        v.write_token = (*new_auth.write_token).to_string();
-        v.username_display = norm_user;
-        self.save_account_vault(&v)?;
         Ok(serde_json::json!({
             "new_account_id": new_auth.account_id,
             "new_write_token": &*new_auth.write_token,
@@ -4589,5 +4849,431 @@ mod url_tests {
         for bad in ["", "   ", "ftp://x.com/a", "exemplo.com/lista", "http://", "https:///x", "http://a b.com", "http://.x", "http://ab.com", "http://<x>"] {
             assert!(!is_http(bad), "{bad:?}");
         }
+    }
+}
+
+struct DeletionViews {
+    sources: Vec<(String, String)>,
+    profiles: Vec<account::LocalProfileView>,
+    active: String,
+    main: String,
+}
+
+impl DeletionViews {
+    fn context(&self) -> account::DeletionContext<'_> {
+        account::DeletionContext { sources: &self.sources, profiles: &self.profiles, active_profile: &self.active, main_profile: &self.main }
+    }
+}
+
+#[cfg(test)]
+impl Engine {
+    fn snapshot_source_ids(&self) -> Vec<String> {
+        self.rt.snapshot().sources.iter().map(|s| s.id.clone()).collect()
+    }
+}
+
+#[cfg(test)]
+mod account_vault_tests {
+    use super::AccountSessionVault;
+
+    #[test]
+    fn contador_local_pendente_nao_conta_como_visto_no_servidor() {
+        let dirty = AccountSessionVault::from_json_str(r#"{"logical_clock":7,"dirty":true}"#).unwrap();
+        assert_eq!(dirty.max_seen_clock, 0);
+        let clean = AccountSessionVault::from_json_str(r#"{"logical_clock":7}"#).unwrap();
+        assert_eq!(clean.max_seen_clock, 7);
+        let kept = AccountSessionVault::from_json_str(r#"{"logical_clock":9,"max_seen_clock":7,"dirty":true}"#).unwrap();
+        assert_eq!(kept.max_seen_clock, 7);
+    }
+
+    #[derive(Default)]
+    struct Secrets(std::sync::Mutex<std::collections::HashMap<String, String>>, std::sync::atomic::AtomicBool);
+
+    impl super::SecretStore for Secrets {
+        fn set(&self, key: String, secret: String) -> bool {
+            // falha uma vez quando pedido
+            if self.1.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                return false;
+            }
+            self.0.lock().unwrap().insert(key, secret);
+            true
+        }
+        fn get(&self, key: String) -> Option<String> {
+            self.0.lock().unwrap().get(&key).cloned()
+        }
+        fn delete(&self, key: String) -> bool {
+            self.0.lock().unwrap().remove(&key);
+            true
+        }
+    }
+
+    #[test]
+    fn sessao_antiga_mais_um_ajuste_nao_fica_presa_na_versao_antiga() {
+        let dir = tempfile::tempdir().unwrap();
+        let eng = super::Engine::new(dir.path().to_string_lossy().into_owned(), std::sync::Arc::new(Secrets::default()), "Teste".into()).unwrap();
+        // gravada pela versão anterior: o contador local (15) copiado como visto no servidor (que está em 10)
+        let old = r#"{"account_id":"a","write_token":"t","device_id":"D","dek_b64":"k","logical_clock":15,"max_seen_clock":15,"last_synced_version":3,"dirty":true}"#;
+        eng.save_account_vault(&AccountSessionVault::from_json_str(old).unwrap()).unwrap();
+        eng.account_session_mark_dirty(true).unwrap();
+        let v = eng.load_account_vault().unwrap().unwrap();
+        assert_eq!((v.logical_clock, v.max_seen_clock), (16, 0));
+    }
+
+    #[test]
+    fn troca_de_senha_so_grava_o_cofre_depois_da_confirmacao() {
+        let dir = tempfile::tempdir().unwrap();
+        let eng = super::Engine::new(dir.path().to_string_lossy().into_owned(), std::sync::Arc::new(Secrets::default()), "Teste".into()).unwrap();
+        let created: serde_json::Value =
+            serde_json::from_str(&eng.account_tv_create_json("ana", "casa verde lago frio", "Sala", 1, "").unwrap()).unwrap();
+        eng.account_session_commit("").unwrap();
+        let before = eng.load_account_vault().unwrap().unwrap();
+        let next: serde_json::Value = serde_json::from_str(
+            &eng.account_tv_rewrap_password_json(&created["envelope"].to_string(), "ana", "nuvem barco folha vento", "").unwrap(),
+        )
+        .unwrap();
+        // o servidor ainda não confirmou (ou recusou): o cofre continua na conta antiga
+        let kept = eng.load_account_vault().unwrap().unwrap();
+        assert_eq!((&kept.account_id, &kept.write_token), (&before.account_id, &before.write_token));
+        assert_ne!(next["new_account_id"], before.account_id.as_str());
+        let patch = serde_json::json!({"account_id": next["new_account_id"], "write_token": next["new_write_token"]});
+        eng.account_session_update_json(&patch.to_string(), "").unwrap();
+        assert_eq!(next["new_account_id"], eng.load_account_vault().unwrap().unwrap().account_id.as_str());
+    }
+
+    #[test]
+    fn conta_e_aparelho_so_entram_no_cofre_depois_da_confirmacao() {
+        let dir = tempfile::tempdir().unwrap();
+        let eng = super::Engine::new(dir.path().to_string_lossy().into_owned(), std::sync::Arc::new(Secrets::default()), "Teste".into()).unwrap();
+        let created: serde_json::Value =
+            serde_json::from_str(&eng.account_tv_create_json("ana", "casa verde lago frio", "Sala", 1, "").unwrap()).unwrap();
+        assert!(!eng.account_has_session());
+        assert!(eng.load_account_vault().unwrap().is_none());
+        eng.account_session_commit("").unwrap();
+        assert!(eng.account_has_session());
+        let first = eng.load_account_vault().unwrap().unwrap().device_id;
+        eng.account_tv_bind_device_json(&created["envelope"].to_string(), "", "Quarto", 2, "").unwrap();
+        // o servidor não confirmou: o aparelho do cofre continua o mesmo
+        assert_eq!(eng.load_account_vault().unwrap().unwrap().device_id, first);
+        eng.account_session_commit("").unwrap();
+        let v = eng.load_account_vault().unwrap().unwrap();
+        assert_eq!(v.device_name, "Quarto");
+        assert_ne!(v.device_id, first);
+    }
+
+    #[test]
+    fn renomear_nao_desliga_a_protecao_contra_versao_antiga() {
+        let dir = tempfile::tempdir().unwrap();
+        let eng = super::Engine::new(dir.path().to_string_lossy().into_owned(), std::sync::Arc::new(Secrets::default()), "Teste".into()).unwrap();
+        let synced = r#"{"account_id":"a","write_token":"t","device_id":"D","dek_b64":"k","logical_clock":10,"max_seen_clock":10,"last_synced_version":3}"#;
+        eng.save_account_vault(&AccountSessionVault::from_json_str(synced).unwrap()).unwrap();
+        // o que a TV grava ao renomear: relógio e visto explícitos
+        eng.account_session_update_json(r#"{"device_name":"Sala","dirty":true,"logical_clock":11,"max_seen_clock":10}"#, "").unwrap();
+        let v = eng.load_account_vault().unwrap().unwrap();
+        assert_eq!((v.logical_clock, v.max_seen_clock, v.dirty), (11, 10, true));
+    }
+
+    #[test]
+    fn gaveta_sem_informacao_nao_apaga_favoritos() {
+        use iptv_core::account;
+        let dir = tempfile::tempdir().unwrap();
+        let eng = super::Engine::new(dir.path().to_string_lossy().into_owned(), std::sync::Arc::new(Secrets::default()), "Teste".into()).unwrap();
+        let dek = [7u8; 32];
+        let vault = serde_json::json!({"account_id": "a", "write_token": "t", "device_id": "D", "dek_b64": account::encode_dek_b64(&dek)});
+        eng.save_account_vault(&AccountSessionVault::from_json_str(&vault.to_string()).unwrap()).unwrap();
+        let name = eng.export_ffi_drawer_profiles().unwrap()[0].name.clone();
+        let apply = |extra: serde_json::Value| {
+            let mut profile = serde_json::json!({"id": "x", "name": name});
+            profile.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let payload: account::DrawerPayload = serde_json::from_value(serde_json::json!({
+                "v": 1, "device_id": "D", "device_name": "Sala", "logical_clock": 2, "updated_at": 1,
+                "config": {"version": 1, "sources": [], "preferences": {}}, "profiles": [profile],
+            }))
+            .unwrap();
+            let blob = account::seal_drawer_base64(&dek, "D", &payload).unwrap();
+            eng.account_tv_apply_drawer_json("D", &blob, "", "").unwrap();
+            eng.export_ffi_drawer_profiles().unwrap()[0].favorites.len()
+        };
+        assert_eq!(apply(serde_json::json!({"favorites": [{"source_id": "p1", "kind": "live", "id": "c1"}]})), 1);
+        assert_eq!(apply(serde_json::json!({})), 1);
+        assert_eq!(apply(serde_json::json!({"favorites": []})), 1);
+        assert_eq!(apply(serde_json::json!({"favorites_cleared": true})), 0);
+    }
+
+    #[test]
+    fn falha_do_cofre_mantem_a_conta_pendente_para_repetir() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = std::sync::Arc::new(Secrets::default());
+        let eng = super::Engine::new(dir.path().to_string_lossy().into_owned(), secrets.clone(), "Teste".into()).unwrap();
+        eng.account_tv_create_json("ana", "casa verde lago frio", "Sala", 1, "").unwrap();
+        secrets.1.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(eng.account_session_commit("").is_err());
+        assert!(!eng.account_has_session());
+        eng.account_session_commit("").unwrap();
+        assert!(eng.account_has_session());
+    }
+
+    const DEK: [u8; 32] = [7u8; 32];
+
+    fn tv(dir: &tempfile::TempDir, device: &str) -> std::sync::Arc<super::Engine> {
+        let eng = super::Engine::new(dir.path().to_string_lossy().into_owned(), std::sync::Arc::new(Secrets::default()), "Teste".into()).unwrap();
+        connect(&eng, device, 1);
+        eng
+    }
+
+    fn connect(eng: &super::Engine, device: &str, synced: u64) {
+        let vault = serde_json::json!({"account_id": "a", "write_token": "t", "device_id": device,
+            "dek_b64": iptv_core::account::encode_dek_b64(&DEK), "last_synced_version": synced});
+        eng.save_account_vault(&AccountSessionVault::from_json_str(&vault.to_string()).unwrap()).unwrap();
+    }
+
+    fn blob(profiles: serde_json::Value, sources: serde_json::Value, deletions: serde_json::Value) -> String {
+        use iptv_core::account;
+        let payload: account::DrawerPayload = serde_json::from_value(serde_json::json!({
+            "v": 1, "device_id": "D", "device_name": "Sala", "logical_clock": 2, "updated_at": super::unix_now(),
+            "config": {"version": 1, "sources": sources, "preferences": {}}, "profiles": profiles, "deletions": deletions,
+        }))
+        .unwrap();
+        account::seal_drawer_base64(&DEK, "D", &payload).unwrap()
+    }
+
+    fn sealed(eng: &super::Engine) -> serde_json::Value {
+        let raw = eng.account_tv_seal_drawer_json("", 3, super::unix_now(), "").unwrap();
+        let reply: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert!(reply.get("payload").is_none(), "a gaveta em claro não volta para a página");
+        let device = eng.load_account_vault().unwrap().unwrap().device_id;
+        let payload = iptv_core::account::open_drawer_base64(&DEK, &device, reply["blob_b64"].as_str().unwrap()).unwrap();
+        serde_json::to_value(payload).unwrap()
+    }
+
+    fn names(eng: &super::Engine) -> Vec<String> {
+        eng.profiles().unwrap().into_iter().map(|p| p.name).collect()
+    }
+
+    fn mark_of(profile: &serde_json::Value) -> serde_json::Value {
+        serde_json::json!({"kind": "profile", "id": profile["id"], "gid": profile["gid"], "name": profile["name"],
+            "at": super::unix_now(), "waiting": true})
+    }
+
+    fn delete(eng: &super::Engine, blob: &str, items: &[String]) {
+        let answer = serde_json::json!({"choice": "delete", "items": items}).to_string();
+        eng.account_tv_apply_drawer_json("D", blob, "", &answer).unwrap();
+    }
+
+    #[test]
+    fn exclusoes_da_conta_so_apagam_o_que_foi_confirmado() {
+        let dir = tempfile::tempdir().unwrap();
+        let eng = tv(&dir, "D");
+        let id = eng.add_profile("Ana".into()).unwrap();
+        eng.add_profile("Bia".into()).unwrap();
+        let ana = sealed(&eng)["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "Ana").unwrap().clone();
+        assert!(ana["gid"].as_str().is_some_and(|g| !g.is_empty()));
+        let drawer = blob(serde_json::json!([]), serde_json::json!([]), serde_json::json!([mark_of(&ana)]));
+        let preview = eng.account_tv_preview_drawer_json("D", &drawer, "").unwrap();
+        assert!(preview.contains("\"deletions\":[{"), "{preview}");
+        eng.account_tv_apply_drawer_json("D", &drawer, "", "").unwrap();
+        delete(&eng, &drawer, &[]);
+        assert!(names(&eng).contains(&"Ana".to_string()), "sem o item confirmado nada é apagado");
+        delete(&eng, &drawer, &[format!("profile:{id}")]);
+        assert!(!names(&eng).contains(&"Ana".to_string()));
+        assert_eq!(sealed(&eng)["deletions"][0]["gid"], ana["gid"]);
+    }
+
+    #[test]
+    fn perfil_copiado_de_outra_tv_com_id_repetido_nao_apaga_o_errado() {
+        use iptv_core::account;
+        let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (a, b) = (tv(&dir_a, "A"), tv(&dir_b, "B"));
+        a.add_profile("Ana".into()).unwrap();
+        b.add_profile("Bia".into()).unwrap();
+        let drawer_a: account::DrawerPayload = serde_json::from_value(sealed(&a)).unwrap();
+        let drawer_b: account::DrawerPayload = serde_json::from_value(sealed(&b)).unwrap();
+        // "2" é Ana em A e Bia em B
+        let copied = account::transfer_drawer(&drawer_b, &drawer_a, &account::TransferScope::Profiles, super::unix_now());
+        let ana = serde_json::to_value(copied.profiles.iter().find(|p| p.name == "Ana").unwrap()).unwrap();
+        assert_eq!(ana["id"], "2");
+        b.account_tv_apply_drawer_json("D", &account::seal_drawer_base64(&DEK, "D", &copied).unwrap(), "", "").unwrap();
+        assert_eq!(names(&b).len(), 3, "{:?}", names(&b));
+        // o painel apaga Ana antes de a TV B enviar o estado dela: a marca ainda usa o id "2"
+        let drawer = blob(serde_json::json!([]), serde_json::json!([]), serde_json::json!([mark_of(&ana)]));
+        let ana_here = b.profiles().unwrap().into_iter().find(|p| p.name == "Ana").unwrap().id;
+        delete(&b, &drawer, &["profile:2".into(), format!("profile:{ana_here}")]);
+        assert_eq!(names(&b).iter().filter(|n| *n == "Bia" || *n == "Ana").collect::<Vec<_>>(), ["Bia"]);
+    }
+
+    #[test]
+    fn principal_de_outra_tv_nao_toma_o_lugar_do_daqui() {
+        use iptv_core::account;
+        let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (a, b) = (tv(&dir_a, "A"), tv(&dir_b, "B"));
+        a.rt.write(|st| st.rename_profile(1, "João")).unwrap();
+        b.rt.write(|st| st.rename_profile(1, "Maria")).unwrap();
+        b.rt.write(|st| st.replace_profile_favorites(1, &[("p".into(), iptv_core::model::CategoryKind::Live, "maria".into())])).unwrap();
+        let drawer_a: account::DrawerPayload = serde_json::from_value(sealed(&a)).unwrap();
+        let drawer_b: account::DrawerPayload = serde_json::from_value(sealed(&b)).unwrap();
+        let mut copied = account::transfer_drawer(&drawer_b, &drawer_a, &account::TransferScope::Full, super::unix_now());
+        copied.profiles[0].favorites_cleared = true;
+        b.account_tv_apply_drawer_json("D", &account::seal_drawer_base64(&DEK, "D", &copied).unwrap(), "", "").unwrap();
+        assert_eq!(names(&b), ["Maria", "João"]);
+        assert_eq!(b.rt.read(|st| st.list_profile_favorites(1)).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn principal_so_casa_por_id_com_o_mesmo_nome_padrao_em_qualquer_idioma() {
+        let dir = tempfile::tempdir().unwrap();
+        let eng = tv(&dir, "D");
+        // o nome que o app semeia em cada idioma é reconhecido
+        for lang in iptv_app::i18n::Lang::ALL {
+            let name = iptv_app::i18n::t(lang, "profile.default");
+            assert!(iptv_core::account::DEFAULT_PROFILE_NAMES.contains(&name), "{name}");
+        }
+        let apply = |profile: serde_json::Value| {
+            let drawer = blob(serde_json::json!([profile]), serde_json::json!([]), serde_json::json!([]));
+            eng.account_tv_apply_drawer_json("D", &drawer, "", "").unwrap();
+            names(&eng)
+        };
+        assert_eq!(apply(serde_json::json!({"id": "default", "name": "Predeterminado"})), ["Padrão"]);
+        assert_eq!(apply(serde_json::json!({"id": "1", "gid": "0000000000000000", "name": "Default"})), ["Padrão"]);
+        assert_eq!(apply(serde_json::json!({"id": "default", "name": "João"})), ["Padrão", "João"]);
+    }
+
+    #[test]
+    fn tres_tvs_trocando_gavetas_em_qualquer_ordem_chegam_a_mesma_identidade() {
+        // cada passo lê as gavetas antes de aplicar; um par no mesmo passo é uma troca cruzada
+        let orders: [&[&[(usize, usize)]]; 3] = [
+            &[&[(0, 1)], &[(1, 2)], &[(2, 0)], &[(0, 1)], &[(1, 2)]],
+            &[&[(2, 1)], &[(1, 0)], &[(0, 2)], &[(2, 1)], &[(1, 0)]],
+            &[&[(0, 1), (1, 0)], &[(1, 2), (2, 1)], &[(0, 2), (2, 0)]],
+        ];
+        // quem tem a menor identidade muda o caminho: todas as distribuições
+        let ranks = [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1]];
+        for (order, rank) in orders.iter().flat_map(|o| ranks.iter().map(move |r| (o, r))) {
+            let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+            let tvs: Vec<_> = dirs.iter().zip(["A", "B", "C"]).map(|(dir, device)| tv(dir, device)).collect();
+            let ids: Vec<i64> = tvs.iter().map(|t| t.add_profile("Ana".into()).unwrap()).collect();
+            for i in 0..3 {
+                tvs[i].rt.write(|st| st.set_profile_gid(ids[i], &format!("GID{}", rank[i]))).unwrap();
+            }
+            for step in order.iter() {
+                let sent: Vec<_> = step
+                    .iter()
+                    .map(|&(from, to)| (blob(sealed(&tvs[from])["profiles"].clone(), serde_json::json!([]), serde_json::json!([])), to))
+                    .collect();
+                for (drawer, to) in sent {
+                    tvs[to].account_tv_apply_drawer_json("D", &drawer, "", "").unwrap();
+                }
+            }
+            for (eng, id) in tvs.iter().zip(&ids) {
+                assert_eq!(eng.profile_gid(*id).unwrap(), "GID1", "{order:?} {rank:?}");
+                assert_eq!(names(eng), ["Padrão", "Ana"], "{order:?} {rank:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn perfil_casado_por_nome_converge_a_identidade_e_a_exclusao_o_alcanca() {
+        let dir = tempfile::tempdir().unwrap();
+        let eng = tv(&dir, "D");
+        let id = eng.add_profile("Ana".into()).unwrap();
+        let local = eng.profile_gid(id).unwrap();
+        for incoming in ["0000000000000000", "ZZZZZZZZZZZZZZZZ"] {
+            let drawer = serde_json::json!([{"id": "p_painel", "gid": incoming, "name": "Ana"}]);
+            eng.account_tv_apply_drawer_json("D", &blob(drawer, serde_json::json!([]), serde_json::json!([])), "", "").unwrap();
+        }
+        // fica a menor, venha em que ordem vier
+        assert_eq!(eng.profile_gid(id).unwrap(), "0000000000000000");
+        assert_ne!(local, "0000000000000000");
+        // apagado no painel com a identidade que não ficou, antes de a TV enviar a gaveta
+        let mark = serde_json::json!([{"kind": "profile", "id": "p_painel", "gid": "ZZZZZZZZZZZZZZZZ", "name": "Ana", "at": super::unix_now(), "waiting": true}]);
+        delete(&eng, &blob(serde_json::json!([]), serde_json::json!([]), mark), &[format!("profile:{id}")]);
+        assert!(!names(&eng).contains(&"Ana".to_string()));
+    }
+
+    #[test]
+    fn pagina_nao_escolhe_qual_segredo_a_lista_usa() {
+        let dir = tempfile::tempdir().unwrap();
+        let eng = tv(&dir, "D");
+        for (id, kind, expected) in [("sx", "xtream", true), ("sm", "m3u_url", false)] {
+            let action = serde_json::json!({"type": "add_source", "source": {"id": id, "name": id, "kind": kind, "url": "http://x.invalid",
+                "username": "u", "secret_ref": "account:session", "user_agent": null, "refresh_hours": 24}});
+            let reply = eng.web_call("dispatch".into(), serde_json::json!([action.to_string()]).to_string());
+            assert!(reply.starts_with('s'), "{reply}");
+            let stored = eng.source_of(id).unwrap().secret_ref;
+            assert_eq!(stored, expected.then(|| iptv_core::secrets::secret_key_for_source(id)));
+        }
+    }
+
+    #[test]
+    fn falha_no_meio_da_aplicacao_nao_grava_a_resposta() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = std::sync::Arc::new(Secrets::default());
+        let eng = super::Engine::new(dir.path().to_string_lossy().into_owned(), secrets.clone(), "Teste".into()).unwrap();
+        connect(&eng, "D", 1);
+        let source = |id: &str| serde_json::json!({"id": id, "name": id, "kind": "xtream", "url": "http://x.invalid", "username": "u", "secret_required": false, "secret": "s"});
+        let none = serde_json::json!([]);
+        eng.account_tv_apply_drawer_json("D", &blob(none.clone(), serde_json::json!([source("velha")]), none.clone()), "", "").unwrap();
+        let mark = serde_json::json!([{"kind": "source", "id": "velha", "name": "velha", "at": super::unix_now(), "waiting": true}]);
+        let drawer = blob(none, serde_json::json!([source("nova")]), mark);
+        let answer = serde_json::json!({"choice": "delete", "items": ["source:velha"]}).to_string();
+        secrets.1.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(eng.account_tv_apply_drawer_json("D", &drawer, "", &answer).is_err());
+        assert!(eng.deletion_ledger().unwrap().resolved.is_empty());
+        assert!(eng.account_tv_preview_drawer_json("D", &drawer, "").unwrap().contains("velha"), "a pergunta volta");
+        eng.account_tv_apply_drawer_json("D", &drawer, "", &answer).unwrap();
+        assert_eq!(eng.snapshot_source_ids(), ["nova"]);
+    }
+
+    #[test]
+    fn apagar_sem_conta_ou_em_outra_conta_nao_marca_nem_barra() {
+        let dir = tempfile::tempdir().unwrap();
+        let eng = tv(&dir, "D");
+        let id = eng.add_profile("Ana".into()).unwrap();
+        // pedido pendente nesta conta
+        let ana = sealed(&eng)["profiles"].as_array().unwrap()[1].clone();
+        let drawer = blob(serde_json::json!([]), serde_json::json!([]), serde_json::json!([mark_of(&ana)]));
+        eng.account_tv_apply_drawer_json("D", &drawer, "", "").unwrap();
+        assert!(eng.deletion_ledger().unwrap().entries.iter().any(|e| e.pending));
+        // sair apaga o pedido; o que se apaga fora da conta não é registrado
+        eng.account_session_clear("").unwrap();
+        assert!(eng.deletion_ledger().unwrap().entries.is_empty());
+        eng.remove_profile(id).unwrap();
+        connect(&eng, "D", 0);
+        assert!(sealed(&eng).get("deletions").is_none());
+        // entrar de novo: o que está na conta volta
+        let back = blob(serde_json::json!([ana]), serde_json::json!([]), serde_json::json!([]));
+        eng.account_tv_apply_drawer_json("D", &back, "", "").unwrap();
+        assert!(names(&eng).contains(&"Ana".to_string()));
+        // outro aparelho da conta começa sem pedidos
+        eng.account_tv_apply_drawer_json("D", &drawer, "", "").unwrap();
+        connect(&eng, "OUTRO", 1);
+        assert!(eng.deletion_ledger().unwrap().entries.is_empty());
+    }
+
+    #[test]
+    fn lista_recriada_e_app_anterior_nao_perdem_nada() {
+        let dir = tempfile::tempdir().unwrap();
+        let eng = tv(&dir, "D");
+        let demo = serde_json::json!({"id": "demo", "name": "Demo", "kind": "m3u_url", "url": "http://demo.invalid/a.m3u", "secret_required": false});
+        let mark = serde_json::json!([{"kind": "source", "id": "demo", "name": "Demo", "at": super::unix_now() - 60, "waiting": true}]);
+        eng.account_tv_apply_drawer_json("D", &blob(serde_json::json!([]), serde_json::json!([demo]), serde_json::json!([])), "", "").unwrap();
+        let drawer = blob(serde_json::json!([]), serde_json::json!([]), mark);
+        eng.account_tv_apply_drawer_json("D", &drawer, "", "").unwrap();
+        // app anterior grava por cima, sem as marcas: o pedido pendente é esquecido e nada é apagado
+        eng.account_tv_apply_drawer_json("D", &blob(serde_json::json!([]), serde_json::json!([demo]), serde_json::json!([])), "", "").unwrap();
+        assert!(eng.deletion_ledger().unwrap().entries.is_empty());
+        delete(&eng, &drawer, &["source:demo".into()]);
+        assert!(eng.snapshot_source_ids().is_empty());
+        // recriada com o mesmo id, a marca já respondida não apaga de novo
+        eng.register_source(iptv_core::model::Source {
+            id: "demo".into(),
+            name: "Demo".into(),
+            kind: iptv_core::model::SourceKind::M3uUrl,
+            url: "http://demo.invalid/a.m3u".into(),
+            username: None,
+            secret_ref: None,
+            user_agent: None,
+            refresh_hours: None,
+        });
+        delete(&eng, &drawer, &["source:demo".into()]);
+        assert_eq!(eng.snapshot_source_ids(), ["demo"]);
     }
 }

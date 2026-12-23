@@ -36,9 +36,12 @@ export function canonical(url) {
   return path + (entries.length ? '?' + params.toString() : '');
 }
 
+// Packaged TV apps (opaque origin) and the computer app, which serves the same page from its own local scheme.
+const LOCAL_ORIGINS = ['null', 'file://', 'http://tarsio.localhost', 'tarsio://localhost'];
+
 function reply(body, status, origin) {
   const headers = { 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store', 'Vary': 'Origin' };
-  if (origin === 'null' || origin === 'file://') headers['Access-Control-Allow-Origin'] = origin;
+  if (LOCAL_ORIGINS.includes(origin)) headers['Access-Control-Allow-Origin'] = origin;
   return new Response(body, { status, headers });
 }
 
@@ -68,7 +71,7 @@ export function ipKey(ip) {
 
 export async function tmdb(request, env) {
   const url = new URL(request.url), origin = request.headers.get('Origin');
-  if (origin && origin !== 'null' && origin !== 'file://' && origin !== url.origin) return reply('{"error":"forbidden"}', 403, origin);
+  if (origin && !LOCAL_ORIGINS.includes(origin) && origin !== url.origin) return reply('{"error":"forbidden"}', 403, origin);
   if (request.method !== 'GET') return reply('{"error":"method not allowed"}', 405, origin);
   const classes = url.searchParams.getAll('tarsio_class');
   if (classes.length > 1 || (classes.length && classes[0] !== 'scan')) return reply('{"error":"invalid query"}', 400, origin);

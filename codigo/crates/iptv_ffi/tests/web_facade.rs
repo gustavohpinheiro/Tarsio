@@ -2856,6 +2856,9 @@ fn fachada_web_conta_tarsio_guarda_chaves_no_cofre_e_exige_pin() {
     let rec_code = created["recovery_code"].as_str().unwrap().to_string();
     let device_id = created["device_id"].as_str().unwrap().to_string();
     let env_json = created["envelope"].to_string();
+    // antes de o servidor confirmar, nada foi para o cofre
+    assert_eq!(call(&src_engine, "account_has_session", "[]"), "b0");
+    assert_eq!(call(&src_engine, "account_session_commit", r#"[""]"#), "u");
     assert_eq!(call(&src_engine, "account_has_session", "[]"), "b1");
     assert!(iptv_ffi::SecretStore::get(&*vault1, "account:session".to_string()).is_some());
 
@@ -2867,6 +2870,7 @@ fn fachada_web_conta_tarsio_guarda_chaves_no_cofre_e_exige_pin() {
     let sealed_reply = call(&src_engine, "account_tv_seal_drawer", &serde_json::json!(["", device_id, "Sala", 2, 1780000050, r#"{"theme":"light"}"#, "{}", ""]).to_string());
     assert!(sealed_reply.starts_with('s'), "{sealed_reply}");
     let sealed: Value = serde_json::from_str(&sealed_reply[1..]).unwrap();
+    assert!(sealed.get("payload").is_none(), "{sealed_reply}");
     let blob_b64 = sealed["blob_b64"].as_str().unwrap().to_string();
 
     // Segundo aparelho (Keystore próprio) entra pela senha, vincula aparelho, previsualiza e aplica
@@ -2879,6 +2883,7 @@ fn fachada_web_conta_tarsio_guarda_chaves_no_cofre_e_exige_pin() {
     assert!(bind_reply.starts_with('s'), "{bind_reply}");
     let bound: Value = serde_json::from_str(&bind_reply[1..]).unwrap();
     let env2_json = bound["envelope"].to_string();
+    assert_eq!(call(&dst_engine, "account_session_commit", r#"[""]"#), "u");
     assert_eq!(bound["index"]["devices"].as_array().unwrap().len(), 2);
 
     let prev_reply = call(&dst_engine, "account_tv_preview_drawer", &serde_json::json!(["", device_id, blob_b64, ""]).to_string());
@@ -2894,6 +2899,26 @@ fn fachada_web_conta_tarsio_guarda_chaves_no_cofre_e_exige_pin() {
         iptv_ffi::SecretStore::get(&*vault2, iptv_core::secrets::secret_key_for_source(&xt)).as_deref(),
         Some("segredo-conta")
     );
+
+    // já sincronizada: o que se apaga aqui passa a barrar gravações antigas
+    assert_eq!(call(&dst_engine, "account_session_update", &serde_json::json!([r#"{"last_synced_version":1}"#, ""]).to_string()), "u");
+    // Excluir na TV (casco fino) deixa a marca, que vai na gaveta; a gravação antiga não devolve a lista
+    let effects = call(&dst_engine, "dispatch", &serde_json::json!([serde_json::json!({"type": "remove_source", "id": xt}).to_string()]).to_string());
+    assert!(effects.starts_with('s'), "{effects}");
+    assert!(dst_engine.wait_idle(20_000));
+    let again = call(&dst_engine, "account_tv_apply_drawer", &serde_json::json!(["", device_id, blob_b64, "", "delete"]).to_string());
+    assert!(again.starts_with('s'), "{again}");
+    assert_eq!(serde_json::from_str::<Value>(&again[1..]).unwrap()["publish"], true);
+    let mine = call(&dst_engine, "account_tv_seal_drawer", &serde_json::json!(["", device_id, "Quarto", 3, unix_secs(), "", "{}", ""]).to_string());
+    assert!(!mine.contains("segredo-conta"), "a senha da lista não volta para a página: {mine}");
+    let mine: Value = serde_json::from_str(&mine[1..]).unwrap();
+    let session: Value = serde_json::from_str(&iptv_ffi::SecretStore::get(&*vault2, "account:session".to_string()).unwrap()).unwrap();
+    let dek = iptv_core::account::decode_dek_b64(session["dek_b64"].as_str().unwrap()).unwrap();
+    let opened = iptv_core::account::open_drawer_base64(&dek, session["device_id"].as_str().unwrap(), mine["blob_b64"].as_str().unwrap()).unwrap();
+    let mine = serde_json::json!({ "payload": opened });
+    assert!(mine["payload"]["config"]["sources"].as_array().unwrap().iter().all(|s| s["id"] != xt.as_str()), "{mine}");
+    assert_eq!(mine["payload"]["deletions"][0]["id"], xt.as_str());
+    assert_eq!(call(&dst_engine, "account_deletions_published", "[]"), "u");
 
     // Troca de senha e recuperação funcionam usando a DEK do Keystore
     let rewrap_reply = call(&dst_engine, "account_tv_rewrap_password", &serde_json::json!([env2_json, "", "joao.ferreira", "outra senha quatro palavras", ""]).to_string());
@@ -2948,6 +2973,7 @@ fn fachada_web_conta_tarsio_e_monotonica_para_infantil_e_rotaciona_recuperacao()
     let device_id = created["device_id"].as_str().unwrap().to_string();
     let old_code = created["recovery_code"].as_str().unwrap().to_string();
     let env_json = created["envelope"].to_string();
+    assert_eq!(call(&src_engine, "account_session_commit", r#"[""]"#), "u");
 
     // Rotação de código de recuperação na TV
     let rot_reply = call(&src_engine, "account_tv_rotate_recovery", &serde_json::json!([env_json, "", ""]).to_string());
@@ -3052,4 +3078,258 @@ fn marcar_serie_ou_episodio_como_visto_esconde_episodios_em_todas_as_versoes() {
     assert!(json(&e, "continue_watching", "[10]").as_array().unwrap().is_empty());
     let (a_has, b_has) = e.progress_updated_at(iptv_ffi::MediaKind::Episode, a.clone(), ep_a.clone()).map(|p| (p.is_some(), e.progress_updated_at(iptv_ffi::MediaKind::Episode, b.clone(), ep_b.clone()).unwrap().is_some())).unwrap();
     assert!(!a_has && !b_has, "o progresso do episódio some nas duas versões");
+}
+
+const ZAP: &str = "#EXTM3U\n\
+#EXTINF:-1 group-title=\"Um\",A\nhttp://h.invalid/live/u/p/1.ts\n\
+#EXTINF:-1 group-title=\"Um\",B\nhttp://h.invalid/live/u/p/2.ts\n\
+#EXTINF:-1 group-title=\"Oculta\",C\nhttp://h.invalid/live/u/p/3.ts\n\
+#EXTINF:-1 group-title=\"Trancada\",D\nhttp://h.invalid/live/u/p/4.ts\n\
+#EXTINF:-1 group-title=\"Um\",E\nhttp://h.invalid/live/u/p/5.ts\n\
+#EXTINF:-1 group-title=\"Dois\",F\nhttp://h.invalid/live/u/p/6.ts\n";
+
+fn action(e: &Engine, value: Value) -> String {
+    call(e, "dispatch", &serde_json::json!([value.to_string()]).to_string())
+}
+
+#[test]
+fn ch_mais_e_menos_seguem_a_categoria_aberta_e_pulam_ocultos_e_bloqueados() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let source = e.add_source_m3u_bytes("Lista".into(), ZAP.as_bytes().to_vec()).unwrap();
+    assert!(e.wait_idle(20_000));
+    let cats = json(&e, "categories", r#"["live"]"#);
+    let cat = |name: &str| cats.as_array().unwrap().iter().find(|c| c["name"] == name).unwrap()["id"].as_str().unwrap().to_string();
+    let (um, oculta, trancada) = (cat("Um"), cat("Oculta"), cat("Trancada"));
+    let hidden = call(&e, "organize_categories_batch", &serde_json::json!([source, "live", serde_json::json!([oculta]).to_string(), "hide"]).to_string());
+    assert!(!hidden.starts_with('x') && !hidden.starts_with('e'), "{hidden}");
+    assert_eq!(call(&e, "set_pin", r#"["1234","s"]"#), "u");
+    assert_eq!(call(&e, "set_category_locked", &format!(r#"["{trancada}",true]"#)), "u");
+    call(&e, "lock_now", "[]");
+
+    let id_of = |name: &str| {
+        let page = json(&e, "items_page", r#"["live","",0,50]"#);
+        page["items"].as_array().unwrap().iter().find(|i| i["name"] == name).unwrap()["id"].as_str().unwrap().to_string()
+    };
+    let play = |name: &str| assert!(action(&e, serde_json::json!({"type": "play_item", "id": id_of(name)})).starts_with('s'));
+    let step = |key: &str| -> String {
+        let reply = action(&e, serde_json::json!({"type": "key", "key": key}));
+        let effects: Value = serde_json::from_str(reply.strip_prefix('s').unwrap()).unwrap();
+        let next = effects.as_array().unwrap().iter().find(|f| f["type"] == "play").unwrap_or_else(|| panic!("sem troca: {reply}"));
+        let page = json(&e, "items_page", r#"["live","",0,50]"#);
+        page["items"].as_array().unwrap().iter().find(|i| i["id"] == next["item_id"]).unwrap()["name"].as_str().unwrap().to_string()
+    };
+
+    // sem categoria aberta (e nos favoritos, como no Tizen): todos, sem os ocultos nem os bloqueados
+    play("A");
+    assert_eq!([step("ch_up"), step("ch_up"), step("ch_up"), step("ch_up")], ["B", "E", "F", "A"]);
+    assert_eq!(step("ch_down"), "F");
+    // com a categoria aberta, só os dela, com volta
+    assert_eq!(call(&e, "set_live_context", &format!(r#"["{um}"]"#)), "u");
+    play("B");
+    assert_eq!([step("ch_up"), step("ch_up"), step("ch_down")], ["E", "A", "E"]);
+
+    // a ordem guardada acompanha o que muda: ocultar tira, mostrar devolve
+    assert_eq!(call(&e, "set_live_context", r#"[""]"#), "u");
+    assert_eq!(step("ch_up"), "F");
+    let organize = |action: &str| {
+        let reply = call(&e, "organize_categories_batch", &serde_json::json!([source, "live", serde_json::json!([oculta]).to_string(), action]).to_string());
+        assert!(!reply.starts_with('x') && !reply.starts_with('e'), "{reply}");
+    };
+    organize("show");
+    play("B");
+    assert_eq!(step("ch_up"), "C");
+    organize("hide");
+    play("B");
+    assert_eq!(step("ch_up"), "E");
+}
+
+#[test]
+fn cadastrar_fonte_e_mudar_ajuste_pela_pagina_valem_depois_de_reabrir() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(Vault::default());
+    let srv = serve_http(|url| if url.contains("action=") { "[]".into() } else { r#"{"user_info":{"auth":1}}"#.into() });
+    let open = || Engine::new(dir.path().to_string_lossy().into_owned(), vault.clone(), "teste".into()).unwrap();
+    let e = open();
+    let record = |id: &str, kind: &str, url: &str, user: Option<&str>| {
+        serde_json::json!({"id": id, "name": id, "kind": kind, "url": url, "username": user,
+            "secret_ref": user.map(|_| format!("src:{id}")), "user_agent": null, "refresh_hours": 24})
+    };
+    let ok = |value: Value| {
+        let reply = action(&e, value);
+        assert!(reply.starts_with('s'), "{reply}");
+    };
+    ok(serde_json::json!({"type": "add_source", "source": record("sx", "xtream", &srv, Some("u1")), "password": "segredo"}));
+    ok(serde_json::json!({"type": "add_source", "source": record("sm", "m3u_url", "http://u:p@h.invalid/l.m3u", None)}));
+    ok(serde_json::json!({"type": "add_source", "source": record("sf", "m3u_file", "lista.m3u", None), "content": ZAP}));
+    ok(serde_json::json!({"type": "set_settings", "patch": {"epg_shift_hours": 2.0, "playback": {"buffer_ms": 10000}}}));
+    assert!(e.wait_idle(20_000));
+    let key = iptv_core::secrets::secret_key_for_source("sx");
+    assert_eq!(iptv_ffi::SecretStore::get(&*vault, key.clone()).as_deref(), Some("segredo"));
+    // editar com o endereço que a tela mostra (sem a senha) não perde o guardado
+    let shown = json(&e, "snapshot_json", "[]");
+    let shown_url = shown["sources"].as_array().unwrap().iter().find(|s| s["id"] == "sm").unwrap()["url"].as_str().unwrap().to_string();
+    assert!(!shown_url.contains(":p@"));
+    let hidden = |id: &str| shown["sources"].as_array().unwrap().iter().find(|s| s["id"] == id).unwrap()["url_redacted"].clone();
+    assert_eq!((hidden("sm"), hidden("sx")), (Value::Bool(true), Value::Bool(false)), "a página sabe que há algo escondido");
+    ok(serde_json::json!({"type": "add_source", "source": record("sm", "m3u_url", &shown_url, None)}));
+    let mut list = shown["sources"].clone();
+    list.as_array_mut().unwrap().iter_mut().for_each(|s| s["refresh_hours"] = serde_json::json!(6));
+    ok(serde_json::json!({"type": "sources_loaded", "sources": list}));
+    assert!(e.wait_idle(20_000));
+    drop(e);
+
+    let e = open();
+    assert!(e.wait_idle(20_000));
+    let snap = json(&e, "snapshot_json", "[]");
+    let sources = snap["sources"].as_array().unwrap();
+    assert_eq!(sources.len(), 3, "{snap}");
+    assert!(sources.iter().all(|s| s["refresh_hours"] == 6), "{snap}");
+    assert_eq!(snap["settings"]["epg_shift_hours"], 2.0);
+    assert_eq!(snap["settings"]["buffer_ms"], 10000);
+    let exported = e.export_config().unwrap();
+    // a exportação tira a senha e marca que ela existe: o endereço guardado não foi trocado pelo mostrado
+    let exported: Value = serde_json::from_str(&exported).unwrap();
+    let kept = exported["sources"].as_array().unwrap().iter().find(|s| s["id"] == "sm").unwrap();
+    assert_eq!(kept["secret_required"], true, "{exported}");
+    assert_eq!(snap["counts"]["live"], 6, "a lista de arquivo foi importada: {snap}");
+}
+
+/// Toda ação que a página envia tem resposta no nativo; o que não existe devolve erro em vez de sumir.
+#[test]
+fn toda_acao_da_pagina_e_conhecida_pelo_nativo() {
+    let mut files = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../apps/tizen_web/src")];
+    let mut types = std::collections::BTreeSet::new();
+    while let Some(path) = files.pop() {
+        if path.is_dir() {
+            files.extend(std::fs::read_dir(&path).unwrap().map(|f| f.unwrap().path()));
+            continue;
+        }
+        if path.extension().is_none_or(|x| x != "ts") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        for call in text.split("ispatch({").skip(1) {
+            let Some(field) = call.split_once("type:").map(|(_, rest)| rest) else { continue };
+            // o valor de `type` pode ser uma escolha entre dois nomes
+            let value = field.split([',', '}']).next().unwrap_or_default();
+            let quoted: Vec<&str> = value.split('\'').collect();
+            let chosen = value.contains('?');
+            for (i, name) in quoted.iter().enumerate() {
+                if i % 2 == 1 && (!chosen || value.split('?').nth(1).is_some_and(|after| after.contains(&format!("'{name}'")))) {
+                    types.insert(name.to_string());
+                }
+            }
+        }
+    }
+    assert!(types.len() > 12, "{types:?}");
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    for ty in &types {
+        let reply = action(&e, serde_json::json!({"type": ty}));
+        assert!(!reply.contains("ação desconhecida"), "{ty}: {reply}");
+    }
+    assert!(action(&e, serde_json::json!({"type": "nao_existe"})).contains("ação desconhecida"));
+}
+
+#[test]
+fn perfil_infantil_muda_ajuste_comum_mas_nao_libera_servidor_sem_https() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let set = |patch: Value| action(&e, serde_json::json!({"type": "set_settings", "patch": patch}));
+    assert!(set(serde_json::json!({"allowed_cleartext_hosts": ["a.invalid"]})).starts_with('s'));
+    let kid = e.add_profile("Kids".into()).unwrap();
+    assert_eq!(call(&e, "set_pin", r#"["1234","s"]"#), "u");
+    let configured = call(&e, "configure_child", &format!(r#"["{kid}",true,"1234"]"#));
+    assert!(!configured.starts_with('x') && !configured.starts_with('e'), "{configured}");
+    e.select_profile(kid).unwrap();
+    assert!(set(serde_json::json!({"epg_shift_hours": 1.0})).starts_with('s'));
+    assert!(set(serde_json::json!({"allowed_cleartext_hosts": ["a.invalid", "b.invalid"]})).contains("PIN"));
+}
+
+/// Medida do CH+/CH− com 30 mil canais (`cargo test --release -- --ignored --nocapture medida_do_zapping`).
+#[test]
+#[ignore = "medida de desempenho"]
+fn medida_do_zapping_com_30_mil_canais() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let mut list = String::from("#EXTM3U\n");
+    for i in 0..30_000 {
+        list.push_str(&format!("#EXTINF:-1 group-title=\"G{}\",Canal {i}\nhttp://h.invalid/live/u/p/{i}.ts\n", i % 20));
+    }
+    e.add_source_m3u_bytes("Grande".into(), list.into_bytes()).unwrap();
+    assert!(e.wait_idle(120_000));
+    let page = json(&e, "items_page", r#"["live","",0,1]"#);
+    assert_eq!(page["total"], 30_000);
+    assert!(action(&e, serde_json::json!({"type": "play_item", "id": page["items"][0]["id"]})).starts_with('s'));
+    for key in ["ch_up", "ch_up", "ch_up", "ch_down", "ch_down"] {
+        let started = std::time::Instant::now();
+        let reply = action(&e, serde_json::json!({"type": "key", "key": key}));
+        assert!(reply.contains("\"play\""), "{reply}");
+        let elapsed = started.elapsed();
+        eprintln!("zapping {key}: {elapsed:?}");
+    }
+}
+
+#[test]
+fn ch_mais_e_menos_releem_a_ordem_depois_de_reordenar_atualizar_e_trocar_de_perfil() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let list = |names: &[(&str, &str)]| {
+        let mut text = String::from("#EXTM3U\n");
+        for (i, (name, group)) in names.iter().enumerate() {
+            text.push_str(&format!("#EXTINF:-1 group-title=\"{group}\",{name}\nhttp://h.invalid/live/u/p/{name}{i}.ts\n"));
+        }
+        text
+    };
+    let source = serde_json::json!({"id": "sf", "name": "sf", "kind": "m3u_file", "url": "l.m3u", "username": null,
+        "secret_ref": null, "user_agent": null, "refresh_hours": 24});
+    let import = |content: String| {
+        assert!(action(&e, serde_json::json!({"type": "add_source", "source": source, "content": content})).starts_with('s'));
+        assert!(e.wait_idle(20_000));
+    };
+    let listed = || -> Vec<(String, String)> {
+        let page = json(&e, "items_page", r#"["live","",0,50]"#);
+        page["items"].as_array().unwrap().iter().map(|i| (i["id"].as_str().unwrap().to_string(), i["name"].as_str().unwrap().to_string())).collect()
+    };
+    // uma volta completa pelo CH+ tem de repetir a ordem da lista da página
+    let assert_follows_list = |what: &str| {
+        let list = listed();
+        assert!(action(&e, serde_json::json!({"type": "play_item", "id": list[0].0})).starts_with('s'), "{what}");
+        for expected in list.iter().cycle().skip(1).take(list.len()) {
+            let reply = action(&e, serde_json::json!({"type": "key", "key": "ch_up"}));
+            let effects: Value = serde_json::from_str(&reply[1..]).unwrap();
+            let next = effects.as_array().unwrap().iter().find(|f| f["type"] == "play").unwrap_or_else(|| panic!("{what}: {reply}"));
+            assert_eq!(next["item_id"], expected.0.as_str(), "{what}: {list:?}");
+        }
+    };
+    import(list(&[("A", "Um"), ("B", "Um"), ("C", "Dois")]));
+    assert_follows_list("primeira lista");
+
+    let cats = json(&e, "categories", r#"["live"]"#);
+    let dois = cats.as_array().unwrap().iter().find(|c| c["name"] == "Dois").unwrap()["id"].as_str().unwrap().to_string();
+    let moved = call(&e, "organize_categories_batch", &serde_json::json!(["sf", "live", serde_json::json!([dois]).to_string(), "top"]).to_string());
+    assert!(!moved.starts_with('x') && !moved.starts_with('e'), "{moved}");
+    assert_follows_list("categorias reordenadas");
+
+    import(list(&[("Novo", "Um"), ("A", "Um"), ("B", "Um"), ("C", "Dois")]));
+    assert_eq!(listed().len(), 4);
+    assert_follows_list("lista atualizada");
+
+    // perfil infantil só com a categoria "Um": a ordem guardada do adulto não vale para ele
+    let kid = e.add_profile("Kids".into()).unwrap();
+    assert_eq!(call(&e, "set_pin", r#"["1234","s"]"#), "u");
+    let um = cats.as_array().unwrap().iter().find(|c| c["name"] == "Um").unwrap()["id"].as_str().unwrap().to_string();
+    let kid_id = kid.to_string();
+    for reply in [
+        call(&e, "configure_child", &serde_json::json!([kid_id, true, "1234"]).to_string()),
+        call(&e, "set_child_grant", &serde_json::json!([kid_id, "sf", "live", um, true, "1234"]).to_string()),
+    ] {
+        assert!(!reply.starts_with('x') && !reply.starts_with('e'), "{reply}");
+    }
+    e.select_profile(kid).unwrap();
+    assert!(e.wait_idle(20_000));
+    let names: Vec<String> = listed().into_iter().map(|(_, name)| name).collect();
+    assert!(!names.contains(&"C".to_string()) && names.len() == 3, "{names:?}");
+    assert_follows_list("perfil infantil");
 }

@@ -111,7 +111,7 @@ function setup() {
   const adapter = { position: () => 100000, duration: () => 1000000, seekTo, selectTrack };
   let hasNext = false;
   const nextEpisodeOf = vi.fn(async () => hasNext ? { id: 'next' } : null);
-  const playback = { live: false, state: 'playing', reconnecting: 0, currentId: 'id', adapter, tracks: () => tracks, stepEpisodeCached: (id: string, dir: 1 | -1) => { const ids = ['ep:series:1', 'ep:series:2', 'ep:series:3']; const j = ids.indexOf(id) + dir; return j < 0 ? { item: null, edge: 'first' } : j >= ids.length ? { item: null, edge: 'last' } : { item: { id: ids[j] }, edge: null }; }, nextEpisodeCached: () => hasNext ? { id: 'next' } : null, providerBusy: () => ['playing', 'paused', 'buffering', 'loading'].includes(playback.state), nextEpisodeOf: nextEpisodeOf, onChange: () => () => {}, onFinished: () => () => {}, togglePause: vi.fn(), seekBy, saveProgress: vi.fn(), stopAll: vi.fn() };
+  const playback = { live: false, state: 'playing', reconnecting: 0, currentId: 'id', adapter, tracks: () => tracks, stepEpisodeCached: (id: string, dir: 1 | -1) => { const ids = ['ep:series:1', 'ep:series:2', 'ep:series:3']; const j = ids.indexOf(id) + dir; return j < 0 ? { item: null, edge: 'first' } : j >= ids.length ? { item: null, edge: 'last' } : { item: { id: ids[j] }, edge: null }; }, nextEpisodeCached: () => hasNext ? { id: 'next' } : null, providerBusy: () => ['playing', 'paused', 'buffering', 'loading'].includes(playback.state), nextEpisodeOf: nextEpisodeOf, onChange: () => () => {}, onFinished: () => () => {}, videoFilters: () => ['normal'], videoFilter: 'normal', togglePause: vi.fn(), seekBy, saveProgress: vi.fn(), stopAll: vi.fn() };
   const ctx = { playback, modal, dispatch, core: { raw: seekEngine, item: (id: string) => id === 'series' ? {} : null }, playItem: vi.fn(), prefs: () => prefs, savePrefs, snap: () => ({ session: { channel: { id: 'id', name: 'Filme', live: false, catchup_days: 0 } } }), nowSec: () => 0, resume: { get: () => undefined }, toast: vi.fn() } as unknown as Ctx;
   const screen = new PlayerScreen(ctx); screen.onShow();
   const key = (k: Parameters<PlayerScreen['onKey']>[0]) => { if (modal.open) { screen.modalKey(); modal.onKey(k); } else screen.onKey(k); };
@@ -202,10 +202,40 @@ describe('OSD com player falso', () => {
     expect((t.screen.el as unknown as FakeElement).querySelector('.seek-options')).not.toBeNull();
     t.screen.onHide();
   });
-  it('omite Zoom no AVPlay', () => {
+  const openMore = (t: ReturnType<typeof setup>) => {
+    const screen = t.screen as unknown as { buttons: { el: FakeElement }[]; focusedButton: FakeElement };
+    screen.focusedButton = screen.buttons.find(b => b.el.dataset.more === '1')!.el;
+    t.key('ok');
+  };
+  const labels = (t: ReturnType<typeof setup>) => {
+    const list = t.root.find(x => x.className.includes('choose-list'))!;
+    return list.children.map(row => row.textContent);
+  };
+  it('omite Zoom no AVPlay, pelo painel Mais', () => {
     const t = setup(); Object.assign(t.playback.adapter, { name: 'avplay' });
-    t.key('right'); t.key('right'); t.key('right'); t.key('right'); t.key('ok');
-    expect(t.modal.open).toBe(true); expect(t.root.find(x => x.textContent === 'Zoom')).toBeNull(); t.screen.onHide();
+    openMore(t);
+    expect(t.modal.open).toBe(true);
+    expect(labels(t)[0]).toBe('Proporção');
+    t.key('ok');
+    expect(t.root.find(x => x.textContent === 'Zoom')).toBeNull(); t.screen.onHide();
+  });
+  it('o painel Mais só aparece ao clicar e fecha com Voltar sem sair do vídeo', () => {
+    const t = setup();
+    expect(t.modal.open).toBe(false);
+    openMore(t);
+    expect(labels(t).length).toBeGreaterThanOrEqual(3);
+    t.key('back');
+    expect(t.modal.open).toBe(false);
+    expect(t.dispatch).not.toHaveBeenCalled(); t.screen.onHide();
+  });
+  it('oferece só os filtros que o reprodutor aplica', () => {
+    const t = setup();
+    const set = vi.fn(() => true);
+    Object.assign(t.playback, { videoFilters: () => ['normal', 'warm', 'dim'], videoFilter: 'normal', setVideoFilter: set });
+    openMore(t); t.key('ok');
+    expect(labels(t)).toEqual(['● Normal', 'Quente/noturno', 'Escurecer']);
+    t.key('down'); t.key('ok');
+    expect(set).toHaveBeenCalledWith('warm'); t.screen.onHide();
   });
   it('mostra alvo, busca uma vez e cancela com Voltar', () => {
     const t = setup(); t.key('up'); for (let i=0;i<4;i++) t.key('right');

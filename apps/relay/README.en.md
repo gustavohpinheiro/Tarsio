@@ -10,7 +10,7 @@ The TV registers the room before displaying the QR. The admission token, derived
 
 The server sees metadata, admission token and sizes, but not the seed; its operator can interrupt the room or occupy a role. Whoever controls deployment can also change the phone page and steal the secret: trust the publisher and verify integrity before opening the QR. The page pins SRI hashes for scripts, but that does not protect against changes to the HTML itself or replay risks. Protect the QR and paired devices too.
 
-Code limits include 60 connections and 10 creation requests per minute per IP and location, 100 new rooms per minute globally, frames up to 64 KiB and 120 messages per minute per connection. Each room accepts one connection per role. Responses include a restrictive CSP, HSTS, `no-store` and other protections; the phone page requires a compatible origin; the TV role also accepts the opaque `null` origin of the packaged Tizen app and `https://appassets.androidplatform.net` of the thin Android WebView shell. The phone page offers a remote control (arrows, OK, back, play/pause, rewind/forward, channel +/−), typing into the field focused on the TV and source upload, in Portuguese, English and Spanish; the TV answers text and sources with encrypted acknowledgements. System volume is not controllable from the web app.
+Code limits include 60 connections and 10 creation requests per minute per IP and location, 100 new rooms per minute globally, frames up to 64 KiB and 120 messages per minute per connection. Each room accepts one connection per role. Responses include a restrictive CSP, HSTS, `no-store` and other protections; the phone page requires a compatible origin; the TV role also accepts the opaque `null` origin of the packaged Tizen app and `https://appassets.androidplatform.net` of the thin Android WebView shell, plus `http://tarsio.localhost` and `tarsio://localhost` of the computer app. The phone page offers a remote control (arrows, OK, back, play/pause, rewind/forward, channel +/−), typing into the field focused on the TV and source upload, in Portuguese, English and Spanish; the TV answers text and sources with encrypted acknowledgements. System volume is not controllable from the web app.
 
 ## Requirements
 
@@ -82,7 +82,7 @@ The TMDb proxy forwards queries without caching responses and keeps the key as a
 
 ## Phone page integrity
 
-`public/index.html` pins the SRI hash (sha384) of `protocol.js` and `phone.js`. When you change either file, recompute the hash (for example `openssl dgst -sha384 -binary public/protocol.js | openssl base64 -A`) and update the `integrity` attribute; `npm test` (`test/integrity.test.js`) fails while they differ. Never deploy with that test failing: the browser would refuse the module and the phone page would stop working.
+`public/index.html` pins the SRI hash (sha384) of `protocol.js` and `phone.js`. When you change either file, recompute the hash (for example `openssl dgst -sha384 -binary public/protocol.js | openssl base64 -A`) and update the `integrity` attribute; `npm test` (`test/integrity.test.js`) fails while they differ. Never deploy with that test failing: the browser would refuse the module and the phone page would stop working. `node scripts/integrity.mjs` writes the hashes. The font and mascot are embedded in the HTML because the CSP blocks loading them by URL; `python scripts/embed_assets.py` (fonttools and brotli) regenerates them from the app files.
 
 ## TMDb
 

@@ -2,6 +2,8 @@
 // Copyright (C) 2026 gustavohpinheiro
 
 /** Download em fluxo de um XMLTV direto para o parser incremental do núcleo (nunca guarda o documento inteiro). */
+import { contentEncodingHidden } from './net';
+export { contentEncodingHidden };
 import type { EngineApi } from '../types';
 import { cancellation, MAX_DECODED_XMLTV, Net, NetError, type ResponseLike } from './net';
 import { recordTiming, TimingSamples } from './timings';
@@ -55,12 +57,6 @@ const PAUSED = 'pausa-de-reproducao';
 export class GuideRangeError extends Error { constructor() { super('resposta de faixa incoerente'); this.name = 'GuideRangeError'; } }
 /** 206 coerente, mas em pedaços (sem `Content-Length`): não dá para confiar nos offsets nem guardar. Não é falha do guia. */
 class UnusableRange extends Error { constructor() { super('faixa sem tamanho'); this.name = 'UnusableRange'; } }
-/** `Content-Encoding` fica escondido em resposta de outra origem (CORS) que não o libera: o corpo pode estar decodificado. */
-export function contentEncodingHidden(res: Pick<ResponseLike, 'type' | 'headers'>): boolean {
-  if (res.type !== 'cors') return false;
-  const exposed = (res.headers.get('access-control-expose-headers') ?? '').toLowerCase().split(',').map(name => name.trim());
-  return exposed.indexOf('content-encoding') < 0 && exposed.indexOf('*') < 0;
-}
 /** A reprodução começou e o download foi solto de propósito (nada foi publicado). */
 export class PausedForPlayback extends Error { constructor() { super(PAUSED); this.name = 'PausedForPlayback'; } }
 /** Reconhece a pausa mesmo depois de atravessar a fronteira do Worker (só a mensagem sobrevive). */

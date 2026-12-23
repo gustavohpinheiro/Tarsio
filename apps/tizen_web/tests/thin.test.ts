@@ -5,8 +5,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RecordingController, type RecordingControllerDeps } from '../src/core/recorder';
 import { Net, isDesktopShell, isNativeShell } from '../src/core/net';
 import { usesSystemKeyboard } from '../src/core/platform';
-import { createThinRaw, loadThinCore, thinDevice, thinBridge, thinDeviceClass, thinImageUrl, type ThinBridge } from '../src/core/thin';
+import { createThinRaw, loadThinCore, thinDevice, thinBridge, thinDeviceClass, thinImageUrl, thinSourceAction, type ThinBridge } from '../src/core/thin';
 import { parseDeviceClass, perfProfile } from '../src/core/perf';
+import { losesHiddenSecret } from '../src/core/source-edit';
 import { imageUrl, setImageUrlRewriter } from '../src/ui/img';
 import { PageCache } from '../src/ui/virtual';
 
@@ -173,5 +174,31 @@ describe('computer shell', () => {
     expect(thinBridge()).not.toBeNull();
     expect(new Net().resolve('http://example.invalid/a.png')).toBe('/__proxy?url=http%3A%2F%2Fexample.invalid%2Fa.png');
     expect(usesSystemKeyboard()).toBe(false);
+  });
+});
+
+describe('casco fino: cadastro de lista', () => {
+  it('manda a senha e o arquivo na própria ação e tira a senha da página', () => {
+    const secrets = { 'src:a': 'segredo', outra: 'x' };
+    const source = { id: 'a', secret_ref: 'src:a' };
+    expect(thinSourceAction(source, secrets)).toEqual({ action: { type: 'add_source', source, password: 'segredo' }, secretsChanged: true });
+    expect(secrets).toEqual({ outra: 'x' });
+    expect(thinSourceAction({ id: 'f' }, secrets, '#EXTM3U').action).toEqual({ type: 'add_source', source: { id: 'f' }, content: '#EXTM3U' });
+  });
+
+  it('ação recusada pelo nativo vira erro com o motivo', () => {
+    const raw = createThinRaw(bridge({ dispatch: 'edispatch: PIN necessário' }));
+    expect(() => raw.dispatch('{}')).toThrow('PIN necessário');
+  });
+});
+
+describe('casco fino: endereço com senha escondida', () => {
+  it('avisa só quando salvar apagaria o que não é mostrado', () => {
+    const shown = 'http://u@h.invalid/l.m3u';
+    expect(losesHiddenSecret(shown, true, shown)).toBe(false);
+    expect(losesHiddenSecret(shown, true, 'http://u@h.invalid/outra.m3u')).toBe(true);
+    expect(losesHiddenSecret(shown, true, 'http://u:nova@h.invalid/outra.m3u')).toBe(false);
+    expect(losesHiddenSecret(shown, true, 'http://h.invalid/l.m3u?token=abc')).toBe(false);
+    expect(losesHiddenSecret(shown, false, 'http://h.invalid/outra.m3u')).toBe(false);
   });
 });

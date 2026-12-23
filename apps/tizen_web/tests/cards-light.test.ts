@@ -3,8 +3,8 @@
 
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('../src/ui/img', () => ({ lazyImg: (url: string) => ({ url }), releaseImages: () => {} }));
-vi.mock('../src/ui/dom', () => ({ h: (tag: string, props: unknown, ...children: unknown[]) => ({ tag, props, children, appendChild(child: unknown) { this.children.push(child); } }) }));
+vi.mock('../src/ui/img', () => ({ lazyImg: (url: string) => ({ url, addEventListener() {} }), releaseImages: () => {} }));
+vi.mock('../src/ui/dom', () => ({ h: (tag: string, props: unknown, ...children: unknown[]) => ({ tag, props, children, classList: { add() {}, remove() {} }, appendChild(child: unknown) { this.children.push(child); } }), ICONS: {}, LOGO_SVG: '' }));
 import { fillCard } from '../src/ui/cards';
 
 describe('fillCard', () => {
@@ -19,13 +19,15 @@ describe('fillCard', () => {
     expect(seen.children.find((child: any) => child.props.class === 'pc-badge').props.text).toBe('✓');
   });
 
-  it('mantém capa no modo leve e usa iniciais só quando falta imagem', () => {
+  it('mantém capa no modo leve e põe a capa padrão por baixo (e só ela quando falta imagem)', () => {
     const makeCard = () => ({ textContent: '', children: [] as any[], classList: { add() {}, toggle() {} }, appendChild(child: any) { this.children.push(child); } });
     const card = makeCard();
     fillCard(card as unknown as HTMLElement, { id: '1', name: 'Filme', img: 'capa.jpg' }, { w: 100, imgH: 150 });
-    expect(card.children[0].children[0].url).toBe('capa.jpg');
+    expect(card.children[0].children.map((child: any) => child.url ?? child.props.class)).toEqual(['cover-ph', 'capa.jpg']);
     const missing = makeCard();
     fillCard(missing as unknown as HTMLElement, { id: '2', name: 'Filme' }, { w: 100, imgH: 150 });
-    expect(missing.children[0].children[0].props.text).toBe('F');
+    const placeholder = missing.children[0].children;
+    expect(placeholder).toHaveLength(1);
+    expect(placeholder[0].children[2].props.text).toBe('Filme');
   });
 });

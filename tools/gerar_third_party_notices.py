@@ -309,7 +309,8 @@ hand.
   this repository and must not be redistributed. Information courtesy of IMDb (<https://www.imdb.com>). Used with
   permission.
 - **Nunito** (interface font, SIL Open Font License 1.1): Copyright 2014 The Nunito Project Authors. License text in
-  `apps/tizen_web/src/assets/fonts/OFL-Nunito.txt`.
+  `apps/tizen_web/src/assets/fonts/OFL-Nunito.txt`. The dashboard uses the same file, and the phone page
+  embeds a Latin subset of it.
 - **Demo playlist**: see [CREDITS.md](CREDITS.md) (Blender Foundation open movies under CC BY; public-domain films
   referenced by title only; all artwork is original).
 - **Trademarks**: Samsung, Tizen, Android, Android TV, Google Play, TMDB and IMDb belong to their owners; this
@@ -327,7 +328,7 @@ resolves them from Google Maven and Maven Central):
 | Component | License |
 | --- | --- |
 | AndroidX (core, activity, lifecycle, profileinstaller, Compose, TV Material) | Apache-2.0 |
-| AndroidX Media3 (ExoPlayer, HLS, DASH, RTSP, UI, OkHttp data source) | Apache-2.0 |
+| AndroidX Media3 (ExoPlayer, HLS, DASH, RTSP, UI, OkHttp data source, video effects) | Apache-2.0 |
 | AndroidX Media3 FFmpeg extension (`:decoder_ffmpeg` {media3_versao}, built from official Media3 source): software audio decoding (AC-3, E-AC-3, DTS, MLP/TrueHD, AAC, MP3, FLAC, ALAC, Opus, Vorbis) | Apache-2.0 |
 | FFmpeg {ffmpeg_versao} (official tarball `{ffmpeg_tarball}`, SHA-256 `{ffmpeg_sha256}`, built with `tools/compilar_ffmpeg_android.py` into `libffmpegJNI.so`; audio decoders only, no GPL/nonfree options) | **LGPL-2.1-or-later** |
 | Kotlin standard library, kotlinx.coroutines | Apache-2.0 |

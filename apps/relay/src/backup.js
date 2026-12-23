@@ -32,6 +32,9 @@ const TV_ORIGINS = [
   'null',
   'file://',
   'https://appassets.androidplatform.net',
+  // computer app (Windows; Linux and macOS)
+  'http://tarsio.localhost',
+  'tarsio://localhost',
 ];
 const BACKUP_ID = /^\/backup\/([23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{10})$/;
 const ACCOUNT_ID = /^\/backup\/([23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{32})$/;
@@ -43,6 +46,7 @@ const ID_32_RE = /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{32}$/;
 const WRITE_TOKEN = /^Bearer (tbk\.[A-Za-z0-9_-]{43})$/;
 const RAW_TOKEN_RE = /^tbk\.[A-Za-z0-9_-]{43}$/;
 const STORAGE_FULL_ERR = /full|quota|space|storage|exceeded|too large/i;
+const UNIQUE_ERR = /unique|constraint failed/i;
 const UTF8 = new TextEncoder();
 const DUMMY_HASH = '0'.repeat(64);
 
@@ -437,8 +441,9 @@ async function handleAccountRoutes(request, env, url, origin, ip, now) {
         }
         const nextVersion = Number(activeExisting.version) + 1;
         const expiresAt = now + BACKUP_TTL;
+        let written;
         try {
-          await db.prepare(
+          written = await db.prepare(
             'UPDATE accounts SET envelope = ?, bytes = ?, version = ?, updated_at = ?, expires_at = ? WHERE id = ? AND version = ?'
           ).bind(envelopeStr, envBytes, nextVersion, now, expiresAt, targetId, Number(activeExisting.version)).run();
         } catch (err) {
@@ -447,6 +452,11 @@ async function handleAccountRoutes(request, env, url, origin, ip, now) {
             return jsonReply({ error: 'storage full' }, 507, origin, url, env);
           }
           throw err;
+        }
+        // Outra gravação passou entre a leitura e esta instrução: nada foi escrito, nem a cota fica cobrada.
+        if (written?.meta?.changes === 0) {
+          if (deltaBytes > 0) await releaseGlobalDailyQuota(db, day, deltaBytes);
+          return jsonReply({ error: 'conflict' }, 409, origin, url, env);
         }
         return jsonReply({ ok: true, version: nextVersion, updated_at: now, expires_at: expiresAt }, 200, origin, url, env);
       }
@@ -489,9 +499,12 @@ async function handleAccountRoutes(request, env, url, origin, ip, now) {
       }
 
       if (existing && existing.expires_at <= now) {
-        await db.prepare('DELETE FROM account_drawer_history WHERE account_id = ?').bind(targetId).run();
-        await db.prepare('DELETE FROM account_drawers WHERE account_id = ?').bind(targetId).run();
-        await db.prepare('DELETE FROM accounts WHERE id = ?').bind(targetId).run();
+        const expired = 'EXISTS (SELECT 1 FROM accounts WHERE id = ? AND expires_at <= ?)';
+        await db.batch([
+          db.prepare(`DELETE FROM account_drawer_history WHERE account_id = ? AND ${expired}`).bind(targetId, targetId, now),
+          db.prepare(`DELETE FROM account_drawers WHERE account_id = ? AND ${expired}`).bind(targetId, targetId, now),
+          db.prepare('DELETE FROM accounts WHERE id = ? AND expires_at <= ?').bind(targetId, now),
+        ]);
       }
       const recoveryTokenHash = await sha256Hex(recoveryToken);
       const expiresAt = now + BACKUP_TTL;
@@ -502,6 +515,9 @@ async function handleAccountRoutes(request, env, url, origin, ip, now) {
       } catch (err) {
         await releaseGlobalDailyQuota(db, day, envBytes);
         await releaseAccountDailyWrite(db, day, ipHash, 1, envBytes);
+        if (UNIQUE_ERR.test(String(err?.message || err || ''))) {
+          return jsonReply({ error: 'conflict' }, 409, origin, url, env);
+        }
         if (STORAGE_FULL_ERR.test(String(err?.message || err || ''))) {
           return jsonReply({ error: 'storage full' }, 507, origin, url, env);
         }
@@ -554,6 +570,12 @@ async function handleAccountRoutes(request, env, url, origin, ip, now) {
     }
 
     const oldId = auth.row.id;
+    const readVersion = Number(auth.row.version);
+    if (typeof data?.expected_version === 'number' && data.expected_version !== readVersion) {
+      return jsonReply({ error: 'conflict', server_version: readVersion }, 409, origin, url, env);
+    }
+    // Cada instrução do lote só vale enquanto a conta continua na versão lida; a troca da conta vem por último.
+    const unchanged = 'EXISTS (SELECT 1 FROM accounts WHERE id = ? AND version = ?)';
     const batch = [];
     if (newId !== oldId) {
       const conflict = await db.prepare('SELECT 1 FROM accounts WHERE (id = ? OR recovery_id = ?) AND id != ? AND expires_at > ?')
@@ -562,9 +584,11 @@ async function handleAccountRoutes(request, env, url, origin, ip, now) {
         return jsonReply({ error: 'conflict' }, 409, origin, url, env);
       }
       batch.push(
-        db.prepare('DELETE FROM account_drawer_history WHERE account_id = ?').bind(newId),
-        db.prepare('DELETE FROM account_drawers WHERE account_id = ?').bind(newId),
-        db.prepare('DELETE FROM accounts WHERE id = ? AND expires_at <= ?').bind(newId, now),
+        db.prepare(`DELETE FROM account_drawer_history WHERE account_id = ? AND ${unchanged}`).bind(newId, oldId, readVersion),
+        db.prepare(`DELETE FROM account_drawers WHERE account_id = ? AND ${unchanged}`).bind(newId, oldId, readVersion),
+        db.prepare(`DELETE FROM accounts WHERE id = ? AND expires_at <= ? AND ${unchanged}`).bind(newId, now, oldId, readVersion),
+        db.prepare(`UPDATE account_drawers SET account_id = ? WHERE account_id = ? AND ${unchanged}`).bind(newId, oldId, oldId, readVersion),
+        db.prepare(`UPDATE account_drawer_history SET account_id = ? WHERE account_id = ? AND ${unchanged}`).bind(newId, oldId, oldId, readVersion),
       );
     }
     if (hasNewRecovery && newRecId !== auth.row.recovery_id) {
@@ -578,20 +602,21 @@ async function handleAccountRoutes(request, env, url, origin, ip, now) {
     const newTokenHash = await sha256Hex(newToken);
     const nextRecId = hasNewRecovery ? newRecId : auth.row.recovery_id;
     const nextRecHash = hasNewRecovery ? await sha256Hex(newRecToken) : auth.row.recovery_token_hash;
-    const nextVersion = Number(auth.row.version) + 1;
+    const nextVersion = readVersion + 1;
     const expiresAt = now + BACKUP_TTL;
     batch.push(
       db.prepare(
-        'UPDATE accounts SET id = ?, recovery_id = ?, token_hash = ?, recovery_token_hash = ?, envelope = ?, bytes = ?, version = ?, updated_at = ?, expires_at = ? WHERE id = ?'
-      ).bind(newId, nextRecId, newTokenHash, nextRecHash, envelopeStr, envBytes, nextVersion, now, expiresAt, oldId)
+        'UPDATE accounts SET id = ?, recovery_id = ?, token_hash = ?, recovery_token_hash = ?, envelope = ?, bytes = ?, version = ?, updated_at = ?, expires_at = ? WHERE id = ? AND version = ?'
+      ).bind(newId, nextRecId, newTokenHash, nextRecHash, envelopeStr, envBytes, nextVersion, now, expiresAt, oldId, readVersion)
     );
-    if (newId !== oldId) {
-      batch.push(
-        db.prepare('UPDATE account_drawers SET account_id = ? WHERE account_id = ?').bind(newId, oldId),
-        db.prepare('UPDATE account_drawer_history SET account_id = ? WHERE account_id = ?').bind(newId, oldId),
-      );
+    let results;
+    try {
+      results = await db.batch(batch);
+    } catch (err) {
+      if (UNIQUE_ERR.test(String(err?.message || err || ''))) return jsonReply({ error: 'conflict' }, 409, origin, url, env);
+      throw err;
     }
-    await db.batch(batch);
+    if (results.at(-1)?.meta?.changes === 0) return jsonReply({ error: 'conflict' }, 409, origin, url, env);
     return jsonReply({ ok: true, id: newId, version: nextVersion, updated_at: now, expires_at: expiresAt }, 200, origin, url, env);
   }
 
@@ -693,18 +718,18 @@ async function handleAccountRoutes(request, env, url, origin, ip, now) {
         'SELECT blob, bytes, version, logical_clock, updated_at FROM account_drawers WHERE account_id = ? AND drawer_id = ?'
       ).bind(accountId, drawerId).first();
 
-      if (existing) {
-        const srvVer = Number(existing.version);
-        const srvClock = Number(existing.logical_clock);
-        if (baseVersion !== null && baseVersion !== srvVer && clientClock <= srvClock) {
-          return jsonReply({
-            error: 'conflict',
-            server_version: srvVer,
-            server_clock: srvClock,
-            updated_at: Number(existing.updated_at),
-          }, 409, origin, url, env);
-        }
-      } else {
+      // Concorrência estrita: só grava quem partiu da versão atual (0 = ainda não existe), qualquer que seja o relógio.
+      const currentVersion = existing ? Number(existing.version) : 0;
+      if (baseVersion !== null && baseVersion !== currentVersion) {
+        return jsonReply({
+          error: 'conflict',
+          server_version: currentVersion,
+          server_clock: existing ? Number(existing.logical_clock) : 0,
+          updated_at: existing ? Number(existing.updated_at) : 0,
+        }, 409, origin, url, env);
+      }
+
+      if (!existing) {
         const cntRow = await db.prepare('SELECT COUNT(*) AS cnt FROM account_drawers WHERE account_id = ?').bind(accountId).first();
         if (Number(cntRow?.cnt || 0) >= MAX_ACCOUNT_DRAWERS) {
           return jsonReply({ error: 'drawer limit exceeded' }, 403, origin, url, env);
@@ -750,27 +775,41 @@ async function handleAccountRoutes(request, env, url, origin, ip, now) {
       const nextVer = existing ? Number(existing.version) + 1 : 1;
       const nextClock = existing ? Math.max(Number(existing.logical_clock) + 1, Math.floor(clientClock)) : Math.max(1, Math.floor(clientClock));
 
+      // A condição de versão vai dentro de cada instrução do lote (transação do D1): se outra gravação passou
+      // depois da leitura, nada é escrito. A gravação da gaveta vem por último e decide a resposta.
+      let written;
       try {
         const batch = [];
+        const touchAccount = 'UPDATE accounts SET updated_at = ?, expires_at = ? WHERE id = ?';
         if (existing) {
-          const histExpires = now + DRAWER_HISTORY_TTL;
+          const readVersion = Number(existing.version);
+          const same = 'account_id = ? AND drawer_id = ? AND version = ?';
+          const unchanged = `EXISTS (SELECT 1 FROM account_drawers WHERE ${same})`;
+          const key = [accountId, drawerId, readVersion];
           batch.push(
             db.prepare(
-              'INSERT INTO account_drawer_history (account_id, drawer_id, blob, bytes, version, logical_clock, replaced_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-            ).bind(accountId, drawerId, existing.blob, Number(existing.bytes), Number(existing.version), Number(existing.logical_clock), now, histExpires),
+              `INSERT INTO account_drawer_history (account_id, drawer_id, blob, bytes, version, logical_clock, replaced_at, expires_at) SELECT account_id, drawer_id, blob, bytes, version, logical_clock, ?, ? FROM account_drawers WHERE ${same}`
+            ).bind(now, now + DRAWER_HISTORY_TTL, ...key),
             db.prepare(
-              'DELETE FROM account_drawer_history WHERE account_id = ? AND drawer_id = ? AND id NOT IN (SELECT id FROM account_drawer_history WHERE account_id = ? AND drawer_id = ? ORDER BY id DESC LIMIT ?)'
-            ).bind(accountId, drawerId, accountId, drawerId, MAX_DRAWER_HISTORY_PER_DRAWER),
+              `DELETE FROM account_drawer_history WHERE account_id = ? AND drawer_id = ? AND id NOT IN (SELECT id FROM account_drawer_history WHERE account_id = ? AND drawer_id = ? ORDER BY id DESC LIMIT ?) AND ${unchanged}`
+            ).bind(accountId, drawerId, accountId, drawerId, MAX_DRAWER_HISTORY_PER_DRAWER, ...key),
+            db.prepare(`${touchAccount} AND ${unchanged}`).bind(now, now + BACKUP_TTL, accountId, ...key),
+            db.prepare(
+              `UPDATE account_drawers SET blob = ?, bytes = ?, version = ?, logical_clock = ?, updated_at = ? WHERE ${same}`
+            ).bind(body.bytes, size, nextVer, nextClock, now, ...key),
+          );
+        } else {
+          // Criação: só se a conta ainda existe com este token, há vaga e ninguém criou a gaveta antes.
+          const allowed = 'EXISTS (SELECT 1 FROM accounts WHERE id = ? AND token_hash = ?) AND (SELECT COUNT(*) FROM account_drawers WHERE account_id = ?) < ? AND NOT EXISTS (SELECT 1 FROM account_drawers WHERE account_id = ? AND drawer_id = ?)';
+          const key = [accountId, tokenHash, accountId, MAX_ACCOUNT_DRAWERS, accountId, drawerId];
+          batch.push(
+            db.prepare(`${touchAccount} AND ${allowed}`).bind(now, now + BACKUP_TTL, accountId, ...key),
+            db.prepare(
+              `INSERT INTO account_drawers (account_id, drawer_id, blob, bytes, version, logical_clock, updated_at) SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${allowed}`
+            ).bind(accountId, drawerId, body.bytes, size, nextVer, nextClock, now, ...key),
           );
         }
-        batch.push(
-          db.prepare(
-            'INSERT INTO account_drawers (account_id, drawer_id, blob, bytes, version, logical_clock, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(account_id, drawer_id) DO UPDATE SET blob = excluded.blob, bytes = excluded.bytes, version = excluded.version, logical_clock = excluded.logical_clock, updated_at = excluded.updated_at'
-          ).bind(accountId, drawerId, body.bytes, size, nextVer, nextClock, now),
-          db.prepare('UPDATE accounts SET updated_at = ?, expires_at = ? WHERE id = ?')
-            .bind(now, now + BACKUP_TTL, accountId),
-        );
-        await db.batch(batch);
+        written = (await db.batch(batch)).at(-1)?.meta?.changes;
       } catch (err) {
         if (deltaBytes > 0) {
           await releaseGlobalDailyQuota(db, day, deltaBytes);
@@ -780,6 +819,22 @@ async function handleAccountRoutes(request, env, url, origin, ip, now) {
           return jsonReply({ error: 'storage full' }, 507, origin, url, env);
         }
         throw err;
+      }
+
+      if (written === 0) {
+        if (deltaBytes > 0) {
+          await releaseGlobalDailyQuota(db, day, deltaBytes);
+          await releaseAccountDailyWrite(db, day, ipHash, 0, deltaBytes);
+        }
+        const latest = await db.prepare(
+          'SELECT blob, version, logical_clock, updated_at FROM account_drawers WHERE account_id = ? AND drawer_id = ?'
+        ).bind(accountId, drawerId).first();
+        return jsonReply({
+          error: 'conflict',
+          server_version: Number(latest?.version || 0),
+          server_clock: Number(latest?.logical_clock || 0),
+          updated_at: Number(latest?.updated_at || 0),
+        }, 409, origin, url, env);
       }
 
       return jsonReply({

@@ -13,7 +13,7 @@ import { autoRefreshDelay, nextMaintenanceCheck } from '../core/boot-delay';
 import { bootMeasure, bootStart, bootTime, setBootStage, subscribeBootStages } from '../core/boot-metrics';
 import { BootStageWatchdog } from '../core/boot-watchdog';
 import { EffectExecutor } from '../core/effects';
-import { Net } from '../core/net';
+import { isAndroidShell, Net } from '../core/net';
 import { dnsParam } from '../core/dns';
 import { lightModeAfterMigration } from '../core/perf';
 import { isDevBrowser, isTizen } from '../core/platform';
@@ -28,7 +28,7 @@ import { TmdbManager } from '../core/tmdb';
 import { WishlistBanner } from './wishlist_banner';
 import { PackedBlobStore, tick } from '../core/blobs';
 import { createBlobStore, createKV, loadPrefs, migrateSourceRefresh, effectiveRefreshHours, isReopen, REFRESH_ON_OPEN, Store, type Prefs } from '../core/storage';
-import { isThinShell, thinMark } from '../core/thin';
+import { isThinShell, thinMark, thinSourceAction } from '../core/thin';
 import {
   parseSmartHubActionData,
   readTizenAppControlPayload,
@@ -62,7 +62,7 @@ import { LiveScreen } from './screens/live';
 import { OnboardingScreen } from './screens/onboarding';
 import { PlayerScreen } from './screens/player';
 import { SearchScreen } from './screens/search';
-import { SettingsScreen } from './screens/settings';
+import { APP_VERSION, SettingsScreen } from './screens/settings';
 import { WatchedScreen } from './screens/watched';
 import { RecordingsScreen } from './screens/recordings';
 import { RecordingController } from '../core/recorder';
@@ -70,8 +70,12 @@ import type { ProgramInfo, RecordingEntry } from '../types';
 import { browserDeviceLang, getLang, mapLocaleToLang, readTizenLocale, resolveInitialLangState, setLang, sourceErrorText, sourceFailureText, tr, type Lang } from './strings';
 import { setLight } from './perfstate';
 import { applyTheme, watchSystemTheme } from './theme';
+import { MonotonicPercent } from '../core/progress';
+import { Announcements, ANNOUNCEMENTS_TIMEOUT_MS, DEFAULT_ANNOUNCEMENTS_URL, MAX_ANNOUNCEMENTS_BYTES } from '../core/announcements';
+import { showAnnouncement } from './announcement-modal';
+import { isVideoFilter } from '../core/video-filter';
 import { TvRelay, allowRelayMessage, relayAccount, relayKey, relayText } from '../core/relay';
-import { markAccountDirty } from '../core/account';
+import { bindAccountDeletions, markAccountDirty } from '../core/account';
 import { base64url, randomBytes } from '../../../relay/public/protocol.js';
 import type { Secrets } from '../core/storage';
 
@@ -145,6 +149,10 @@ export class App implements Ctx {
     this.statusEl.classList.toggle('active', !!stage);
     if (this.statusProgress) this.statusProgress.style.width = stage?.percent === undefined ? '100%' : Math.max(0, Math.min(100, stage.percent)) + '%';
   });
+  private stagePercent = new MonotonicPercent();
+  announcements!: Announcements;
+  /** Próxima conferência dos avisos; o atraso inicial deixa a abertura terminar. */
+  private newsAt = Date.now() + 15_000;
   private t0 = Date.now();
   /** Instante da "abertura" para a atualização "ao abrir"; renovado quando o app residente volta depois de oculto. */
   private openedAt = Date.now();
@@ -330,6 +338,20 @@ export class App implements Ctx {
       epoch: () => this.siblingEpoch,
     });
     this.net = new Net({ dev, dns: () => this.dnsParamNow() });
+    const newsUrl = ((import.meta.env.VITE_ANNOUNCEMENTS_URL as string | undefined) || '').trim() || DEFAULT_ANNOUNCEMENTS_URL;
+    this.announcements = new Announcements({
+      store: this.store,
+      platform: isTizen() ? 'tizen' : isAndroidShell() ? 'android' : 'web',
+      appVersion: APP_VERSION,
+      nowSec: () => this.nowSec(),
+      enabled: () => this.prefs().announcements !== false,
+      fetch: async signal => {
+        let etag = '';
+        const bytes = await this.net.fetchBytes(newsUrl, { signal, cache: 'no-cache', timeoutMs: ANNOUNCEMENTS_TIMEOUT_MS, maxBytes: MAX_ANNOUNCEMENTS_BYTES,
+          onResponse: response => { etag = response.headers.get('etag') ?? ''; } });
+        return { bytes, etag };
+      },
+    });
     this.modal = new ModalHost(this.stage);
     this.imdb = new ImdbManager({
       core,
@@ -460,6 +482,13 @@ export class App implements Ctx {
       initialAspect: this.prefs().aspect,
       audio: () => this.audioPrefs(),
       onAspectChanged: (aspect) => this.savePrefs({ aspect }),
+      videoFilter: () => {
+        const saved = this.prefs().videoFilterByProfile?.[this.activeProfileId()];
+        return isVideoFilter(saved) ? saved : 'normal';
+      },
+      onVideoFilterChanged: filter => this.savePrefs({ videoFilterByProfile: { ...this.prefs().videoFilterByProfile, [this.activeProfileId()]: filter } }),
+      onVideoFilterFailed: () => this.toast(tr('filter.failed')),
+      isRecording: id => !!this.recorder?.isRecordingChannel(id),
       formatFor: (id) => {
         const source = sourceIdOfItem(this.core.snapshot().sources.filter(s => s.kind === 'xtream'), id);
         if (!source) return null;
@@ -504,7 +533,7 @@ export class App implements Ctx {
       onPlaybackBlocked: () => {
         this.toast(tr('rec.blocked_playback'));
         if (this.core.snapshot().screen === 'player' && !this.localRecordingOpen) {
-          this.dispatch({ type: 'back' });
+          this.dispatch({ type: 'key', key: 'back' });
         }
       },
     });
@@ -519,7 +548,7 @@ export class App implements Ctx {
       stopPlayer: () => {
         this.playback.stopAll(true);
         if (this.core.snapshot().screen === 'player' && !this.localRecordingOpen) {
-          this.dispatch({ type: 'back' });
+          this.dispatch({ type: 'key', key: 'back' });
         }
       },
       onChange: () => this.refresh(),
@@ -588,6 +617,8 @@ export class App implements Ctx {
     // curtidas do formato antigo (sem data) passam a envelhecer a partir de agora
     if (!thin && this.userWritable && core.raw.stamp_undated_votes?.(this.nowSec())) this.persistUser();
     this.migrateAudio(thin);
+    // sem conta conectada o núcleo não registra exclusões
+    bindAccountDeletions(core.raw, this.store);
     const activeProfile = (JSON.parse(core.raw.profiles()) as { active: string }).active;
     this.resume.setProfile(activeProfile);
     if (!thin) this.seedCacheHistory(activeProfile);
@@ -978,6 +1009,8 @@ export class App implements Ctx {
       this.imdb.interrupt();
       this.tmdb.interrupt();
     }
+    if (playing) this.announcements?.abort();
+    else this.pollAnnouncements(snap);
     if (!playing && this.wasWatching) this.autoRefresh(this.store.load<SourceRecord[]>('sources', []));
     this.wasWatching = playing;
     if (playerOpen) {
@@ -995,6 +1028,17 @@ export class App implements Ctx {
     }
   }
   private lastEntry = false;
+
+  /** Fora da reprodução: busca os avisos (uma vez por dia) e mostra o importante ainda não visto. */
+  private pollAnnouncements(snap: Snapshot): void {
+    if (!this.announcements || !this.bootCatalogReady || Date.now() < this.newsAt) return;
+    this.newsAt = Date.now() + 5000;
+    void this.announcements.check().then(changed => { if (changed && this.screen instanceof SettingsScreen) this.screen.refresh(); });
+    if (this.modal.open || snap.screen === 'onboarding') return;
+    const profiles = JSON.parse(this.core.raw.profiles()) as { auth_pending?: boolean };
+    const next = profiles.auth_pending ? undefined : this.announcements.unseen('important')[0];
+    if (next) showAnnouncement(this.modal, next, () => this.announcements.markSeen([next.id]));
+  }
   private altOffers = new AltOfferGate();
   sourceRemoved(id: string): void { this.altOffers.forget(id); }
 
@@ -1024,9 +1068,12 @@ export class App implements Ctx {
   private onStatus(e: StatusEvent): void {
     const src = this.core.snapshot().sources.find((s) => s.id === e.sourceId)?.name ?? e.message;
     let text = '';
+    const taskId = 'source:' + (e.sourceId || 'global');
+    const known = !!e.total && (e.loaded ?? 0) <= e.total;
+    const percent = this.stagePercent.next(taskId, `${e.phase} ${e.message}`, known ? (e.loaded ?? 0) * 100 / e.total! : undefined);
     if (e.phase === 'download') {
-      const pct = e.total ? ` ${Math.round(((e.loaded ?? 0) / e.total) * 100)}%` : e.loaded ? ` ${(e.loaded / 1048576).toFixed(1)} MB` : '';
-      text = tr('status.downloading', src) + pct;
+      const amount = percent !== undefined ? ` ${percent}%` : e.loaded ? ` ${(e.loaded / 1048576).toFixed(1)} MB` : '';
+      text = tr('status.downloading', src) + amount;
     } else if (e.phase === 'parse') text = tr('status.parsing', src);
     else if (e.phase === 'epg') text = tr('status.epg');
     else if (e.phase === 'idle') text = '';
@@ -1068,16 +1115,17 @@ export class App implements Ctx {
         this.refresh();
       }
     }
-    const taskId = 'source:' + (e.sourceId || 'global');
-    if (text) this.backgroundStages.begin(taskId, text, e.total ? Math.round((e.loaded ?? 0) * 100 / e.total) : undefined);
-    else this.backgroundStages.end(taskId);
+    if (text) this.backgroundStages.begin(taskId, text, percent);
+    else { this.backgroundStages.end(taskId); this.stagePercent.end(taskId); }
   }
 
   /** O trabalho de notas do IMDb mudou: redesenha a tela de configurações/listas ao terminar. */
   private onImdbChange(): void {
     const s = this.imdb.state;
-    if (s.running) this.backgroundStages.begin('imdb', tr('loading.imdb', Math.round(s.fraction * 100)), Math.round(s.fraction * 100));
-    else this.backgroundStages.end('imdb');
+    if (s.running) {
+      const percent = this.stagePercent.next('imdb', s.mode, s.fraction * 100)!;
+      this.backgroundStages.begin('imdb', tr('loading.imdb', percent), percent);
+    } else { this.backgroundStages.end('imdb'); this.stagePercent.end('imdb'); }
     const justFinished = this.lastImdbRunning && !s.running;
     if (s.running && !this.lastImdbRunning) {
       this.autoImdbRunning = true;
@@ -1107,8 +1155,8 @@ export class App implements Ctx {
     const s = this.tmdb.state;
     if (s.running) {
       const label = s.phase === 'ratings' ? tr('tmdb.running_ratings') : tr('tmdb.running_checking', s.done, s.total);
-      this.backgroundStages.begin('tmdb', label, s.phase === 'checking' && s.total ? Math.round(s.done * 100 / s.total) : undefined);
-    } else this.backgroundStages.end('tmdb');
+      this.backgroundStages.begin('tmdb', label, this.stagePercent.next('tmdb', s.phase, s.phase === 'checking' && s.total ? s.done * 100 / s.total : undefined));
+    } else { this.backgroundStages.end('tmdb'); this.stagePercent.end('tmdb'); }
     if (!s.running && this.tmdb.meta.auto && this.tmdb.hasResume()) this.autoRefresh(this.store.load<SourceRecord[]>('sources', []));
     if (s.running) (this.screen as unknown as { onTmdb?: () => void } | null)?.onTmdb?.();
     else if (this.lastTmdbRunning) { this.refresh(); this.autoRefresh(this.store.load<SourceRecord[]>('sources', [])); }
@@ -1548,6 +1596,10 @@ export class App implements Ctx {
 
   prefs(): Prefs {
     return loadPrefs(this.store);
+  }
+
+  private activeProfileId(): string {
+    try { return (JSON.parse(this.core.raw.profiles()) as { active: string }).active; } catch { return ''; }
   }
 
   savePrefs(p: Partial<Prefs>): void {
@@ -2140,7 +2192,7 @@ export class App implements Ctx {
     if (resumed) s = resumed.screen;
     else switch (key) {
       case 'onboarding':
-        s = new OnboardingScreen(this, () => this.chooseSourceType());
+        s = new OnboardingScreen(this, () => this.chooseSourceType(), () => new SettingsScreen(this).openAccountSignIn());
         break;
       case 'live':
         s = new LiveScreen(this);
@@ -2261,7 +2313,7 @@ export class App implements Ctx {
       const acc = relayAccount(m);
       if (!acc) { ack('account', false, 'invalid'); return; }
       const helper = this.screen instanceof SettingsScreen ? this.screen : new SettingsScreen(this);
-      await helper.receivePhoneAccount(acc, (ok, reason) => ack('account', ok, reason));
+      await helper.receivePhoneAccount(acc, (ok, reason) => { if (ok) this.relay?.confirm(); ack('account', ok, reason); });
       return;
     }
     if (m.type !== 'source') return;
@@ -2275,13 +2327,16 @@ export class App implements Ctx {
       source = { ...common, kind: 'xtream', url: m.url.replace(/\/+$/, ''), username: m.username, secret_ref: 'src:' + id }; password = m.password;
     } else { ack('source', false, 'invalid'); return; }
     try {
-      const fx = this.core.dispatch({ type: 'add_source', source });
+      // no casco fino a senha e o arquivo vão na própria ação, direto para o núcleo
+      const thin = isThinShell() ? thinSourceAction(source, password !== null ? { ['src:' + id]: password } : {}, upload ?? undefined) : null;
+      const fx = this.core.dispatch(thin ? thin.action : { type: 'add_source', source });
       if (!this.core.snapshot().sources.some(s => s.id === id)) throw new Error(tr('form.required'));
-      if (password !== null) { const secrets = this.store.load<Secrets>('secrets', {}); secrets['src:' + id] = password; this.store.save('secrets', secrets); }
-      if (upload !== null) await this.loader.storeUpload(id, new TextEncoder().encode(upload));
+      if (!thin && password !== null) { const secrets = this.store.load<Secrets>('secrets', {}); secrets['src:' + id] = password; this.store.save('secrets', secrets); }
+      if (!thin && upload !== null) await this.loader.storeUpload(id, new TextEncoder().encode(upload));
       const state = JSON.parse(this.core.raw.profiles()) as { active: string; profiles: { id: string; child: boolean }[] };
       if (state.profiles.some(p => p.id === state.active && !p.child)) this.exec.execute(fx);
     } catch (e) { this.toast(String(e instanceof Error ? e.message : e)); ack('source', false, 'rejected'); return; }
+    this.relay?.confirm();
     this.refresh();
     ack('source', true);
   }

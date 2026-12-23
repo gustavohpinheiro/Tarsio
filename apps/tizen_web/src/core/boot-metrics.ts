@@ -27,6 +27,8 @@ export function subscribeBootStages(listener: (stages: BootStage[]) => void): ()
 export function setBootStage(stage: BootStage): void {
   const value = { ...stage, percent: Math.max(0, Math.min(100, Math.floor(stage.percent))) };
   const previous = stages.get(stage.id);
+  // a mesma etapa não anda para trás; 0 é o recomeço explícito
+  if (previous && previous.label === value.label && previous.status === 'running' && value.status === 'running' && value.percent > 0) value.percent = Math.max(value.percent, previous.percent);
   if (previous && previous.label === value.label && previous.status === value.status && previous.percent === value.percent && previous.activity === value.activity) return;
   stages.set(stage.id, value);
   for (const listener of listeners) listener(bootStages());

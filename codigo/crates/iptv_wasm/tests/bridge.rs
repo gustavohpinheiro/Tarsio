@@ -2001,7 +2001,7 @@ fn conta_tarsio_e_gavetas_respeitam_pin_e_reembrulham_dek_em_wasm() {
     assert_eq!(preview["summary"]["sources_count"], 1);
     assert_eq!(preview["summary"]["sources_added"], 1);
 
-    let applied: Value = serde_json::from_str(&tv2.account_tv_apply_drawer(&dek_b64, &device_id, &blob_b64, "").unwrap()).unwrap();
+    let applied: Value = serde_json::from_str(&tv2.account_tv_apply_drawer(&dek_b64, &device_id, &blob_b64, "", "").unwrap()).unwrap();
     assert_eq!(applied["player_prefs"]["theme"], "dark");
     assert_eq!(applied["secrets"]["src:s1"], "segredo-xt");
 
@@ -2023,8 +2023,8 @@ fn conta_tarsio_e_gavetas_respeitam_pin_e_reembrulham_dek_em_wasm() {
     tv2.add_profile("ana", "Ana").unwrap();
     tv2.select_profile_with_pin("ana", "").unwrap();
     assert!(tv2.account_tv_seal_drawer(&dek_b64, &device_id, "Quarto", 4, 1_780_000_200, "{}", "{}", "0000").is_err());
-    assert!(tv2.account_tv_apply_drawer(&dek_b64, &device_id, &blob_b64, "").is_err());
-    assert!(tv2.account_tv_apply_drawer(&dek_b64, &device_id, &blob_b64, "4321").is_ok());
+    assert!(tv2.account_tv_apply_drawer(&dek_b64, &device_id, &blob_b64, "", "").is_err());
+    assert!(tv2.account_tv_apply_drawer(&dek_b64, &device_id, &blob_b64, "4321", "").is_ok());
 }
 
 #[test]
@@ -2064,7 +2064,7 @@ fn sincronizacao_wasm_e_monotonica_para_perfil_infantil_e_rotaciona_recuperacao(
     let prev1: Value = serde_json::from_str(&tv_adulto_para_infantil.account_tv_preview_drawer(&dek_b64, &device_id, &blob_kids, "").unwrap()).unwrap();
     assert!(prev1["summary"]["child_restrictions_added"].as_array().unwrap().iter().any(|x| x == "Kids"));
     assert!(prev1["summary"]["child_restrictions_added"].as_array().unwrap().iter().any(|x| x == "ExtraKid"));
-    tv_adulto_para_infantil.account_tv_apply_drawer(&dek_b64, &device_id, &blob_kids, "").unwrap();
+    tv_adulto_para_infantil.account_tv_apply_drawer(&dek_b64, &device_id, &blob_kids, "", "").unwrap();
     let profs1 = tv_adulto_para_infantil.profiles();
     assert_eq!(profs1["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "Kids").unwrap()["child"], true);
     assert_eq!(profs1["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "ExtraKid").unwrap()["child"], true);
@@ -2077,18 +2077,99 @@ fn sincronizacao_wasm_e_monotonica_para_perfil_infantil_e_rotaciona_recuperacao(
     let blob_unlock = serde_json::from_str::<Value>(&sealed_unlock_raw).unwrap()["blob_b64"].as_str().unwrap().to_string();
     let prev2: Value = serde_json::from_str(&tv_adulto_para_infantil.account_tv_preview_drawer(&dek_b64, &device_id, &blob_unlock, "").unwrap()).unwrap();
     assert!(prev2["summary"]["child_unlock_ignored"].as_array().unwrap().iter().any(|x| x == "Kids"));
-    tv_adulto_para_infantil.account_tv_apply_drawer(&dek_b64, &device_id, &blob_unlock, "").unwrap();
+    tv_adulto_para_infantil.account_tv_apply_drawer(&dek_b64, &device_id, &blob_unlock, "", "").unwrap();
     let profs2 = tv_adulto_para_infantil.profiles();
     assert_eq!(profs2["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "Kids").unwrap()["child"], true);
 
-    // Casamento por id na prévia e na aplicação: perfil local renomeado mantendo o mesmo id casa com dp.id
+    // O id sozinho não casa: com outro nome entra um perfil a mais e o daqui fica como estava
     let mut tv_por_id = Engine::new();
     tv_por_id.add_profile("kids", "KidsLocal").unwrap();
     tv_por_id.configure_child("kids", true, "").unwrap();
-    let prev_id: Value = serde_json::from_str(&tv_por_id.account_tv_preview_drawer(&dek_b64, &device_id, &blob_unlock, "").unwrap()).unwrap();
-    assert!(prev_id["summary"]["child_unlock_ignored"].as_array().unwrap().iter().any(|x| x == "KidsLocal"));
-    tv_por_id.account_tv_apply_drawer(&dek_b64, &device_id, &blob_unlock, "").unwrap();
+    tv_por_id.account_tv_apply_drawer(&dek_b64, &device_id, &blob_unlock, "", "").unwrap();
     let profs_id = tv_por_id.profiles();
-    assert_eq!(profs_id["profiles"].as_array().unwrap().iter().filter(|p| p["id"] == "kids").count(), 1);
-    assert_eq!(profs_id["profiles"].as_array().unwrap().iter().find(|p| p["id"] == "kids").unwrap()["child"], true);
+    let local = profs_id["profiles"].as_array().unwrap().iter().find(|p| p["id"] == "kids").unwrap();
+    assert_eq!((local["name"].as_str(), local["child"].as_bool()), (Some("KidsLocal"), Some(true)));
+    assert!(profs_id["profiles"].as_array().unwrap().iter().any(|p| p["name"] == "Kids" && p["id"] != "kids"));
+}
+
+#[test]
+fn principal_de_outra_tv_nao_toma_o_lugar_do_daqui() {
+    let mut a = Engine::new();
+    let created: Value = serde_json::from_str(&a.account_create_bundle("joao.silva", "aurora vento montanha livro", "", "", 1).unwrap()).unwrap();
+    let dek = created["dek_b64"].as_str().unwrap().to_string();
+    let drawer = |tv: &mut Engine, name: &str| -> Value {
+        tv.profiles();
+        tv.rename_profile("default", name).unwrap();
+        let sealed: Value = serde_json::from_str(&tv.account_tv_seal_drawer(&dek, "D", "TV", 2, 100, "{}", "{}", "").unwrap()).unwrap();
+        sealed["payload"].clone()
+    };
+    let from = drawer(&mut a, "João");
+    let mut b = Engine::new();
+    let target = drawer(&mut b, "Maria");
+    let copied = b.account_transfer_drawer(&target.to_string(), &from.to_string(), r#"{"mode":"full"}"#, 200).unwrap();
+    let blob = b.account_seal_drawer(&dek, "D", &copied).unwrap();
+    let preview: Value = serde_json::from_str(&b.account_tv_preview_drawer(&dek, "D", &blob, "").unwrap()).unwrap();
+    assert_eq!(preview["summary"]["child_unlock_ignored"], serde_json::json!([]));
+    b.account_tv_apply_drawer(&dek, "D", &blob, "", "").unwrap();
+    let names: Vec<String> = b.profiles()["profiles"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap().to_string()).collect();
+    assert_eq!(names, ["Maria", "João"]);
+}
+
+#[test]
+fn perfil_casado_por_nome_converge_a_identidade_e_a_exclusao_o_alcanca() {
+    let mut tv = Engine::new();
+    let created: Value = serde_json::from_str(&tv.account_create_bundle("joao.silva", "aurora vento montanha livro", "", "", 1).unwrap()).unwrap();
+    let dek = created["dek_b64"].as_str().unwrap().to_string();
+    tv.add_profile("ana", "Ana").unwrap();
+    let drawer = |tv: &mut Engine, profiles: Value, deletions: Value| {
+        let payload = serde_json::json!({"v": 1, "device_id": "D", "device_name": "TV", "logical_clock": 2, "updated_at": 100,
+            "config": {"version": 1, "sources": [], "preferences": {}}, "profiles": profiles, "deletions": deletions});
+        tv.account_seal_drawer(&dek, "D", &payload.to_string()).unwrap()
+    };
+    let gid = |tv: &mut Engine| -> Option<String> {
+        let sealed: Value = serde_json::from_str(&tv.account_tv_seal_drawer(&dek, "D", "TV", 2, 100, "{}", "{}", "").unwrap()).unwrap();
+        sealed["payload"]["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "Ana").map(|p| p["gid"].as_str().unwrap().to_string())
+    };
+    for incoming in ["0000000000000000", "ZZZZZZZZZZZZZZZZ"] {
+        let blob = drawer(&mut tv, serde_json::json!([{"id": "p_painel", "gid": incoming, "name": "Ana"}]), serde_json::json!([]));
+        tv.account_tv_apply_drawer(&dek, "D", &blob, "", "").unwrap();
+    }
+    assert_eq!(gid(&mut tv).as_deref(), Some("0000000000000000"));
+    let mark = serde_json::json!([{"kind": "profile", "id": "p_painel", "gid": "ZZZZZZZZZZZZZZZZ", "name": "Ana", "at": 90, "waiting": true}]);
+    let blob = drawer(&mut tv, serde_json::json!([]), mark);
+    tv.account_tv_apply_drawer(&dek, "D", &blob, "", r#"{"choice":"delete","items":["profile:ana"]}"#).unwrap();
+    assert_eq!(gid(&mut tv), None);
+}
+
+#[test]
+fn perfil_infantil_muda_ajuste_comum_mas_nao_libera_servidor_sem_https() {
+    let mut tv = Engine::new();
+    let set = |tv: &mut Engine, patch: Value| tv.dispatch(&serde_json::json!({"type": "set_settings", "patch": patch}).to_string()).is_ok();
+    tv.profiles();
+    assert!(set(&mut tv, serde_json::json!({"allowed_cleartext_hosts": ["a.invalid"]})));
+    tv.configure_child("default", true, "").unwrap();
+    assert!(set(&mut tv, serde_json::json!({"epg_shift_hours": 1.0})));
+    assert!(!set(&mut tv, serde_json::json!({"allowed_cleartext_hosts": ["a.invalid", "b.invalid"]})));
+}
+
+#[test]
+fn principal_so_casa_por_id_com_o_mesmo_nome_padrao_em_qualquer_idioma() {
+    let mut tv = Engine::new();
+    let created: Value = serde_json::from_str(&tv.account_create_bundle("joao.silva", "aurora vento montanha livro", "", "", 1).unwrap()).unwrap();
+    let dek = created["dek_b64"].as_str().unwrap().to_string();
+    tv.profiles();
+    tv.rename_profile("default", "Padrão").unwrap();
+    let mut apply = |profile: Value| -> Vec<String> {
+        let payload = serde_json::json!({"v": 1, "device_id": "D", "device_name": "TV", "logical_clock": 2, "updated_at": 100,
+            "config": {"version": 1, "sources": [], "preferences": {}}, "profiles": [profile]});
+        let blob = tv.account_seal_drawer(&dek, "D", &payload.to_string()).unwrap();
+        tv.account_tv_apply_drawer(&dek, "D", &blob, "", "").unwrap();
+        tv.profiles()["profiles"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap().to_string()).collect()
+    };
+    // gaveta antiga e gaveta com identidade, principais de outro idioma e de outra plataforma
+    assert_eq!(apply(serde_json::json!({"id": "default", "name": "Predeterminado"})), ["Padrão"]);
+    assert_eq!(apply(serde_json::json!({"id": "1", "gid": "0000000000000000", "name": "Default"})), ["Padrão"]);
+    // nome próprio: um perfil a mais, com ou sem identidade, e o daqui não muda
+    assert_eq!(apply(serde_json::json!({"id": "default", "name": "João"})), ["Padrão", "João"]);
+    assert_eq!(apply(serde_json::json!({"id": "default", "gid": "ZZZZZZZZZZZZZZZZ", "name": "Maria"})), ["Padrão", "João", "Maria"]);
 }

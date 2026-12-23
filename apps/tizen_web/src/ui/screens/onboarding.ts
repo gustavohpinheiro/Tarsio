@@ -3,10 +3,13 @@
 
 /** Primeira execução: boas-vindas, idioma, primeira fonte e conclusão (textos vêm do núcleo Rust). */
 
+import QRCode from 'qrcode';
+import { accountRelayBase } from '../../core/account';
 import type { LogicalKey } from '../../input/keys';
 import type { Ctx, Screen } from '../ctx';
 import { clear, h, LOGO_SVG } from '../dom';
 import { setLang, tr, type Lang } from '../strings';
+import { loadingIndicator } from '../loading';
 import { REFRESH_ON_OPEN } from '../../core/storage';
 
 /** Numeração como texto: TVs antigas podem não pintar marcadores ou pseudo-elementos. */
@@ -14,25 +17,108 @@ export function onboardingSteps(text: string): string[] {
   return text.split(/\s*[123]\.\s+/).filter(Boolean).map((step, i) => `${i + 1}. ${step.trim()}`);
 }
 
+type PhonePhase = 'idle' | 'creating' | 'waiting' | 'failed';
+/** Tempo da confirmação na tela antes de seguir para o carregamento. */
+const CONFIRM_MS = 2500;
+interface Action { label: string; run: () => void; primary?: boolean; small?: boolean }
+
 export class OnboardingScreen implements Screen {
   readonly el = h('div', { class: 'screen', style: { flexDirection: 'column' } });
   private idx = 0;
+  private step = '';
+  private phone: PhonePhase = 'idle';
+  private qr = '';
+  /** A pessoa ainda quer o celular; `false` = o `create()` que terminar depois é descartado. */
+  private wanted = false;
+  private pending: Promise<void> | null = null;
+  /** Primeira abertura: sem nenhuma fonte ao entrar. A lista que chegar conclui o assistente. */
+  private readonly empty: boolean;
+  private finished = false;
 
   constructor(
     private readonly ctx: Ctx,
     private readonly openAddSource: () => void,
+    private readonly openAccount?: () => void,
   ) {
+    this.empty = !ctx.snap().sources?.length;
     this.draw();
   }
 
   refresh(): void {
+    const snap = this.ctx.snap();
+    if (this.empty && !this.finished && snap.sources?.length && snap.onboarding.step !== 'language') {
+      this.finished = true;
+      // a lista chegou pelo celular com o formulário de digitação aberto: ele não tem mais o que fazer
+      if (this.cameFromPhone()) this.ctx.modal?.closeAll();
+      // confirma na própria tela; concluir leva à Início, que mostra o carregamento
+      setTimeout(() => this.ctx.dispatch({ type: 'onboarding_skip' }), CONFIRM_MS);
+    }
     this.draw();
   }
 
-  private actions(): { label: string; run: () => void; primary?: boolean }[] {
+  private child(): boolean {
+    try {
+      const state = JSON.parse(this.ctx.core.raw.profiles()) as { active: string; profiles: { id: string; child: boolean }[] };
+      return !state.profiles.some(p => p.id === state.active && !p.child);
+    } catch { return true; }
+  }
+
+  /** O celular cria a fonte com um id próprio ('r…'); digitada na TV começa com 's'. */
+  private cameFromPhone(): boolean {
+    return this.phone !== 'idle' && !!this.ctx.snap().sources?.some(s => /^r/.test(s.id));
+  }
+
+  /** A sala de pareamento só é criada aqui, quando a pessoa escolhe o celular. */
+  private startPhone(): void {
+    const relay = this.ctx.relay;
+    if (!relay?.enabled || this.phone === 'creating' || this.phone === 'waiting' || this.child()) return;
+    this.wanted = true;
+    this.phone = 'creating';
+    this.idx = 0;
+    this.draw();
+    // uma criação em andamento é aproveitada: outra por cima faria a primeira derrubar a segunda ao expirar
+    if (this.pending) return;
+    this.pending = relay.create({ provisional: true }).then(url => QRCode.toDataURL(url, { width: 560, margin: 4 })).then(src => {
+      this.pending = null;
+      if (!this.wanted) { relay.revoke(); return; }
+      if (this.child()) { relay.revoke(); throw new Error('Profile changed'); }
+      this.qr = src;
+      this.phone = 'waiting';
+      this.idx = 0;
+      this.draw();
+    }).catch(() => {
+      this.pending = null;
+      if (!this.wanted) return;
+      this.phone = 'failed';
+      this.idx = 0;
+      this.draw();
+    });
+  }
+
+  /** Desistiu do celular: a sala não fica aberta. */
+  private closePhone(): void {
+    this.wanted = false;
+    if (this.phone === 'waiting') this.ctx.relay?.revoke();
+    this.phone = 'idle';
+    this.idx = 0;
+  }
+
+  /** Saiu das boas-vindas sem nada vindo do celular (digitou, demonstração, pulou): revoga. Com lista ou conta, o par fica. */
+  onHide(): void {
+    // durante a criação o par ainda não existe (ou ainda não é provisório para o relé): cancela também
+    if (this.phone === 'creating' || this.ctx.relay?.provisional !== false) this.closePhone();
+  }
+
+  private firstRun(): boolean {
+    if (this.finished) return true;
+    const step = this.ctx.snap().onboarding.step;
+    return this.empty && (step === 'welcome' || step === 'addsource');
+  }
+
+  private actions(): Action[] {
     const snap = this.ctx.snap();
     const t = (k: string) => this.ctx.core.raw.t(k);
-    const a: { label: string; run: () => void; primary?: boolean }[] = [];
+    const a: Action[] = [];
     if (snap.onboarding.step === 'language') {
       for (const l of ['pt-BR', 'en', 'es'] as Lang[]) {
         a.push({
@@ -46,9 +132,25 @@ export class OnboardingScreen implements Screen {
       }
     }
     const demoUrl = import.meta.env.VITE_DEMO_PLAYLIST_URL as string | undefined;
-    if (snap.onboarding.step === 'welcome' && demoUrl && /^https?:\/\//i.test(demoUrl)) {
-      a.push({ label: tr('onb.demo'), run: () => this.ctx.dispatch({ type: 'add_source', source: { id: 'demo', name: tr('onb.demo'), kind: 'm3u_url', url: demoUrl, username: null, secret_ref: null, user_agent: null, refresh_hours: REFRESH_ON_OPEN } }) });
+    const demo: Action | null = demoUrl && /^https?:\/\//i.test(demoUrl)
+      ? { label: tr('onb.demo'), run: () => this.ctx.dispatch({ type: 'add_source', source: { id: 'demo', name: tr('onb.demo'), kind: 'm3u_url', url: demoUrl, username: null, secret_ref: null, user_agent: null, refresh_hours: REFRESH_ON_OPEN } }) }
+      : null;
+    if (this.firstRun()) {
+      const child = this.child();
+      if (this.ctx.relay?.enabled && !child) {
+        // com o QR aberto, o primeiro botão o fecha: o foco não passa para "Digitar na TV" como se fosse o principal
+        if (this.phone === 'waiting' || this.phone === 'creating') a.push({ label: tr('first.close_qr'), run: () => { this.closePhone(); this.draw(); } });
+        else a.push({ label: tr(this.phone === 'failed' ? 'first.retry' : 'first.phone'), run: () => this.startPhone(), primary: true });
+      }
+      a.push({ label: tr('first.type'), run: this.openAddSource, primary: !a.length });
+      const openAccount = this.openAccount;
+      if (openAccount && !child && accountRelayBase(this.ctx.relayUrl)) a.push({ label: tr('first.account'), run: () => { this.closePhone(); this.draw(); openAccount(); } });
+      if (demo) a.push({ ...demo, small: true });
+      a.push({ label: tr('set.language'), run: () => this.ctx.dispatch({ type: snap.onboarding.step === 'welcome' ? 'onboarding_next' : 'onboarding_back' }), small: true });
+      a.push({ label: t('onboarding.skip'), run: () => this.ctx.dispatch({ type: 'onboarding_skip' }), small: true });
+      return a;
     }
+    if (snap.onboarding.step === 'welcome' && demo) a.push(demo);
     if (snap.onboarding.step === 'addsource') {
       a.push({ label: tr('empty.cta'), run: this.openAddSource, primary: true });
     }
@@ -65,9 +167,10 @@ export class OnboardingScreen implements Screen {
   private draw(): void {
     const snap = this.ctx.snap();
     clear(this.el);
+    if (snap.onboarding.step !== this.step) { this.step = snap.onboarding.step; this.idx = 0; }
     const acts = this.actions();
     this.idx = Math.min(this.idx, acts.length - 1);
-    const btns = acts.map((a, i) => h('span', { class: 'btn focusable' + (a.primary ? ' primary' : '') + (i === this.idx ? ' focus' : ''), text: a.label }));
+    const btns = acts.map((a, i) => h('span', { class: 'btn focusable' + (a.primary ? ' primary' : '') + (a.small ? ' small' : '') + (i === this.idx ? ' focus' : ''), text: a.label }));
     btns.forEach((b, i) => {
       b.addEventListener('mouseenter', () => {
         this.idx = i;
@@ -75,6 +178,17 @@ export class OnboardingScreen implements Screen {
       });
       b.addEventListener('click', () => acts[i].run());
     });
+    if (this.finished) {
+      const received = this.cameFromPhone();
+      this.el.appendChild(h('div', { class: 'center-box first-done' },
+        h('h1', { text: tr(received ? 'first.received' : 'first.added') }),
+        loadingIndicator(tr('first.loading'))));
+      return;
+    }
+    if (this.firstRun()) {
+      this.el.appendChild(this.firstRunView(acts, btns));
+      return;
+    }
     this.el.appendChild(
       h(
         'div',
@@ -90,9 +204,31 @@ export class OnboardingScreen implements Screen {
     );
   }
 
+  private firstRunView(acts: Action[], btns: HTMLElement[]): HTMLElement {
+    const snap = this.ctx.snap();
+    const phoneAvailable = !!this.ctx.relay?.enabled && !this.child();
+    const steps = phoneAvailable ? ['first.step1', 'first.step2', 'first.step3'] : ['first.type_step1', 'first.type_step2', 'first.step3'];
+    const panel = this.phone === 'creating' ? h('div', { class: 'first-phone' }, loadingIndicator(tr('relay.loading')))
+      : this.phone === 'waiting' ? h('div', { class: 'first-phone' }, h('h2', { text: tr('relay.scan') }), h('img', { class: 'first-qr', attrs: { src: this.qr, alt: tr('relay.scan') } }), h('p', { text: tr('first.waiting') }))
+      : this.phone === 'failed' ? h('div', { class: 'first-phone' }, h('h2', { text: tr('first.failed') }), h('p', { text: tr('first.failed_hint') }))
+      : null;
+    return h('div', { class: 'first-run' },
+      h('div', { class: 'first-main' },
+        h('div', { class: 'first-head' }, panel ? h('div', { class: 'first-logo', html: LOGO_SVG }) : null, h('h1', { text: snap.onboarding.title })),
+        h('ol', { class: 'onboarding-steps' }, ...steps.map((key, i) => h('li', { text: `${i + 1}. ${tr(key)}` }))),
+        h('div', { class: 'first-actions' }, ...btns.filter((_, i) => !acts[i].small)),
+        h('div', { class: 'first-more' }, ...btns.filter((_, i) => acts[i].small)),
+        h('div', { class: 'disclaimer', text: tr('onb.disclaimer') })),
+      // sem o QR, o mascote ocupa o lado direito
+      panel ?? h('div', { class: 'first-mascot', html: LOGO_SVG }));
+  }
+
   onKey(k: LogicalKey): boolean {
+    if (this.finished) return true;
     const acts = this.actions();
-    if (k === 'left') this.idx = Math.max(0, this.idx - 1);
+    const vertical = this.firstRun();
+    if (k === 'left' || (vertical && k === 'up')) this.idx = Math.max(0, this.idx - 1);
+    else if (vertical && k === 'down') this.idx = Math.min(acts.length - 1, this.idx + 1);
     else if (k === 'right') this.idx = Math.min(acts.length - 1, this.idx + 1);
     else if (k === 'ok') {
       acts[this.idx]?.run();

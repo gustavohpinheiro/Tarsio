@@ -3,6 +3,7 @@
 
 /** Reprodutor para navegador (desenvolvimento/testes): <video> + hls.js + mpegts.js. */
 
+import { ALL_VIDEO_FILTERS, CSS_VIDEO_FILTER, type VideoFilter } from '../core/video-filter';
 import { audioPlan, DEFAULT_AUDIO, type AudioPrefs, type AudioSupport } from '../core/audio';
 import { DNS_MARK } from '../core/errors';
 import { currentUserAgent, desktopBrowser, hasWebAudio, sameOriginMedia, WebAudioChain } from './webaudio';
@@ -85,6 +86,14 @@ async function probeProxyError(url: string): Promise<string | null> {
 }
 
 export class Html5Adapter implements PlayerAdapter {
+  private filter: VideoFilter = 'normal';
+  videoFilters(): VideoFilter[] { return ALL_VIDEO_FILTERS; }
+  setVideoFilter(filter: VideoFilter): boolean {
+    this.filter = filter;
+    if (this.video) this.video.style.filter = CSS_VIDEO_FILTER[filter];
+    return false;
+  }
+
   readonly name = 'html5';
   /** Navegador/webOS: o áudio passa pelo Web Audio (`webaudio.ts`). */
   readonly audioSupport: AudioSupport = hasWebAudio() && desktopBrowser(currentUserAgent()) ? 'web' : 'none';
@@ -119,6 +128,7 @@ export class Html5Adapter implements PlayerAdapter {
     else host.appendChild(v);
     this.host = host;
     this.video = v;
+    if (this.filter !== 'normal') v.style.filter = CSS_VIDEO_FILTER[this.filter];
     this.chain = this.audioSupport === 'web' ? new WebAudioChain(v) : null;
     this.applyRect();
     const attach = (track: TextTrack) => {

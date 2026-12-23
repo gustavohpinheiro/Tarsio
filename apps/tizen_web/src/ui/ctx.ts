@@ -22,6 +22,7 @@ export type Route = 'home' | 'live' | 'movies' | 'series' | 'continue' | 'watche
 export interface Ctx {
   relay?: TvRelay;
   relayUrl?: string;
+  announcements?: import('../core/announcements').Announcements;
   core: Core;
   store: Store;
   net: Net;

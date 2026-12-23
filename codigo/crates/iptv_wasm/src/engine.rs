@@ -587,6 +587,9 @@ pub struct UserData {
     pub epg_wishlist: Vec<String>,
     pub epg_dismissed_auto: Vec<String>,
     pub epg_wishlist_seen: HashMap<String, i64>,
+    /// Exclusões de listas e perfis feitas aqui ou pedidas pela conta.
+    #[serde(skip_serializing_if = "account::DeletionLedger::is_empty")]
+    pub account_deletions: account::DeletionLedger,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -616,6 +619,9 @@ fn same_profile_pin(a: &[u8; 32], b: &[u8; 32]) -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Profile {
     pub id: String,
+    /// Identidade estável que acompanha o perfil entre aparelhos.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gid: Option<String>,
     pub name: String,
     #[serde(default)]
     pub child: bool,
@@ -6105,9 +6111,10 @@ impl Engine {
 
     fn ensure_profiles(&mut self) {
         if self.user.profiles.is_empty() {
-            self.user.profiles.push(Profile { id: "default".into(), name: t(self.core.snapshot().settings.language, "profile.default").into(), child: false, allowed: Vec::new(), avatar: Some(iptv_core::avatar::Avatar::default_profile()), audio: None, recording: None });
+            self.user.profiles.push(Profile { id: "default".into(), gid: None, name: t(self.core.snapshot().settings.language, "profile.default").into(), child: false, allowed: Vec::new(), avatar: Some(iptv_core::avatar::Avatar::default_profile()), audio: None, recording: None });
         }
         for profile in &mut self.user.profiles {
+            if profile.gid.is_none() { profile.gid = Some(account::generate_drawer_id()); }
             if profile.avatar.is_none() { profile.avatar = Some(iptv_core::avatar::Avatar::default_profile()); }
         }
         if !self.user.profiles.iter().any(|p| p.id == self.user.active_profile) {
@@ -6134,7 +6141,7 @@ impl Engine {
         }
         let used: Vec<u8> = self.user.profiles.iter().filter_map(|p| p.avatar.as_ref().map(|a| a.gallery)).collect();
         let gallery = (0..iptv_core::avatar::Avatar::GALLERY_SIZE).find(|n| !used.contains(n)).unwrap_or(0);
-        self.user.profiles.push(Profile { id: id.into(), name: name.into(), child: false, allowed: Vec::new(), avatar: Some(iptv_core::avatar::Avatar { gallery, tmdb_path: None }), audio: None, recording: None });
+        self.user.profiles.push(Profile { id: id.into(), gid: Some(account::generate_drawer_id()), name: name.into(), child: false, allowed: Vec::new(), avatar: Some(iptv_core::avatar::Avatar { gallery, tmdb_path: None }), audio: None, recording: None });
         Ok(())
     }
 
@@ -6823,10 +6830,39 @@ impl Engine {
             }
             selection?;
         }
+        self.purge_profile(id);
+        Ok(())
+    }
+
+    fn purge_profile(&mut self, id: &str) {
+        if let Some(p) = self.user.profiles.iter().find(|p| p.id == id) {
+            self.user.account_deletions.record(account::DeletionKind::Profile, id, p.gid.as_deref(), &p.name, pin_time());
+        }
         self.user.profiles.retain(|p| p.id != id);
         self.user.profile_data.remove(id);
         self.user.profile_pins.remove(id);
-        Ok(())
+    }
+
+    fn record_source_deletion(&mut self, id: &str) {
+        if let Some(source) = self.core.snapshot().sources.iter().find(|s| s.id == id) {
+            self.user.account_deletions.record(account::DeletionKind::Source, id, None, &source.name, pin_time());
+        }
+    }
+
+    /// Liga o registro de exclusões ao aparelho da conta (vazio: sem conta).
+    pub fn account_deletions_bind(&mut self, owner: &str) {
+        self.user.account_deletions.bind(owner);
+    }
+
+    /// Perfil apagado pela conta: os arquivos gravados continuam no aparelho e passam para a lista do principal.
+    fn keep_recordings(&mut self, from: &str, main: &str) {
+        let Some(data) = self.user.profile_data.get_mut(from) else { return };
+        let files: Vec<_> = data.recordings.drain(..).filter(|r| !r.file_path.trim().is_empty()).collect();
+        if main == self.user.active_profile {
+            self.user.recordings.extend(files);
+        } else {
+            self.user.profile_data.entry(main.to_string()).or_default().recordings.extend(files);
+        }
     }
 
     pub fn has_pin(&self) -> bool {
@@ -7376,11 +7412,13 @@ impl Engine {
                 if !self.sensitive_allowed() { return Err("PIN necessário".into()); }
                 let src: Source = serde_json::from_value(v["source"].clone())
                     .map_err(|e| format!("fonte inválida: {e}"))?;
+                self.user.account_deletions.restored(account::DeletionKind::Source, &src.id);
                 Some(Action::AddSource(src))
             }
             "remove_source" => {
                 if !self.sensitive_allowed() { return Err("PIN necessário".into()); }
                 let id = need("id")?;
+                self.record_source_deletion(&id);
                 self.remove_source_items(&id);
                 Some(Action::RemoveSource(id))
             }
@@ -7444,12 +7482,19 @@ impl Engine {
                 }
                 let s: Settings = serde_json::from_value(cur)
                     .map_err(|e| format!("configurações inválidas: {e}"))?;
+                // liberar um servidor sem HTTPS mexe na proteção: os ajustes comuns seguem livres
+                if s.allowed_cleartext_hosts != self.core.snapshot().settings.allowed_cleartext_hosts && !self.sensitive_allowed() {
+                    return Err("PIN necessário".into());
+                }
                 extra.push(json!({"type": "persist_settings", "settings": s}));
                 Some(Action::SettingsLoaded(Box::new(s)))
             }
             "import_config" => {
                 if !self.sensitive_allowed() { return Err("PIN necessário".into()); }
                 let cfg = import_json(&need("json")?).map_err(|e| e.to_string())?;
+                for source in &cfg.sources {
+                    self.user.account_deletions.restored(account::DeletionKind::Source, &source.id);
+                }
                 let applied = self.apply_imported_config(cfg, false)?;
                 extra.extend(applied.effects);
                 None
@@ -7540,12 +7585,14 @@ impl Engine {
             let _ = (favs, keys);
             out.push(account::DrawerProfile {
                 id: p.id.clone(),
+                gid: p.gid.clone(),
                 name: p.name.clone(),
                 child: p.child,
                 ask_pin_on_open,
                 avatar: p.avatar.clone(),
                 audio: p.audio,
                 favorites,
+                favorites_cleared: false,
             });
         }
         out
@@ -7553,14 +7600,76 @@ impl Engine {
 
     fn find_drawer_profile_index(&self, dp: &account::DrawerProfile) -> Option<usize> {
         let name = dp.name.trim();
-        let dp_id = dp.id.trim();
-        if name.is_empty() && dp_id.is_empty() {
-            return None;
+        if let Some(gid) = dp.gid.as_deref() {
+            let alias = self.user.account_deletions.alias_of(gid);
+            if let Some(found) = self.user.profiles.iter().position(|p| p.gid.as_deref() == Some(gid) || alias == Some(&p.id)) {
+                return Some(found);
+            }
         }
-        self.user
+        if !name.is_empty() {
+            if let Some(found) = self.user.profiles.iter().position(|p| p.name.eq_ignore_ascii_case(name)) {
+                return Some(found);
+            }
+        }
+        // O id sozinho não casa: "default" é o principal de toda TV e números se repetem entre aparelhos.
+        self.user.profiles.iter().position(|p| p.id == "default" && account::same_untouched_main(dp, &p.name))
+    }
+
+    fn deletion_views(&self) -> (Vec<(String, String)>, Vec<account::LocalProfileView>, String) {
+        let sources = self.core.snapshot().sources.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
+        let profiles = self
+            .user
             .profiles
             .iter()
-            .position(|p| (!name.is_empty() && p.name.eq_ignore_ascii_case(name)) || (!dp_id.is_empty() && p.id == dp_id))
+            .map(|p| {
+                let recordings = if p.id == self.user.active_profile {
+                    Some(&self.user.recordings)
+                } else {
+                    self.user.profile_data.get(&p.id).map(|d| &d.recordings)
+                };
+                account::LocalProfileView {
+                    id: p.id.clone(),
+                    gid: p.gid.clone().unwrap_or_default(),
+                    name: p.name.clone(),
+                    child: p.child,
+                    has_pin: self.user.profile_pins.contains_key(&p.id),
+                    has_recordings: recordings.is_some_and(|r| r.iter().any(|x| !x.file_path.trim().is_empty())),
+                }
+            })
+            .collect();
+        let main = self
+            .user
+            .profiles
+            .iter()
+            .find(|p| p.id == "default")
+            .or_else(|| self.user.profiles.first())
+            .map_or_else(|| "default".to_string(), |p| p.id.clone());
+        (sources, profiles, main)
+    }
+
+    /// Tira do que chegou o que foi apagado aqui (ou já está marcado e não existe aqui). Devolve se algo que
+    /// a conta não sabe que foi apagado ficou de fora.
+    fn drop_deleted_items(&self, ledger: &mut account::DeletionLedger, payload: &mut account::DrawerPayload) -> bool {
+        ledger.reconcile(payload);
+        let (sources, profiles, _) = self.deletion_views();
+        let marks = payload.deletions.clone();
+        let mut unknown = false;
+        payload.config.sources.retain(|s| {
+            let local = ledger.blocks_source(&s.id);
+            unknown |= local;
+            !local && (!marks.iter().any(|m| m.matches_source(&s.id)) || sources.iter().any(|(id, _)| *id == s.id))
+        });
+        payload.profiles.retain(|p| {
+            let local = ledger.blocks_profile(p);
+            unknown |= local;
+            let here = profiles.iter().any(|v| ledger.is_local_profile(v, p));
+            !local && (!marks.iter().any(|m| m.matches_profile(p)) || here)
+        });
+        unknown
+    }
+
+    pub fn account_deletions_published(&mut self) {
+        self.user.account_deletions.mark_published();
     }
 
     fn apply_drawer_profiles(&mut self, incoming: &[account::DrawerProfile]) {
@@ -7588,6 +7697,10 @@ impl Engine {
 
             let pid = if let Some(id) = target_id {
                 if let Some(p) = self.user.profiles.iter_mut().find(|p| p.id == id) {
+                    if let Some(incoming) = dp.gid.as_deref() {
+                        let local = p.gid.clone().unwrap_or_else(|| incoming.to_string());
+                        p.gid = Some(self.user.account_deletions.unify_gid(&id, &local, incoming));
+                    }
                     // Sincronização é monotônica: só restringe (adulto -> infantil), nunca libera.
                     if dp.child {
                         p.child = true;
@@ -7598,9 +7711,13 @@ impl Engine {
                         }
                     }
                     if !self.user.profile_pins.contains_key(&id) || id == self.user.active_profile {
-                        p.audio = dp.audio.filter(|a| !a.is_neutral());
+                        // ausente (o painel não envia) mantém o áudio do aparelho
+                        if let Some(audio) = dp.audio {
+                            p.audio = (!audio.is_neutral()).then_some(audio);
+                        }
                     }
                 }
+                self.user.account_deletions.alias(dp.id.trim(), &id);
                 id
             } else {
                 let mut new_id = if dp.id.trim().is_empty() {
@@ -7619,6 +7736,7 @@ impl Engine {
                     .unwrap_or_else(iptv_core::avatar::Avatar::default_profile);
                 self.user.profiles.push(Profile {
                     id: new_id.clone(),
+                    gid: Some(dp.gid.clone().unwrap_or_else(account::generate_drawer_id)),
                     name: name.to_string(),
                     child: dp.child,
                     allowed: Vec::new(),
@@ -7627,9 +7745,14 @@ impl Engine {
                     // Perfil vindo de gaveta nasce sem aceite do aviso de gravação.
                     recording: None,
                 });
+                self.user.account_deletions.alias(dp.id.trim(), &new_id);
                 new_id
             };
 
+            // vazio sem a marca é "sem informação": os favoritos do aparelho ficam
+            if dp.favorites.is_empty() && !dp.favorites_cleared {
+                continue;
+            }
             let next_favs: Vec<String> = dp
                 .favorites
                 .iter()
@@ -7862,13 +7985,12 @@ impl Engine {
             account::ConflictResolution::PushLocal => "push_local",
             account::ConflictResolution::RemoteChangedNeedsConfirmation => "remote_changed_needs_confirmation",
             account::ConflictResolution::RemoteWinsLocalDiscarded => "remote_wins_local_discarded",
-            account::ConflictResolution::LocalWinsPush => "local_wins_push",
         }
         .to_string()
     }
 
     fn export_tv_drawer_payload(
-        &self,
+        &mut self,
         device_id: &str,
         device_name: &str,
         logical_clock: u64,
@@ -7886,6 +8008,7 @@ impl Engine {
         } else {
             Some(serde_json::from_str(player_prefs_json).map_err(|e| format!("preferências inválidas: {e}"))?)
         };
+        self.ensure_profiles();
         let snap = self.core.snapshot();
         let audio = self
             .user
@@ -7901,6 +8024,11 @@ impl Engine {
         .with_audio(audio)
         .with_player_prefs(player_prefs);
         let profiles = self.export_drawer_profiles();
+        let (sources, views, main) = self.deletion_views();
+        let deletions = self.user.account_deletions.export(
+            &account::DeletionContext { sources: &sources, profiles: &views, active_profile: &self.user.active_profile, main_profile: &main },
+            updated_at,
+        );
         Ok(account::DrawerPayload {
             v: 1,
             device_id: device_id.to_string(),
@@ -7909,6 +8037,7 @@ impl Engine {
             updated_at,
             config,
             profiles,
+            deletions,
         })
     }
 
@@ -7988,7 +8117,16 @@ impl Engine {
     ) -> Result<String, String> {
         self.authorize_main_profile_pin(pin)?;
         let dek = account::decode_dek_b64(dek_b64).map_err(|e| e.to_string())?;
-        let payload = account::open_drawer_base64(&dek, drawer_id, blob_b64).map_err(|e| e.to_string())?;
+        let mut payload = account::open_drawer_base64(&dek, drawer_id, blob_b64).map_err(|e| e.to_string())?;
+        self.ensure_profiles();
+        let mut ledger = self.user.account_deletions.clone();
+        self.drop_deleted_items(&mut ledger, &mut payload);
+        let (sources, views, main) = self.deletion_views();
+        let deletions = ledger.plan(
+            &payload.deletions,
+            payload.updated_at,
+            &account::DeletionContext { sources: &sources, profiles: &views, active_profile: &self.user.active_profile, main_profile: &main },
+        );
         let cur_sources: HashSet<String> = self.core.snapshot().sources.iter().map(|s| s.id.clone()).collect();
         let added = payload.config.sources.iter().filter(|s| s.kind != SourceKind::M3uFile && !cur_sources.contains(&s.id)).count();
         let updated = payload.config.sources.iter().filter(|s| s.kind != SourceKind::M3uFile && cur_sources.contains(&s.id)).count();
@@ -8029,6 +8167,7 @@ impl Engine {
                 "child_restrictions_added": child_restrictions_added,
                 "child_unlock_ignored": child_unlock_ignored,
                 "pin_profiles_unchanged": pin_profiles_unchanged,
+                "deletions": deletions,
             }
         })
         .to_string())
@@ -8040,14 +8179,60 @@ impl Engine {
         drawer_id: &str,
         blob_b64: &str,
         pin: &str,
+        decision: &str,
     ) -> Result<String, String> {
         self.authorize_main_profile_pin(pin)?;
         let dek = account::decode_dek_b64(dek_b64).map_err(|e| e.to_string())?;
-        let payload = account::open_drawer_base64(&dek, drawer_id, blob_b64).map_err(|e| e.to_string())?;
+        let mut payload = account::open_drawer_base64(&dek, drawer_id, blob_b64).map_err(|e| e.to_string())?;
+        self.ensure_profiles();
+        let mut ledger = self.user.account_deletions.clone();
+        let mut publish = self.drop_deleted_items(&mut ledger, &mut payload);
+        // O plano é o da tela (antes de importar) e só o que foi mostrado é apagado.
+        let (sources, views, main) = self.deletion_views();
+        let active = self.user.active_profile.clone();
+        let (delete, settled) = ledger.settle(
+            &payload.deletions,
+            payload.updated_at,
+            &account::DeletionContext { sources: &sources, profiles: &views, active_profile: &active, main_profile: &main },
+            &account::DeletionRequest::parse(decision),
+            pin_time(),
+        );
+        publish |= settled;
+        for item in &delete {
+            match item.kind {
+                account::DeletionKind::Source => payload.config.sources.retain(|s| s.id != item.id),
+                account::DeletionKind::Profile => {
+                    let gone = views.iter().find(|v| v.id == item.id);
+                    payload.profiles.retain(|p| !gone.is_some_and(|v| ledger.is_local_profile(v, p)));
+                }
+            }
+        }
         let applied = self.apply_imported_config(payload.config, true)?;
+        // só agora a resposta vale: se a importação falhar, a pergunta volta
+        self.user.account_deletions = ledger;
         self.apply_drawer_profiles(&payload.profiles);
+        let mut effects = applied.effects;
+        let (mut deleted_sources, mut deleted_profiles) = (Vec::new(), Vec::new());
+        for item in delete {
+            match item.kind {
+                account::DeletionKind::Source => {
+                    self.record_source_deletion(&item.id);
+                    self.remove_source_items(&item.id);
+                    effects.extend(self.run(Action::RemoveSource(item.id.clone())));
+                    deleted_sources.push(item.id);
+                }
+                account::DeletionKind::Profile => {
+                    self.keep_recordings(&item.id, &main);
+                    self.purge_profile(&item.id);
+                    deleted_profiles.push(item.id);
+                }
+            }
+        }
         Ok(json!({
-            "effects": applied.effects,
+            "effects": effects,
+            "publish": publish,
+            "deleted_sources": deleted_sources,
+            "deleted_profiles": deleted_profiles,
             "secrets": applied.secrets,
             "player_prefs": applied.player_prefs,
             "logical_clock": payload.logical_clock,
@@ -8103,7 +8288,10 @@ impl Engine {
         };
         if let Some(d) = index.devices.iter_mut().find(|d| d.id == effective_id) {
             d.name = clean_name.to_string();
-            d.last_sync_at = now_secs;
+            // zero: só escolhendo o aparelho, a TV ainda não aplicou o conteúdo dele
+            if now_secs > 0 {
+                d.last_sync_at = now_secs;
+            }
         } else {
             index.devices.push(account::AccountDevice {
                 id: effective_id.clone(),

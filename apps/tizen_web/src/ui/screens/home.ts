@@ -7,6 +7,7 @@
  * vazio com chamada para adicionar fonte. No Modo leve: sem imagens e sem transições.
  */
 
+import { clampPercent } from '../../core/progress';
 import { yieldToUi } from '../../core/imdb';
 import type { LogicalKey } from '../../input/keys';
 import { episodeTag, type ResumeEntry } from '../../core/resume';
@@ -14,7 +15,8 @@ import type { Item, SourceInfo } from '../../types';
 import { cardOfContinue, cardOfItem, fillCard, resolveContinueItem, type CardData } from '../cards';
 import type { Ctx } from '../ctx';
 import { clear, h, ICONS } from '../dom';
-import { lazyImg, releaseImages } from '../img';
+import { appendCover } from '../cover';
+import { releaseImages } from '../img';
 import { loadingIndicator } from '../loading';
 import { HRail } from '../rail';
 import { profile } from '../perfstate';
@@ -113,7 +115,7 @@ function railItemOfEntry(c: Ctx, e: ResumeEntry): RailItem {
   const card = cardOfContinue(e, item, c.resume);
   const tag = episodeTag(e);
   const title = card.name;
-  const pct = Math.round((e.pos / Math.max(1, e.dur)) * 100) + '%';
+  const pct = clampPercent((e.pos / Math.max(1, e.dur)) * 100) + '%';
   const meta = item
     ? [metaOf(item), tag, tag ? e.name : '', pct].filter(Boolean).join('  ·  ')
     : [tag, tag ? e.name : '', pct].filter(Boolean).join('  ·  ');
@@ -507,7 +509,7 @@ export class HomeScreen extends MainScreen {
       this.heroMeta.appendChild(h('span', { class: 'hero-rating' }, h('b', { class: 'imdb-star', text: '★' }), ` ${it.rating}`));
     }
     this.heroPlot.textContent = it.plot;
-    if (it.art && !this.ctx.isLight()) this.heroBg.appendChild(lazyImg(it.art, 360, 300, 'hero-photo'));
+    appendCover(this.heroBg, this.ctx.isLight() ? '' : it.art, 360, 300, 'hero-photo', it.kind === 'live' ? 'live' : it.kind === 'series' ? 'series' : 'vod');
   }
 
   private activate(): void {

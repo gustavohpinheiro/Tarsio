@@ -55,6 +55,26 @@ class SubtitleQueue {
   free(): void { this.cues = []; }
 }
 
+/**
+ * No casco fino as listas e as senhas moram no núcleo nativo: a senha digitada vai na própria ação e sai do
+ * armazenamento da página.
+ */
+export function thinSourceAction(
+  source: { id: string; secret_ref?: string | null },
+  secrets: Record<string, string>,
+  content?: string
+): { action: Record<string, unknown>; secretsChanged: boolean } {
+  const action: Record<string, unknown> = { type: 'add_source', source };
+  const ref = source.secret_ref || '';
+  const secretsChanged = !!ref && Object.prototype.hasOwnProperty.call(secrets, ref);
+  if (secretsChanged) {
+    action.password = secrets[ref];
+    delete secrets[ref];
+  }
+  if (content !== undefined) action.content = content;
+  return { action, secretsChanged };
+}
+
 /** `EngineApi` cujo método qualquer vira uma chamada à ponte nativa (método ausente no nativo = `undefined`). */
 export function createThinRaw(bridge: ThinBridge): EngineApi {
   (globalThis as unknown as { __thinStats?: typeof stats }).__thinStats = stats;
@@ -64,7 +84,10 @@ export function createThinRaw(bridge: ThinBridge): EngineApi {
       if (prop === 'subtitle_queue') return () => new SubtitleQueue();
       return (...args: unknown[]) => {
         const t0 = performance.now();
-        const value = decode(bridge.call(prop, JSON.stringify(args)));
+        const reply = bridge.call(prop, JSON.stringify(args));
+        // ação recusada pelo nativo: a página mostra o motivo em vez de seguir como se tivesse dado certo
+        if (prop === 'dispatch' && reply.charAt(0) === 'e') throw new Error(reply.slice(1).replace(/^dispatch: /, ''));
+        const value = decode(reply);
         const st = (stats[prop] ??= { n: 0, ms: 0, max: 0 });
         const dt = performance.now() - t0;
         st.n += 1; st.ms += dt; if (dt > st.max) st.max = dt;

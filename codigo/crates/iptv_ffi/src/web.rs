@@ -98,6 +98,7 @@ const GUARDED_METHODS: &[&str] = &[
     "account_session_info",
     "account_session_auth",
     "account_session_update",
+    "account_session_commit",
     "account_session_mark_dirty",
     "account_session_clear",
     "account_tv_create",
@@ -108,6 +109,8 @@ const GUARDED_METHODS: &[&str] = &[
     "account_tv_seal_drawer",
     "account_tv_preview_drawer",
     "account_tv_apply_drawer",
+    "account_deletions_published",
+    "account_deletions_bind",
     "account_tv_rewrap_password",
     "account_tv_rotate_recovery",
     "audio_prefs",
@@ -495,7 +498,8 @@ impl Engine {
             .sources
             .iter()
             .map(|x| json!({"id": x.id, "name": x.name, "kind": x.kind, "url": iptv_core::config_export::redact_url(&x.url).0, "username": x.username,
-                            "user_agent": x.user_agent, "refresh_hours": x.refresh_hours}))
+                            "user_agent": x.user_agent, "refresh_hours": x.refresh_hours,
+                            "url_redacted": iptv_core::config_export::redact_url(&x.url).1}))
             .collect();
         let session = iptv_app::selectors::active_session(&s).map(|se| {
             let live = self.web_lookup(&se.channel.id).is_none_or(|m| m.kind == MediaKind::Live);
@@ -577,27 +581,170 @@ impl Engine {
         })
     }
 
-    /// `dispatch(ação JSON) -> efeitos JSON`. Só as ações que a navegação usa; as demais não fazem nada.
+    /// Canal anterior ou seguinte ao que toca, na mesma ordem e com os mesmos filtros da lista da página
+    /// (categoria aberta, ocultos e bloqueados de fora), com volta nas pontas.
+    fn web_channel_step(&self, delta: i64) -> Option<String> {
+        let current = iptv_app::selectors::active_session(&self.rt.snapshot()).map(|x| x.channel.clone())?;
+        let ids = self.web_zap_order(&lock(&self.web_live_context).clone())?;
+        let position = ids.iter().position(|id| {
+            let (source, raw) = decode_source_id(id);
+            raw == current.id && source.is_none_or(|x| x == current.source_id)
+        })?;
+        let next = (position as i64 + delta).rem_euclid(ids.len() as i64) as usize;
+        Some(ids[next].clone())
+    }
+
+    /// Ids da categoria na ordem da lista. Relidos só quando a lista, o perfil, os ocultos ou o bloqueio mudam:
+    /// com dezenas de milhares de canais, ler tudo a cada toque é visível.
+    fn web_zap_order(&self, category: &str) -> Option<Arc<Vec<String>>> {
+        let signature = self.web_signature(&self.web_sources());
+        let ratings_rev = self.rt.read(|st| st.ratings_revision());
+        let key = format!(
+            "{signature}|{}|{}|{}|{}|{category}",
+            self.profile_id(),
+            self.access_revision(),
+            self.web_session_unlocked(),
+            self.web_ready_for(&signature, ratings_rev).is_some(),
+        );
+        if let Some((_, ids)) = lock(&self.web_versions).zap.as_ref().filter(|(k, _)| *k == key) {
+            return Some(ids.clone());
+        }
+        let mut ids: Vec<String> = Vec::new();
+        let mut cursor = Value::Null;
+        loop {
+            let args = [json!("live"), json!(category), json!(ids.len()), json!(500), cursor];
+            let page: Value = serde_json::from_str(&self.web_page(&args, false).ok()?).ok()?;
+            let items = page["items"].as_array()?;
+            ids.extend(items.iter().filter_map(|i| i["id"].as_str().map(str::to_string)));
+            cursor = page["next"].clone();
+            if items.is_empty() || ids.len() >= page["total"].as_u64().unwrap_or(0) as usize {
+                break;
+            }
+        }
+        let ids = Arc::new(ids);
+        lock(&self.web_versions).zap = Some((key, ids.clone()));
+        Some(ids)
+    }
+
+    /// Cadastro ou edição de lista vindos da página: a senha vai para o cofre e o arquivo para o disco do app.
+    fn web_add_source(&self, v: &Value) -> Result<(), String> {
+        if !self.web_sensitive_allowed() || self.require_adult().is_err() {
+            return Err("PIN necessário".into());
+        }
+        let mut source: iptv_core::model::Source =
+            serde_json::from_value(v["source"].clone()).map_err(|e| format!("fonte inválida: {e}"))?;
+        if source.id.is_empty() || !source.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+            return Err("fonte inválida: id".into());
+        }
+        let existing = self.source_of(&source.id);
+        if let Some(old) = &existing {
+            // a página só conhece o endereço sem segredos: devolvido igual, vale o guardado
+            if source.url == iptv_core::config_export::redact_url(&old.url).0 || source.kind == SourceKind::M3uFile {
+                source.url.clone_from(&old.url);
+            }
+        }
+        if matches!(source.kind, SourceKind::M3uUrl | SourceKind::Xtream) && !url::is_http(&source.url) {
+            return Err("informe uma URL http(s)".into());
+        }
+        // A chave do cofre é sempre a da própria lista: a página não escolhe qual segredo vai ao provedor.
+        let key = iptv_core::secrets::secret_key_for_source(&source.id);
+        source.secret_ref = (source.kind == SourceKind::Xtream).then(|| key.clone());
+        if let Some(password) = v["password"].as_str().filter(|p| !p.is_empty() && source.kind == SourceKind::Xtream) {
+            self.rt.secrets().set(&key, password).map_err(|e| e.to_string())?;
+        }
+        self.forget_web_caches();
+        if let Some(content) = v["content"].as_str().filter(|_| source.kind == SourceKind::M3uFile) {
+            return self.import_m3u_file(source, content.as_bytes()).map_err(web_err);
+        }
+        self.register_source(source);
+        Ok(())
+    }
+
+    /// `dispatch(ação JSON) -> efeitos JSON`. Ação que o nativo não conhece é erro: nada é ignorado em silêncio.
     fn web_action(&self, action: &str) -> Result<String, String> {
         let v: Value = serde_json::from_str(action).map_err(|e| format!("JSON: {e}"))?;
         let ty = v["type"].as_str().ok_or("ação sem `type`")?;
         let text = |k: &str| v[k].as_str().unwrap_or_default();
         let mut effects: Vec<Value> = Vec::new();
         let act = match ty {
-            "key" => Some(Action::Key(parse_key(text("key")).ok_or("tecla desconhecida")?)),
+            "key" => {
+                let key = parse_key(text("key")).ok_or("tecla desconhecida")?;
+                let delta = match key {
+                    iptv_app::keys::Key::ChUp => 1,
+                    iptv_app::keys::Key::ChDown => -1,
+                    _ => 0,
+                };
+                if delta != 0 && self.rt.snapshot().screen == Screen::Player {
+                    return match self.web_channel_step(delta) {
+                        Some(id) => self.web_action(&json!({"type": "play_item", "id": id}).to_string()),
+                        None => Ok("[]".into()),
+                    };
+                }
+                Some(Action::Key(key))
+            }
+            "add_source" => {
+                self.web_add_source(&v)?;
+                None
+            }
+            // só o intervalo de atualização é editado assim pela página
+            "sources_loaded" => {
+                if !self.web_sensitive_allowed() { return Err("PIN necessário".into()); }
+                let mut sources = self.rt.snapshot().sources.clone();
+                for given in v["sources"].as_array().map_or(&[][..], Vec::as_slice) {
+                    if let Some(source) = sources.iter_mut().find(|x| given["id"] == x.id.as_str()) {
+                        source.refresh_hours = given["refresh_hours"].as_u64().map(|h| h as u32);
+                    }
+                }
+                self.rt.save_sources(sources);
+                None
+            }
+            "set_settings" => {
+                let mut current = serde_json::to_value(&self.rt.snapshot().settings).map_err(|e| e.to_string())?;
+                if let Some(patch) = v["patch"].as_object() {
+                    for (name, value) in patch {
+                        match (name.as_str(), value.as_object()) {
+                            ("playback", Some(playback)) => {
+                                for (key, inner) in playback {
+                                    current["playback"][key] = inner.clone();
+                                }
+                            }
+                            _ => current[name] = value.clone(),
+                        }
+                    }
+                }
+                let next: iptv_app::settings::Settings =
+                    serde_json::from_value(current).map_err(|e| format!("configurações inválidas: {e}"))?;
+                // liberar um servidor sem HTTPS mexe na proteção: os ajustes comuns seguem livres
+                if next.allowed_cleartext_hosts != self.rt.snapshot().settings.allowed_cleartext_hosts && !self.web_sensitive_allowed() {
+                    return Err("PIN necessário".into());
+                }
+                self.rt.update_settings(|settings| *settings = next.clone());
+                effects.push(json!({"type": "persist_settings", "settings": next}));
+                None
+            }
+            // o nativo é o dono das configurações e da carga das listas: nada a fazer com o aviso da página
+            "settings_loaded" | "source_fetch_failed" | "playlist_parsed" => None,
+            "set_search_query" => Some(Action::SetSearchQuery(text("query").to_string())),
+            "next_page" => Some(Action::NextPage),
+            "prev_page" => Some(Action::PrevPage),
+            "playback_failed" => Some(Action::PlaybackFailed { session: iptv_app::sessions::SessionId(v["session"].as_u64().unwrap_or(0) as u32) }),
             "navigate" => Some(Action::Navigate(parse_screen(text("screen")).ok_or("tela desconhecida")?)),
             "onboarding_next" => Some(Action::OnboardingNext),
             "onboarding_back" => Some(Action::OnboardingBack),
             "onboarding_skip" => Some(Action::OnboardingSkip),
             "set_light_mode" => Some(Action::SetLightMode(v["on"].as_bool().unwrap_or(false))),
             "set_language" => Lang::parse(text("lang")).map(Action::SetLanguage),
+            // a página manda `id`, como no núcleo wasm
             "refresh_source" => {
                 self.forget_web_caches();
-                Some(Action::RefreshSource(text("source_id").to_string()))
+                Some(Action::RefreshSource(v["id"].as_str().unwrap_or_else(|| text("source_id")).to_string()))
             }
             "remove_source" => {
-                self.forget_web_source(text("source_id"));
-                Some(Action::RemoveSource(text("source_id").to_string()))
+                if !self.web_sensitive_allowed() { return Err("PIN necessário".into()); }
+                let id = v["id"].as_str().unwrap_or_else(|| text("source_id")).to_string();
+                self.record_source_deletion(&id).map_err(web_err)?;
+                self.forget_web_source(&id);
+                Some(Action::RemoveSource(id))
             }
             "tick" => Some(Action::Tick { now_ms: v["now_ms"].as_i64().unwrap_or(0) }),
             // importação de configuração (fontes sem senha, preferências e áudio por perfil)
@@ -637,7 +784,7 @@ impl Engine {
                 }
                 None
             }
-            _ => None,
+            other => return Err(format!("ação desconhecida: {other}")),
         };
         if let Some(a) = act {
             self.rt.dispatch(a);
@@ -1375,6 +1522,10 @@ impl Engine {
             // ---- estado reativo
             "snapshot_json" => s(self.web_snapshot().to_string()),
             "dispatch" => s(self.web_action(&arg_str(a, 0))?),
+            "set_live_context" => {
+                *lock(&self.web_live_context) = arg_str(a, 0);
+                undef()
+            }
             "t" => s(i18n::t(self.rt.snapshot().settings.language, &arg_str(a, 0))),
             "profiles" => {
                 let active = self.rt.snapshot().profile.id.clone();
@@ -1519,7 +1670,6 @@ impl Engine {
                     iptv_core::account::ConflictResolution::PushLocal => "push_local",
                     iptv_core::account::ConflictResolution::RemoteChangedNeedsConfirmation => "remote_changed_needs_confirmation",
                     iptv_core::account::ConflictResolution::RemoteWinsLocalDiscarded => "remote_wins_local_discarded",
-                    iptv_core::account::ConflictResolution::LocalWinsPush => "local_wins_push",
                 };
                 s(label)
             }
@@ -1536,6 +1686,10 @@ impl Engine {
                 self.account_session_update_json(&arg_str(a, 0), &arg_str(a, 1)).map_err(web_err)?;
                 undef()
             }
+            "account_session_commit" => {
+                self.account_session_commit(&arg_str(a, 0)).map_err(web_err)?;
+                undef()
+            }
             "account_session_mark_dirty" => {
                 self.account_session_mark_dirty(arg_bool(a, 0)).map_err(web_err)?;
                 undef()
@@ -1548,7 +1702,13 @@ impl Engine {
             "account_seal_index" => s(self.account_seal_index_json(&arg_str(a, 0), &arg_str(a, 2), &arg_str(a, 3)).map_err(web_err)?),
             "account_tv_seal_drawer" => s(self.account_tv_seal_drawer_json(&arg_str(a, 5), arg_f64(a, 3) as u64, arg_f64(a, 4) as i64, &arg_str(a, 7)).map_err(web_err)?),
             "account_tv_preview_drawer" => s(self.account_tv_preview_drawer_json(&arg_str(a, 1), &arg_str(a, 2), &arg_str(a, 3)).map_err(web_err)?),
-            "account_tv_apply_drawer" => s(self.account_tv_apply_drawer_json(&arg_str(a, 1), &arg_str(a, 2), &arg_str(a, 3)).map_err(web_err)?),
+            "account_tv_apply_drawer" => s(self.account_tv_apply_drawer_json(&arg_str(a, 1), &arg_str(a, 2), &arg_str(a, 3), &arg_str(a, 4)).map_err(web_err)?),
+            // o registro nativo se liga sozinho ao aparelho guardado no cofre
+            "account_deletions_bind" => undef(),
+            "account_deletions_published" => {
+                self.account_deletions_published().map_err(web_err)?;
+                undef()
+            }
             "account_tv_rewrap_password" => s(self.account_tv_rewrap_password_json(&arg_str(a, 0), &arg_str(a, 2), &arg_str(a, 3), &arg_str(a, 4)).map_err(web_err)?),
             "account_tv_rotate_recovery" => s(self.account_tv_rotate_recovery_json(&arg_str(a, 0), &arg_str(a, 2)).map_err(web_err)?),
             "set_profile_pin" => {
