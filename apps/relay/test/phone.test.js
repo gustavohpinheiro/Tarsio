@@ -7,7 +7,7 @@ import { SecureChannel, base64url, randomBytes, derivePairSecret, deriveEntryTok
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.resetModules(); });
 
-async function load(language = 'en', { languages, choice, upload = false, hash = true } = {}) {
+async function load(language = 'en', { languages, choice, upload = false, hash = true, stored } = {}) {
   vi.stubGlobal('crypto', webcrypto);
   const seed = randomBytes(32), room = base64url(randomBytes(24));
   const page = new URL('https://relay.example/' + (hash ? '#room=' + room + '&key=' + base64url(seed) + (upload ? '&file=1' : '') : ''));
@@ -25,6 +25,7 @@ async function load(language = 'en', { languages, choice, upload = false, hash =
   const documentStub = { hidden: false, documentElement: {}, getElementById: element, querySelectorAll: query, addEventListener() {} };
   vi.stubGlobal('navigator', { language, languages });
   if (choice) saved.set('tarsio.lang.choice', choice);
+  if (stored) saved.set('tarsio.relay.pair.v1', stored);
   vi.stubGlobal('location', page);
   vi.stubGlobal('history', { replaceState: vi.fn() });
   vi.stubGlobal('document', documentStub);
@@ -318,4 +319,24 @@ it('clears the account password once the TV got it', async () => {
   const tv = await ctx.tv();
   for (const frame of await tv.encrypt({ type: 'ack', of: 'account', ok: true })) ctx.sockets[0].onmessage({ data: frame });
   await vi.waitFor(() => expect(ctx.element('accPass').value).toBe(''));
+});
+
+it('opens on the playlist view and keeps the remote first after a playlist was accepted', async () => {
+  const ctx = await load();
+  await open(ctx);
+  expect(ctx.element('listPane').hidden).toBe(false);
+  expect(ctx.element('remotePane').hidden).toBe(true);
+  expect(ctx.element('views').hidden).toBe(false);
+  ctx.element('viewRemote').onclick();
+  expect(ctx.element('remotePane').hidden).toBe(false);
+  expect(ctx.element('listPane').hidden).toBe(true);
+  const tv = await ctx.tv();
+  for (const frame of await tv.encrypt({ type: 'ack', of: 'source', ok: true })) ctx.sockets[0].onmessage({ data: frame });
+  await vi.waitFor(() => expect(JSON.parse(ctx.saved.get('tarsio.relay.pair.v1')).listSent).toBe(true));
+  const stored = ctx.saved.get('tarsio.relay.pair.v1');
+  vi.resetModules();
+  const again = await load('en', { hash: false, stored });
+  await vi.waitFor(() => expect(again.sockets.length).toBe(1));
+  expect(again.element('remotePane').hidden).toBe(false);
+  expect(again.element('listPane').hidden).toBe(true);
 });
