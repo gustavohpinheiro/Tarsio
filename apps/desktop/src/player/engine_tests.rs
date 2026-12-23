@@ -174,13 +174,25 @@ fn libmpv() -> PathBuf {
 
 const SILENT: [(&str, &str); 2] = [("vo", "null"), ("ao", "null")];
 
+struct Outcome {
+    video: bool,
+    audio_tracks: usize,
+    messages: String,
+}
+
 /// Opens `url` with the application options plus `extra`; returns whether video was decoded and the
 /// messages libmpv logged.
 fn try_open(url: &str, extra: &[(&'static str, String)]) -> (bool, String) {
+    let outcome = inspect(url, false, extra);
+    (outcome.video, outcome.messages)
+}
+
+/// Opens `url` as the player would (`live` picks FFmpeg's HTTP, otherwise libcurl) plus `extra`.
+fn inspect(url: &str, live: bool, extra: &[(&'static str, String)]) -> Outcome {
     let mut settings = options(None);
     settings.extend(SILENT.map(|(name, value)| (name, value.to_string())));
     let mpv = Mpv::open(&mpv::library_candidates(&libmpv()), &settings).expect("libmpv");
-    for (name, value) in stream_settings(url, false) {
+    for (name, value) in stream_settings(url, live) {
         mpv.set(name, &value);
     }
     for (name, value) in extra {
@@ -205,7 +217,11 @@ fn try_open(url: &str, extra: &[(&'static str, String)]) -> (bool, String) {
             messages.push_str(&(line + "\n"));
         }
     }
-    (video, messages)
+    let audio_tracks = page_tracks(&mpv.get("track-list").unwrap_or_default())
+        .iter()
+        .filter(|track| track["kind"] == "audio")
+        .count();
+    Outcome { video, audio_tracks, messages }
 }
 
 /// `file:` plus the plain path, the form FFmpeg opens on every system (also `//server/share`).
@@ -558,5 +574,123 @@ fn hls_renditions_and_variants_use_at_most_two_transfers() {
             ("/master.m3u8", master.as_bytes().to_vec()),
         ]);
         assert!(connections("master.m3u8", files, false, 7).1 <= 2);
+    }
+}
+
+/// A folder with a secret for a hostile stream to reach for, removed at the end.
+struct Secret(PathBuf);
+
+impl Secret {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("tarsio-secret-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        Self(dir)
+    }
+
+    fn file(&self, name: &str, content: &[u8]) -> String {
+        let path = self.0.join(name);
+        std::fs::write(&path, content).expect("write");
+        file_url(&path)
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const SHARE: &str = "file://tarsio-test.invalid/share/secret";
+
+/// What the control allows on top of the application list: the local file.
+fn with_file(url: &str) -> [(&'static str, String); 1] {
+    let allowed = whitelist_option(url).replace("%30%http", "%35%file,http");
+    [("demuxer-lavf-o", allowed)]
+}
+
+#[test]
+fn a_redirect_cannot_lead_to_a_local_file_or_share() {
+    let _turn = alone();
+    let secret = Secret::new("redirect");
+    let local = secret.file("secret.ts", CLIP);
+    for target in [local.as_str(), SHARE] {
+        let redirect = format!("REDIRECT {target}").into_bytes();
+        // the stream itself, and a segment of a playlist
+        for (path, files) in [
+            ("/moved.ts", vec![("/moved.ts", redirect.clone())]),
+            ("/list.m3u8", vec![("/list.m3u8", hls("moved.ts")), ("/moved.ts", redirect.clone())]),
+        ] {
+            for live in [false, true] {
+                let server = serve(files.clone(), false);
+                let outcome = inspect(&format!("{}{path}", server.base), live, &[]);
+                assert!(!outcome.video && outcome.audio_tracks == 0, "{path} -> {target}, live={live}");
+                assert!(lock(&server.log).paths.iter().any(|p| p == "/moved.ts"), "the redirect was never asked for");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_playlist_key_cannot_be_read_from_a_local_file_or_share() {
+    let _turn = alone();
+    // the clip, encrypted with AES-128 under the key 00..0f and a zero vector
+    let encrypted = include_bytes!("../../tests/fixtures/clip-aes128.m2t").to_vec();
+    let key: Vec<u8> = (0..16).collect();
+    let secret = Secret::new("key");
+    // named like media: the HLS demuxer refuses other extensions before it looks at the protocol
+    let local = secret.file("key.ts", &key);
+    let list = |uri: &str| {
+        format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:8\n#EXT-X-KEY:METHOD=AES-128,URI=\"{uri}\",IV=0x{:032x}\n\
+             #EXTINF:8,\nenc.ts\n#EXT-X-ENDLIST\n",
+            0
+        )
+        .into_bytes()
+    };
+    let serve_list = |uri: &str| serve(vec![("/k.m3u8", list(uri)), ("/enc.ts", encrypted.clone())], false);
+
+    let server = serve_list(&local);
+    let url = format!("{}/k.m3u8", server.base);
+    let control = inspect(&url, false, &with_file(&url));
+    assert!(control.video, "the control must decrypt with the local key: {}", control.messages);
+    for uri in [local.as_str(), &format!("{SHARE}.ts")] {
+        for live in [false, true] {
+            let server = serve_list(uri);
+            let outcome = inspect(&format!("{}/k.m3u8", server.base), live, &[]);
+            assert!(!outcome.video, "{uri} live={live}");
+            assert!(outcome.messages.contains("not on whitelist"), "{uri} live={live}: {}", outcome.messages);
+        }
+    }
+}
+
+#[test]
+fn an_audio_rendition_cannot_be_a_local_file_or_share() {
+    let _turn = alone();
+    let secret = Secret::new("media");
+    let clip = secret.file("secret.ts", CLIP);
+    let local = secret.file("audio.m3u8", &hls(&clip));
+    let master = |uri: &str| {
+        format!(
+            "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"x\",DEFAULT=YES,URI=\"{uri}\"\n\
+             #EXT-X-STREAM-INF:BANDWIDTH=1000,AUDIO=\"a\"\nv.m3u8\n"
+        )
+        .into_bytes()
+    };
+    let serve_master = |uri: &str| {
+        serve(vec![("/m.m3u8", master(uri)), ("/v.m3u8", hls("v.ts")), ("/v.ts", CLIP.to_vec())], false)
+    };
+
+    let server = serve_master(&local);
+    let url = format!("{}/m.m3u8", server.base);
+    let control = inspect(&url, false, &with_file(&url));
+    assert_eq!(control.audio_tracks, 2, "the control must load the local rendition: {}", control.messages);
+    // with an extension the HLS demuxer accepts, so that it gets as far as the protocol check
+    for uri in [local.as_str(), &format!("{SHARE}.m3u8")] {
+        for live in [false, true] {
+            let server = serve_master(uri);
+            let outcome = inspect(&format!("{}/m.m3u8", server.base), live, &[]);
+            assert!(outcome.audio_tracks < 2, "{uri} live={live}: {}", outcome.messages);
+            assert!(outcome.messages.contains("not on whitelist"), "{uri} live={live}: {}", outcome.messages);
+        }
     }
 }
