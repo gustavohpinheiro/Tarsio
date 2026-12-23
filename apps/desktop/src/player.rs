@@ -64,6 +64,8 @@ struct Choices {
     paused: Option<bool>,
     speed: Option<f64>,
     filter: Option<String>,
+    /// Seconds.
+    seek: Option<f64>,
     /// Track picks made before the file (and so its track list) was there: (kind, page index).
     tracks: Vec<(String, f64)>,
 }
@@ -144,6 +146,10 @@ fn wait_idle(mpv: &Mpv, limit: Duration) -> bool {
         std::thread::sleep(Duration::from_millis(20));
     }
     true
+}
+
+fn seek_to(mpv: &Mpv, seconds: f64) {
+    let _ = mpv.command(&["seek", &format!("{seconds:.3}"), "absolute"]);
 }
 
 fn apply_track(mpv: &Mpv, kind: &str, index: f64) {
@@ -313,12 +319,7 @@ impl Player {
             "playerPlay" => self.pause(false),
             "playerPause" => self.pause(true),
             "playerStop" | "playerSuspend" => self.stop(),
-            "playerSeek" => {
-                let seconds = format!("{:.3}", number(0).max(0.0) / 1000.0);
-                self.with(|mpv| {
-                    let _ = mpv.command(&["seek", &seconds, "absolute"]);
-                });
-            }
+            "playerSeek" => self.seek(number(0).max(0.0) / 1000.0),
             "playerRect" => self.stage.set_video_rect(number(0), number(1), number(2), number(3), number(4)),
             "playerSelectTrack" => self.select_track(text(0), number(1)),
             "playerAudio" => {
@@ -440,6 +441,7 @@ impl Player {
             return Ok(());
         }
         self.configure(&mpv, options, live, &session.choices);
+        session.choices.seek = None;
         for (name, value) in stream_settings(address, live) {
             mpv.set(name, &value);
         }
@@ -447,6 +449,16 @@ impl Player {
         session.entry = mpv.number("playlist/0/id").unwrap_or(0.0) as i64;
         session.fallback = variant.map(|_| url.to_string());
         Ok(())
+    }
+
+    fn seek(&self, seconds: f64) {
+        let mut session = lock(&self.session);
+        if session.loaded {
+            self.with(|mpv| seek_to(mpv, seconds));
+        } else {
+            // the file is not there to be sought yet
+            session.choices.seek = Some(seconds);
+        }
     }
 
     fn pause(&self, paused: bool) {
@@ -457,7 +469,7 @@ impl Player {
 
     fn configure(&self, mpv: &Mpv, options: &Value, live: bool, choices: &Choices) {
         mpv.set("user-agent", user_agent(options));
-        let start = options["startMs"].as_f64().unwrap_or(0.0) / 1000.0;
+        let start = choices.seek.unwrap_or_else(|| options["startMs"].as_f64().unwrap_or(0.0) / 1000.0);
         mpv.set("start", &if start > 0.0 { format!("{start:.3}") } else { "none".into() });
         let paused = choices.paused.unwrap_or_else(|| options["startPaused"].as_bool().unwrap_or(false));
         mpv.set("pause", if paused { "yes" } else { "no" });
@@ -608,6 +620,9 @@ impl EventLoop {
                 Event::Log(line) => session.http_error = http_status(&line).or(session.http_error),
                 Event::FileLoaded if started == session.entry => {
                     session.loaded = true;
+                    if let Some(seconds) = session.choices.seek.take() {
+                        seek_to(&self.mpv, seconds);
+                    }
                     for (kind, index) in std::mem::take(&mut session.choices.tracks) {
                         apply_track(&self.mpv, &kind, index);
                     }

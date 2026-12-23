@@ -1103,3 +1103,22 @@ fn nothing_is_open_in_mpv_when_the_master_is_downloaded() {
     assert!(seen.len() >= 6, "{seen:?}");
     assert!(seen.iter().all(Option::is_none), "mpv still had a file open: {seen:?}");
 }
+
+#[test]
+fn a_seek_asked_for_while_the_master_downloads_is_applied() {
+    let _turn = alone();
+    let master = format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n# {}\n", "x".repeat(100 * 1024));
+    let mut files = segments(vec![("/v.m3u8", media_playlist(&["/s0.ts"], false))]);
+    files.push(("/master.m3u8", master.into_bytes()));
+    let server = serve(files, true);
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/master.m3u8", server.base), false);
+    std::thread::sleep(Duration::from_millis(400));
+    player.call("playerSeek", &[json!(5000)]);
+    player.call("playerPause", &[]);
+    assert!(wait_for(&events, state("paused")), "{:?}", lock(&events));
+    std::thread::sleep(Duration::from_millis(500));
+    let position = player.current().expect("engine").number("time-pos").unwrap_or(0.0);
+    assert!(position >= 4.5, "the seek was lost: at {position} s");
+    player.shutdown();
+}
