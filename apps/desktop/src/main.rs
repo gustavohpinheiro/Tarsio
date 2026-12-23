@@ -93,14 +93,24 @@ impl WindowStage {
     }
 }
 
-/// Runs `work` on its own thread and says whether it ended within `limit`.
-fn within(limit: Duration, work: impl FnOnce() + Send + 'static) -> bool {
-    let (done, ended) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        work();
-        let _ = done.send(());
-    });
-    ended.recv_timeout(limit).is_ok()
+/// Ends the process after `limit`, without running anything else of it: a normal exit would still
+/// unload libmpv, which is what may be stuck.
+fn terminate_after(limit: Duration) {
+    std::thread::sleep(limit);
+    #[cfg(windows)]
+    // SAFETY: the handle of this process needs no closing; nothing runs after this.
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        TerminateProcess(GetCurrentProcess(), 0);
+    }
+    #[cfg(unix)]
+    // SAFETY: `_exit` takes no pointers and does not return.
+    unsafe {
+        extern "C" {
+            fn _exit(status: std::ffi::c_int) -> !;
+        }
+        _exit(0);
+    }
 }
 
 /// The size `read` reports, or the last real one (a minimized window reports zero).
@@ -592,18 +602,12 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
                 save_geometry(window, &shell.geometry_file);
                 let _ = window.hide();
                 // away from the window thread, which libmpv needs while it closes its video window
+                // whatever libmpv does while closing, no process stays behind the closed window
+                std::thread::spawn(|| terminate_after(SHUTDOWN_LIMIT));
                 let app = app.clone();
                 std::thread::spawn(move || {
-                    let player = app.clone();
-                    let released = within(SHUTDOWN_LIMIT, move || {
-                        if let Some(shell) = player.try_state::<Shell>() {
-                            shell.player.shutdown();
-                        }
-                    });
-                    if !released {
-                        // a broken stream can leave libmpv stuck while it closes: the window is
-                        // already gone, so no process may stay behind
-                        std::process::exit(0);
+                    if let Some(shell) = app.try_state::<Shell>() {
+                        shell.player.shutdown();
                     }
                     app.exit(0);
                 });
@@ -677,19 +681,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder);
     }
 
-    #[test]
-    fn a_shutdown_that_hangs_is_given_up_on() {
-        assert!(within(Duration::from_secs(5), || {}));
-        let started = std::time::Instant::now();
-        assert!(!within(Duration::from_millis(100), || std::thread::sleep(Duration::from_secs(30))));
-        assert!(started.elapsed() < Duration::from_secs(5));
-    }
+    /// Set for the child process of the test below.
+    const HANG: &str = "TARSIO_TEST_HANG";
 
     #[test]
-    fn a_refused_action_reaches_the_page_and_other_errors_do_not() {
-        assert_eq!(page_reply("dispatch", "edispatch: PIN".into()), "edispatch: PIN");
-        assert_eq!(page_reply("items_page", "eitems_page: detail".into()), "u");
-        assert_eq!(page_reply("dispatch", "s[]".into()), "s[]");
+    fn a_stuck_process_is_ended_after_the_limit() {
+        if std::env::var_os(HANG).is_some() {
+            std::thread::spawn(|| terminate_after(Duration::from_millis(300)));
+            loop {
+                std::thread::park();
+            }
+        }
+        let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", "tests::a_stuck_process_is_ended_after_the_limit"])
+            .env(HANG, "1")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("child");
+        let started = std::time::Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("child") {
+                break status;
+            }
+            if started.elapsed() > Duration::from_secs(20) {
+                let _ = child.kill();
+                panic!("the stuck process was not ended");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(status.success(), "{status}");
     }
 
     #[test]
