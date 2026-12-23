@@ -4179,7 +4179,7 @@ impl Engine {
         dp: &account::DrawerProfile,
     ) -> Res<Option<i64>> {
         if let Some(gid) = dp.gid.as_deref() {
-            let alias = ledger.aliases.get(gid);
+            let alias = ledger.alias_of(gid);
             for p in existing {
                 if self.profile_gid(p.id)? == gid || alias == Some(&p.id.to_string()) {
                     return Ok(Some(p.id));

@@ -7601,7 +7601,7 @@ impl Engine {
     fn find_drawer_profile_index(&self, dp: &account::DrawerProfile) -> Option<usize> {
         let name = dp.name.trim();
         if let Some(gid) = dp.gid.as_deref() {
-            let alias = self.user.account_deletions.aliases.get(gid);
+            let alias = self.user.account_deletions.alias_of(gid);
             if let Some(found) = self.user.profiles.iter().position(|p| p.gid.as_deref() == Some(gid) || alias == Some(&p.id)) {
                 return Some(found);
             }

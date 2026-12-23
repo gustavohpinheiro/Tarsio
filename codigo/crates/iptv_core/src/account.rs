@@ -14,7 +14,7 @@
 //!   recuperação de 128 bits). Troca de senha e recuperação reembrulham apenas a DEK; os blobs de dados
 //!   não são cifrados de novo.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD};
@@ -747,6 +747,10 @@ fn limit_undo_copies(marks: &mut [DrawerDeletion], budget: usize) {
     }
 }
 
+fn alias_in<'a>(aliases: &'a [(String, String)], key: &str) -> Option<&'a String> {
+    aliases.iter().find(|(other, _)| other == key).map(|(_, local)| local)
+}
+
 /// O que a TV guarda sobre uma exclusão.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LedgerEntry {
@@ -779,8 +783,9 @@ pub struct DeletionLedger {
     /// Id do aparelho na conta; vazio sem conta conectada (nada é registrado).
     pub owner: String,
     pub entries: Vec<LedgerEntry>,
-    /// Id que o item tem na gaveta -> id dado por este aparelho (só gavetas sem identidade global).
-    pub aliases: BTreeMap<String, String>,
+    /// Outro nome que um perfil tem na conta (id de gaveta antiga ou identidade que não ficou) -> id dado por este
+    /// aparelho. Em ordem de chegada, para o teto descartar o mais antigo.
+    pub aliases: Vec<(String, String)>,
     /// Marcas já respondidas aqui (tipo, identidade, data): não são perguntadas nem aplicadas de novo.
     pub resolved: Vec<(DeletionKind, String, i64)>,
 }
@@ -882,11 +887,11 @@ impl DeletionLedger {
             DeletionKind::Source => ctx.has(mark.kind, &mark.id).then(|| mark.id.clone()),
             DeletionKind::Profile => {
                 if let Some(gid) = mark.gid.as_deref() {
-                    let known = self.aliases.get(gid);
+                    let known = self.alias_of(gid);
                     return ctx.profiles.iter().find(|p| p.gid == gid || known == Some(&p.id)).map(|p| p.id.clone());
                 }
                 // gaveta antiga: o apelido vale mais que o id, e o nome tem de ser o mesmo
-                let id = self.aliases.get(&mark.id).map_or(mark.id.as_str(), String::as_str);
+                let id = self.alias_of(&mark.id).map_or(mark.id.as_str(), String::as_str);
                 ctx.profiles.iter().find(|p| p.id == id && same_name(&p.name, &mark.name)).map(|p| p.id.clone())
             }
         }
@@ -895,27 +900,38 @@ impl DeletionLedger {
     pub fn alias(&mut self, drawer_id: &str, local_id: &str) {
         // "default" é o principal de toda TV: nunca é apelido de outro perfil
         if !drawer_id.is_empty() && drawer_id != "default" && drawer_id != local_id {
-            self.aliases.insert(drawer_id.to_string(), local_id.to_string());
-            while self.aliases.len() > MAX_DELETIONS {
-                self.aliases.pop_first();
-            }
+            self.aliases.retain(|(other, _)| other != drawer_id);
+            self.aliases.push((drawer_id.to_string(), local_id.to_string()));
+            let excess = self.aliases.len().saturating_sub(MAX_DELETIONS);
+            self.aliases.drain(..excess);
         }
     }
 
     /// Dois aparelhos podem ter dado identidades diferentes ao mesmo perfil. Fica sempre a menor (assim uma TV nunca
-    /// desfaz a troca da outra) e a outra continua valendo aqui, para achar o que a conta disser com ela.
+    /// desfaz a troca da outra) e a outra continua valendo aqui, para achar o que a conta disser com ela. O que está
+    /// registrado sobre o perfil passa para a que fica.
     pub fn unify_gid(&mut self, local_id: &str, local: &str, incoming: &str) -> String {
         let (keep, other) = if incoming < local { (incoming, local) } else { (local, incoming) };
         if keep != other {
+            // as duas apontam para o perfil: a conta pode usar qualquer uma, na marca ou no item
             self.alias(other, local_id);
+            self.alias(keep, local_id);
+        }
+        for e in self.entries.iter_mut().filter(|e| e.kind == DeletionKind::Profile && e.id == local_id) {
+            e.gid = Some(keep.to_string());
         }
         keep.to_string()
     }
 
     /// O perfil que veio na gaveta é este perfil daqui?
+    /// Id local conhecido por este outro nome, se houver.
+    pub fn alias_of(&self, other: &str) -> Option<&String> {
+        alias_in(&self.aliases, other)
+    }
+
     pub fn is_local_profile(&self, view: &LocalProfileView, p: &DrawerProfile) -> bool {
         same_profile((&view.id, Some(&view.gid), &view.name), (&p.id, p.gid.as_deref(), &p.name))
-            || p.gid.as_ref().and_then(|g| self.aliases.get(g)) == Some(&view.id)
+            || p.gid.as_ref().and_then(|g| self.alias_of(g)) == Some(&view.id)
     }
 
     fn is_resolved(&self, mark: &DrawerDeletion) -> bool {
@@ -986,14 +1002,14 @@ impl DeletionLedger {
     }
 
     pub fn blocks_profile(&self, p: &DrawerProfile) -> bool {
-        let local = self.aliases.get(&p.id).map(String::as_str);
+        let local = self.alias_of(&p.id).map(String::as_str);
         self.entries.iter().any(|e| {
             let id = if local == Some(e.id.as_str()) { e.id.as_str() } else { p.id.as_str() };
             e.kind == DeletionKind::Profile
                 && !e.pending
                 && !e.published
                 && (same_profile((&e.id, e.gid.as_deref(), &e.name), (id, p.gid.as_deref(), &p.name))
-                    || p.gid.as_ref().and_then(|g| self.aliases.get(g)) == Some(&e.id))
+                    || p.gid.as_ref().and_then(|g| self.alias_of(g)) == Some(&e.id))
         })
     }
 
@@ -1007,10 +1023,17 @@ impl DeletionLedger {
     /// mesmo nome não é apagado pela marca do antigo e item de volta sem marca é exclusão desfeita.
     pub fn reconcile(&mut self, payload: &mut DrawerPayload) {
         let profiles = &payload.profiles;
+        // duas identidades que o mesmo perfil daqui já teve não são um perfil recriado
+        let linked = |a: Option<&str>, b: Option<&str>| {
+            let local = |g: Option<&str>| g.and_then(|g| self.alias_of(g));
+            local(a).is_some() && local(a) == local(b)
+        };
         payload.deletions.retain(|m| {
             !self.is_resolved(m)
                 && (m.kind != DeletionKind::Profile
-                    || !profiles.iter().any(|p| !m.matches_profile(p) && same_name(&p.name, &m.name)))
+                    || !profiles.iter().any(|p| {
+                        !m.matches_profile(p) && !linked(m.gid.as_deref(), p.gid.as_deref()) && same_name(&p.name, &m.name)
+                    }))
         });
         let aliases = &self.aliases;
         self.entries.retain(|e| {
@@ -1022,17 +1045,23 @@ impl DeletionLedger {
                     !payload.deletions.iter().any(|m| m.matches_source(&e.id))
                         && payload.config.sources.iter().any(|s| s.id == e.id)
                 }
-                DeletionKind::Profile => payload.profiles.iter().any(|p| {
-                    let same = match (e.gid.as_deref(), p.gid.as_deref()) {
-                        (Some(a), Some(b)) => a == b || aliases.get(b) == Some(&e.id),
-                        _ => {
-                            let id = aliases.get(&p.id).unwrap_or(&p.id);
-                            *id == e.id && same_name(&p.name, &e.name)
-                        }
+                DeletionKind::Profile => {
+                    // o perfil é conhecido pela identidade que ficou e pelas outras que já teve aqui
+                    let known = |gid: Option<&str>| {
+                        gid.is_some_and(|g| e.gid.as_deref() == Some(g) || alias_in(aliases, g) == Some(&e.id))
                     };
-                    // o mesmo nome basta: recriado com outra identidade, o perfil também não é o que se quis apagar
-                    (same || same_name(&p.name, &e.name)) && !payload.deletions.iter().any(|m| m.matches_profile(p))
-                }),
+                    let asked = payload.deletions.iter().any(|m| m.kind == e.kind && known(m.gid.as_deref()));
+                    !asked
+                        && payload.profiles.iter().any(|p| {
+                            let same = known(p.gid.as_deref())
+                                || ((e.gid.is_none() || p.gid.is_none())
+                                    && *alias_in(aliases, &p.id).unwrap_or(&p.id) == e.id
+                                    && same_name(&p.name, &e.name));
+                            // o mesmo nome basta: recriado com outra identidade, o perfil também não é o que se
+                            // quis apagar
+                            (same || same_name(&p.name, &e.name)) && !payload.deletions.iter().any(|m| m.matches_profile(p))
+                        })
+                }
             }
         });
     }
@@ -1828,7 +1857,49 @@ mod tests {
         request.gid = Some("gb".into());
         assert_eq!(b.plan(&[request], 20, &ctx)[0].id, "7");
         b.alias("default", "7");
-        assert!(!b.aliases.contains_key("default"));
+        assert!(b.alias_of("default").is_none());
+    }
+
+    #[test]
+    fn teto_de_apelidos_descarta_o_mais_antigo() {
+        let mut ledger = connected();
+        // chegam em ordem alfabética inversa
+        for n in (0..60).rev() {
+            ledger.alias(&format!("g{n:02}"), "7");
+        }
+        assert_eq!(ledger.aliases.len(), MAX_DELETIONS);
+        assert!(ledger.alias_of("g59").is_none() && ledger.alias_of("g50").is_none());
+        assert!(ledger.alias_of("g00").is_some() && ledger.alias_of("g49").is_some());
+    }
+
+    #[test]
+    fn desfazer_vale_mesmo_com_identidade_e_nome_trocados() {
+        let request = serde_json::json!([{"kind": "profile", "id": "a", "gid": "gb", "name": "Ana", "at": 1}]);
+        let renamed = serde_json::json!([{"id": "a", "gid": "gb", "name": "Aninha"}]);
+        let pending = |gid: &str| {
+            let mut ledger = connected();
+            ledger.entries.push(LedgerEntry {
+                kind: DeletionKind::Profile,
+                id: "a".into(),
+                gid: Some(gid.into()),
+                name: "Ana".into(),
+                at: 1,
+                pending: true,
+                published: false,
+            });
+            ledger
+        };
+        // pedido adiado; depois o perfil passou a ser conhecido por outra identidade
+        let mut ledger = pending("gb");
+        assert_eq!(ledger.unify_gid("a", "gb", "ga"), "ga");
+        assert_eq!(ledger.entries[0].gid.as_deref(), Some("ga"));
+        // enquanto a marca estiver lá, com qualquer das identidades, o pedido continua
+        ledger.reconcile(&mut drawer(serde_json::json!([]), request.clone()));
+        ledger.reconcile(&mut drawer(serde_json::json!([{"id": "a", "gid": "ga", "name": "Ana"}]), request));
+        assert_eq!(ledger.entries.len(), 1);
+        // o painel desfez: o item volta sem marca, com a outra identidade e outro nome
+        ledger.reconcile(&mut drawer(renamed, serde_json::json!([])));
+        assert!(ledger.entries.is_empty());
     }
 
     #[test]
