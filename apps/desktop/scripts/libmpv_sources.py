@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -38,6 +40,8 @@ BUILDER = {
     "time": "2026-12-10T00:10:00Z",
 }
 NAMED_IN_FILES = {"mpv": "afd386480c", "ffmpeg": "a08586ab6"}
+# only their headers take part in the build; the rest of these repositories is large binaries
+HEADERS_ONLY = {"amf-headers": ["LICENSE.txt", "amf/public/include"], "angle-headers": ["LICENSE", "include"]}
 # chosen by cmake variables in the recipes
 EXTRA = ["x265", "davs2", "uavs3d"]
 
@@ -161,9 +165,20 @@ def lock(log: Path, cache: Path) -> None:
     LOCK.write_text(json.dumps({"package": PACKAGE, "builder": BUILDER, "components": components}, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
+def remove(folder: Path) -> None:
+    """Deletes a clone; git marks its objects read only, which Windows refuses to delete."""
+
+    def writable(function, path, _error) -> None:
+        os.chmod(path, stat.S_IWRITE)
+        function(path)
+
+    if folder.exists():
+        shutil.rmtree(folder, onerror=writable)
+
+
 def fetch_commit(url: str, commit: str, folder: Path) -> None:
     """Fetches `commit`, which git verifies by its id. Nothing is checked out."""
-    shutil.rmtree(folder, ignore_errors=True)
+    remove(folder)
     folder.mkdir(parents=True)
     run("git", "init", "--quiet", cwd=folder)
     run("git", "config", "core.autocrlf", "false", cwd=folder)
@@ -172,13 +187,13 @@ def fetch_commit(url: str, commit: str, folder: Path) -> None:
     run("git", "fetch", "--quiet", "--depth", "1", "origin", commit, cwd=folder)
 
 
-def archive(folder: Path, prefix: str, target: Path) -> None:
+def archive(folder: Path, prefix: str, target: Path, paths: list[str] = []) -> None:
     """The files of the fetched commit, straight from the repository."""
     # the whole source, whatever the repository excludes from its own archives
     (folder / ".git" / "info").mkdir(exist_ok=True)
     (folder / ".git" / "info" / "attributes").write_text("* -export-ignore -export-subst\n", encoding="utf-8")
     partial = target.with_name(target.name + ".partial")
-    run("git", "archive", "--format=tar.gz", f"--prefix={prefix}/", "-o", str(partial), "FETCH_HEAD", cwd=folder)
+    run("git", "archive", "--format=tar.gz", f"--prefix={prefix}/", "-o", str(partial), "FETCH_HEAD", *paths, cwd=folder)
     partial.replace(target)
 
 
@@ -225,11 +240,11 @@ def bundle(out: Path, cache: Path) -> int:
                 continue
             tree = cache / "trees" / label
             fetch_commit(item["git"], item["commit"], tree)
-            archive(tree, label, target)
+            archive(tree, label, target, HEADERS_ONLY.get(item["name"], []))
             submodule_archives(tree, item["name"], item.get("submodules"), out)
             done.parent.mkdir(parents=True, exist_ok=True)
             done.touch()
-            shutil.rmtree(tree, ignore_errors=True)
+            remove(tree)
             print(target.name, file=sys.stderr)
         except (subprocess.CalledProcessError, OSError, SystemExit) as error:
             failures.append(f"{item['name']}: {getattr(error, 'stderr', None) or error}")
