@@ -26,6 +26,7 @@ import { t } from '../i18n';
 import { confirmFor, errorText, go, invalid, offerUndo, reloadAfterConflict, rerender, run, state } from '../state';
 import { button, emptyState, field, h, icon, segmented, selectField } from '../ui';
 import { mascotUrl, noTv, pageHead, selectedTv, tvPicker } from './common';
+import { canEdit, editedSource, editForm, openEdit } from './edit-list';
 
 function draftFor(session: PanelSession, dev: AccountDevice): DrawerPayload {
   const current = session.drawers[dev.id]?.payload;
@@ -110,8 +111,12 @@ function sourceRow(wasm: WasmCore, session: PanelSession, dev: AccountDevice, so
       'div',
       { class: 'row-main' },
       h('strong', { text: source.name }),
-      h('span', { class: 'row-sub' }, h('span', { class: 'ell', text: `${badge} · ${hostOf(source.url)}` }))
+      h('span', { class: 'row-sub' }, h('span', { class: 'ell', text: `${badge} · ${hostOf(source.url)}` })),
+      canEdit(source) ? null : h('span', { class: 'muted small', text: t('list.file_note') })
     ),
+    canEdit(source)
+      ? button(t('common.edit'), () => openEdit(dev, source), { kind: 'ghost', ariaLabel: t('list.edit_title', source.name), id: `edit-${source.id}` })
+      : null,
     remove
   );
 }
@@ -221,6 +226,7 @@ export function listsView(wasm: WasmCore, session: PanelSession): HTMLElement {
   const payload = session.drawers[dev.id]?.payload;
   const pending = pendingDeletions(payload, 'source');
   const sources = (payload?.config.sources || []).filter((s) => !pending.some((m) => isMarked(m, 'source', s)));
+  const editing = editedSource(dev, sources);
   return h(
     'div',
     null,
@@ -239,7 +245,7 @@ export function listsView(wasm: WasmCore, session: PanelSession): HTMLElement {
               : emptyState(mascotUrl, t('list.empty_title'), t('list.empty')),
             pendingList(wasm, session, dev, pending)
           ),
-          addSourceForm(wasm, session, dev)
+          editing ? editForm(wasm, session, dev, editing) : addSourceForm(wasm, session, dev)
         )
   );
 }

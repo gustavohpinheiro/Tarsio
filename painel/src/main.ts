@@ -162,6 +162,10 @@ function draw(root: HTMLElement, wasm: WasmCore): void {
     state.focusField = null;
     input?.focus?.({ preventScroll: true });
     input?.scrollIntoView?.({ block: 'center' });
+  } else if (state.focusId) {
+    const target = document.getElementById(state.focusId);
+    state.focusId = null;
+    target?.focus?.();
   } else if (state.banner?.kind === 'err' && state.banner !== shownError) {
     // erro do servidor: a mensagem fica no topo e precisa ser vista
     shownError = state.banner;

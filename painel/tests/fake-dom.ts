@@ -5,6 +5,7 @@
 
 export class MockEl {
   focus() {}
+  remove() {}
   tagName: string;
   className = '';
   textContent = '';
@@ -29,6 +30,9 @@ export class MockEl {
   setAttribute(k: string, v: string) {
     this.attrs[k] = v;
     if (k === 'disabled') this.disabled = true;
+  }
+  removeAttribute(k: string) {
+    delete this.attrs[k];
   }
   appendChild(c: MockEl | { textContent: string }) {
     this.children.push(c);

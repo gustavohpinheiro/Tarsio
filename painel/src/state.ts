@@ -23,6 +23,13 @@ export interface Banner {
   toast?: boolean;
 }
 
+/** Lista aberta para edição; `base` é o que os campos mostravam. */
+export interface EditedList {
+  tvId: string;
+  sourceId: string;
+  base: { name: string; url: string; user: string };
+}
+
 export const state: {
   authTab: AuthTab;
   page: Page;
@@ -37,6 +44,9 @@ export const state: {
   addingTv: boolean;
   /** Campo a focar no próximo desenho, depois de um erro nele. */
   focusField: string | null;
+  /** Botão a focar no próximo desenho (volta de um formulário). */
+  focusId: string | null;
+  editing: EditedList | null;
   /** Valores dos formulários, para não se perderem quando a tela é redesenhada. */
   form: Record<string, string>;
   remember: boolean;
@@ -54,6 +64,8 @@ export const state: {
   epoch: 0,
   addingTv: false,
   focusField: null,
+  focusId: null,
+  editing: null,
   form: {},
   remember: false,
   rememberSupported: false,
@@ -78,6 +90,12 @@ export function errorText(err: unknown): string {
 
 export function setBanner(kind: 'ok' | 'err', err: unknown): void {
   state.banner = { kind, text: kind === 'ok' ? String(err) : errorText(err) };
+}
+
+/** Fecha a edição e apaga o que foi digitado nela (inclusive a senha). */
+export function discardEdit(): void {
+  state.editing = null;
+  for (const key of ['name', 'url', 'user', 'pass']) delete state.form[`edit.${key}`];
 }
 
 export function clearFieldErrors(): void {
@@ -169,6 +187,8 @@ export function resetSession(): void {
   state.session = null;
   state.pendingRecovery = null;
   state.form = {};
+  state.editing = null;
+  state.focusId = null;
   state.page = 'tvs';
   state.authTab = 'signin';
   state.selectedTvId = '';
@@ -182,6 +202,7 @@ export function go(page: Page): void {
   state.page = page;
   state.banner = null;
   state.addingTv = false;
+  discardEdit();
   clearFieldErrors();
   rerender();
   if (typeof document !== 'undefined') document.getElementById('page-title')?.focus?.();
