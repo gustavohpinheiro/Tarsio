@@ -1150,8 +1150,8 @@ body.pointer .poster:hover .card-x {
 }
 .skel-card {
   flex: none;
-  width: 168px;
-  height: 316px;
+  width: 152px;
+  height: 292px;
   border-radius: var(--radius);
   background: var(--panel);
   animation: skpulse 1.4s ease-in-out infinite;
