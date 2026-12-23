@@ -2895,6 +2895,19 @@ fn fachada_web_conta_tarsio_guarda_chaves_no_cofre_e_exige_pin() {
         Some("segredo-conta")
     );
 
+    // Excluir na TV (casco fino) deixa a marca, que vai na gaveta; a gravação antiga não devolve a lista
+    let effects = call(&dst_engine, "dispatch", &serde_json::json!([serde_json::json!({"type": "remove_source", "id": xt}).to_string()]).to_string());
+    assert!(effects.starts_with('s'), "{effects}");
+    assert!(dst_engine.wait_idle(20_000));
+    let again = call(&dst_engine, "account_tv_apply_drawer", &serde_json::json!(["", device_id, blob_b64, "", "delete"]).to_string());
+    assert!(again.starts_with('s'), "{again}");
+    assert_eq!(serde_json::from_str::<Value>(&again[1..]).unwrap()["publish"], true);
+    let mine = call(&dst_engine, "account_tv_seal_drawer", &serde_json::json!(["", device_id, "Quarto", 3, unix_secs(), "", "{}", ""]).to_string());
+    let mine: Value = serde_json::from_str(&mine[1..]).unwrap();
+    assert!(mine["payload"]["config"]["sources"].as_array().unwrap().iter().all(|s| s["id"] != xt.as_str()), "{mine}");
+    assert_eq!(mine["payload"]["deletions"][0]["id"], xt.as_str());
+    assert_eq!(call(&dst_engine, "account_deletions_published", "[]"), "u");
+
     // Troca de senha e recuperação funcionam usando a DEK do Keystore
     let rewrap_reply = call(&dst_engine, "account_tv_rewrap_password", &serde_json::json!([env2_json, "", "joao.ferreira", "outra senha quatro palavras", ""]).to_string());
     assert!(rewrap_reply.starts_with('s'), "{rewrap_reply}");

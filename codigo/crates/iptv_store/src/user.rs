@@ -295,6 +295,16 @@ impl Store {
         Ok(())
     }
 
+    /// Exclusão pedida pela conta e confirmada na TV (com o PIN do perfil principal): vale mesmo que o perfil
+    /// tenha PIN próprio.
+    pub fn remove_profile_confirmed(&mut self, id: i64) -> Result<()> {
+        if self.profiles()?.len() <= 1 {
+            return Err(StoreError::Invalid("não é possível remover o último perfil".into()));
+        }
+        self.conn.execute("DELETE FROM settings WHERE key = ?1", [Self::profile_pin_key(id)])?;
+        self.remove_profile(id)
+    }
+
     fn profile_pin_key(id: i64) -> String { format!("profile.pin.{id}") }
     fn profile_pin_throttle_key(id: i64) -> String { format!("profile.pin_throttle.{id}") }
 

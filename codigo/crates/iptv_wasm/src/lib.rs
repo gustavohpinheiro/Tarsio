@@ -1795,8 +1795,16 @@ impl Engine {
         drawer_id: &str,
         blob_b64: &str,
         pin: Option<String>,
+        deletions: Option<String>,
     ) -> Result<String, JsError> {
-        self.inner.account_tv_apply_drawer(dek_b64, drawer_id, blob_b64, pin.as_deref().unwrap_or("")).map_err(js)
+        self.inner
+            .account_tv_apply_drawer(dek_b64, drawer_id, blob_b64, pin.as_deref().unwrap_or(""), deletions.as_deref().unwrap_or(""))
+            .map_err(js)
+    }
+
+    /// A conta recebeu as exclusões feitas neste aparelho.
+    pub fn account_deletions_published(&mut self) {
+        self.inner.account_deletions_published();
     }
 
     pub fn account_tv_rewrap_password(

@@ -108,6 +108,7 @@ const GUARDED_METHODS: &[&str] = &[
     "account_tv_seal_drawer",
     "account_tv_preview_drawer",
     "account_tv_apply_drawer",
+    "account_deletions_published",
     "account_tv_rewrap_password",
     "account_tv_rotate_recovery",
     "audio_prefs",
@@ -599,6 +600,7 @@ impl Engine {
             "remove_source" => {
                 if !self.web_sensitive_allowed() { return Err("PIN necessário".into()); }
                 let id = v["id"].as_str().unwrap_or_else(|| text("source_id")).to_string();
+                self.record_source_deletion(&id).map_err(web_err)?;
                 self.forget_web_source(&id);
                 Some(Action::RemoveSource(id))
             }
@@ -1550,7 +1552,11 @@ impl Engine {
             "account_seal_index" => s(self.account_seal_index_json(&arg_str(a, 0), &arg_str(a, 2), &arg_str(a, 3)).map_err(web_err)?),
             "account_tv_seal_drawer" => s(self.account_tv_seal_drawer_json(&arg_str(a, 5), arg_f64(a, 3) as u64, arg_f64(a, 4) as i64, &arg_str(a, 7)).map_err(web_err)?),
             "account_tv_preview_drawer" => s(self.account_tv_preview_drawer_json(&arg_str(a, 1), &arg_str(a, 2), &arg_str(a, 3)).map_err(web_err)?),
-            "account_tv_apply_drawer" => s(self.account_tv_apply_drawer_json(&arg_str(a, 1), &arg_str(a, 2), &arg_str(a, 3)).map_err(web_err)?),
+            "account_tv_apply_drawer" => s(self.account_tv_apply_drawer_json(&arg_str(a, 1), &arg_str(a, 2), &arg_str(a, 3), &arg_str(a, 4)).map_err(web_err)?),
+            "account_deletions_published" => {
+                self.account_deletions_published().map_err(web_err)?;
+                undef()
+            }
             "account_tv_rewrap_password" => s(self.account_tv_rewrap_password_json(&arg_str(a, 0), &arg_str(a, 2), &arg_str(a, 3), &arg_str(a, 4)).map_err(web_err)?),
             "account_tv_rotate_recovery" => s(self.account_tv_rotate_recovery_json(&arg_str(a, 0), &arg_str(a, 2)).map_err(web_err)?),
             "set_profile_pin" => {

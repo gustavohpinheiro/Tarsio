@@ -2001,7 +2001,7 @@ fn conta_tarsio_e_gavetas_respeitam_pin_e_reembrulham_dek_em_wasm() {
     assert_eq!(preview["summary"]["sources_count"], 1);
     assert_eq!(preview["summary"]["sources_added"], 1);
 
-    let applied: Value = serde_json::from_str(&tv2.account_tv_apply_drawer(&dek_b64, &device_id, &blob_b64, "").unwrap()).unwrap();
+    let applied: Value = serde_json::from_str(&tv2.account_tv_apply_drawer(&dek_b64, &device_id, &blob_b64, "", "").unwrap()).unwrap();
     assert_eq!(applied["player_prefs"]["theme"], "dark");
     assert_eq!(applied["secrets"]["src:s1"], "segredo-xt");
 
@@ -2023,8 +2023,8 @@ fn conta_tarsio_e_gavetas_respeitam_pin_e_reembrulham_dek_em_wasm() {
     tv2.add_profile("ana", "Ana").unwrap();
     tv2.select_profile_with_pin("ana", "").unwrap();
     assert!(tv2.account_tv_seal_drawer(&dek_b64, &device_id, "Quarto", 4, 1_780_000_200, "{}", "{}", "0000").is_err());
-    assert!(tv2.account_tv_apply_drawer(&dek_b64, &device_id, &blob_b64, "").is_err());
-    assert!(tv2.account_tv_apply_drawer(&dek_b64, &device_id, &blob_b64, "4321").is_ok());
+    assert!(tv2.account_tv_apply_drawer(&dek_b64, &device_id, &blob_b64, "", "").is_err());
+    assert!(tv2.account_tv_apply_drawer(&dek_b64, &device_id, &blob_b64, "4321", "").is_ok());
 }
 
 #[test]
@@ -2064,7 +2064,7 @@ fn sincronizacao_wasm_e_monotonica_para_perfil_infantil_e_rotaciona_recuperacao(
     let prev1: Value = serde_json::from_str(&tv_adulto_para_infantil.account_tv_preview_drawer(&dek_b64, &device_id, &blob_kids, "").unwrap()).unwrap();
     assert!(prev1["summary"]["child_restrictions_added"].as_array().unwrap().iter().any(|x| x == "Kids"));
     assert!(prev1["summary"]["child_restrictions_added"].as_array().unwrap().iter().any(|x| x == "ExtraKid"));
-    tv_adulto_para_infantil.account_tv_apply_drawer(&dek_b64, &device_id, &blob_kids, "").unwrap();
+    tv_adulto_para_infantil.account_tv_apply_drawer(&dek_b64, &device_id, &blob_kids, "", "").unwrap();
     let profs1 = tv_adulto_para_infantil.profiles();
     assert_eq!(profs1["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "Kids").unwrap()["child"], true);
     assert_eq!(profs1["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "ExtraKid").unwrap()["child"], true);
@@ -2077,7 +2077,7 @@ fn sincronizacao_wasm_e_monotonica_para_perfil_infantil_e_rotaciona_recuperacao(
     let blob_unlock = serde_json::from_str::<Value>(&sealed_unlock_raw).unwrap()["blob_b64"].as_str().unwrap().to_string();
     let prev2: Value = serde_json::from_str(&tv_adulto_para_infantil.account_tv_preview_drawer(&dek_b64, &device_id, &blob_unlock, "").unwrap()).unwrap();
     assert!(prev2["summary"]["child_unlock_ignored"].as_array().unwrap().iter().any(|x| x == "Kids"));
-    tv_adulto_para_infantil.account_tv_apply_drawer(&dek_b64, &device_id, &blob_unlock, "").unwrap();
+    tv_adulto_para_infantil.account_tv_apply_drawer(&dek_b64, &device_id, &blob_unlock, "", "").unwrap();
     let profs2 = tv_adulto_para_infantil.profiles();
     assert_eq!(profs2["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "Kids").unwrap()["child"], true);
 
@@ -2087,7 +2087,7 @@ fn sincronizacao_wasm_e_monotonica_para_perfil_infantil_e_rotaciona_recuperacao(
     tv_por_id.configure_child("kids", true, "").unwrap();
     let prev_id: Value = serde_json::from_str(&tv_por_id.account_tv_preview_drawer(&dek_b64, &device_id, &blob_unlock, "").unwrap()).unwrap();
     assert!(prev_id["summary"]["child_unlock_ignored"].as_array().unwrap().iter().any(|x| x == "KidsLocal"));
-    tv_por_id.account_tv_apply_drawer(&dek_b64, &device_id, &blob_unlock, "").unwrap();
+    tv_por_id.account_tv_apply_drawer(&dek_b64, &device_id, &blob_unlock, "", "").unwrap();
     let profs_id = tv_por_id.profiles();
     assert_eq!(profs_id["profiles"].as_array().unwrap().iter().filter(|p| p["id"] == "kids").count(), 1);
     assert_eq!(profs_id["profiles"].as_array().unwrap().iter().find(|p| p["id"] == "kids").unwrap()["child"], true);
