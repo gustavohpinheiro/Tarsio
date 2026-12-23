@@ -102,9 +102,9 @@ fn t_estado_vazio_explica_fontes() {
     let e = selectors::empty_state(&s).expect("sem fontes deve haver estado vazio");
     assert_eq!(e.title_key, "empty.title");
     let frases = [
-        (Lang::PtBr, "não fornece", "Fontes"),
-        (Lang::En, "does not provide", "Sources"),
-        (Lang::Es, "no proporciona", "Fuentes"),
+        (Lang::PtBr, "não fornece", "Listas"),
+        (Lang::En, "does not provide", "Playlists"),
+        (Lang::Es, "no proporciona", "Listas"),
     ];
     for (lang, nao_fornece, onde) in frases {
         assert!(
