@@ -22,7 +22,7 @@
 
   var bridge = {};
   ['playerOpen', 'playerPlay', 'playerPause', 'playerStop', 'playerSuspend', 'playerSeek', 'playerRect',
-    'playerSelectTrack', 'playerAudio', 'playerFilter', 'exitApp'].forEach(function (method) {
+    'playerSelectTrack', 'playerAudio', 'playerFilter', 'playerKeepAwake', 'exitApp'].forEach(function (method) {
     bridge[method] = function () { native(method, Array.prototype.slice.call(arguments)); };
   });
   window.TarsioNative = bridge;

@@ -329,6 +329,12 @@ impl Player {
                 *lock(&self.audio_filter) = filter.clone();
                 self.with(|mpv| mpv.set("af", &filter));
             }
+            // the page asks for it while it waits to reconnect; `false` goes back to following playback
+            "playerKeepAwake" => {
+                let held = args.first().and_then(Value::as_bool).unwrap_or(false);
+                let session = lock(&self.session);
+                self.stage.set_awake(held || (session.active && session.state != "paused"));
+            }
             "playerFilter" => {
                 let name = text(0).to_string();
                 let mut session = lock(&self.session);

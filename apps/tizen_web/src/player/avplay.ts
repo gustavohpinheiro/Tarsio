@@ -51,6 +51,12 @@ interface AvPlayListener {
   onsubtitlechange?: (duration: string, text: string, type: string, attr: unknown) => void;
 }
 
+/** Subconjunto de `webapis.appcommon`: o protetor de tela da TV. */
+interface AppCommonApi {
+  AppCommonScreenSaverState: { SCREEN_SAVER_OFF: unknown; SCREEN_SAVER_ON: unknown };
+  setScreenSaver(state: unknown): void;
+}
+
 /** Subconjunto da API `webapis.avplay` usado aqui. */
 export interface AvPlayApi {
   open(url: string): void;
@@ -292,6 +298,15 @@ export class AvPlayAdapter implements PlayerAdapter {
 
   isOpened(): boolean {
     return this.opened;
+  }
+
+  keepAwake(on: boolean): void {
+    try {
+      const common = (globalThis as unknown as { webapis?: { appcommon?: AppCommonApi } }).webapis?.appcommon;
+      if (!common) return;
+      const states = common.AppCommonScreenSaverState;
+      common.setScreenSaver(on ? states.SCREEN_SAVER_OFF : states.SCREEN_SAVER_ON);
+    } catch { /* TV sem a API */ }
   }
 
   private teardownPending = false;

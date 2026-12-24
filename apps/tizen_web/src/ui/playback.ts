@@ -162,6 +162,7 @@ export class PlaybackController implements PlayerPort {
   private refusals = 0;
   /** Queda em curso: desde quando, e se começou (ou passou) por um vídeo que tocava. */
   private outage: { since: number; played: boolean } | null = null;
+  private awakeHeld = false;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private onlineHandler: (() => void) | undefined;
   private stableTimer: ReturnType<typeof setTimeout> | undefined;
@@ -272,6 +273,7 @@ export class PlaybackController implements PlayerPort {
     this.state = s;
     this.clearStall();
     this.clearStable();
+    if (s === 'playing' || s === 'paused') this.holdAwake(false);
     if (s === 'playing') {
       this.cancelRetry();
       this.errorHandled = false;
@@ -343,6 +345,13 @@ export class PlaybackController implements PlayerPort {
     return this.lastGood.has(this.currentId) || (!this.live && (this.d.resume.get?.(this.currentId)?.pos ?? 0) > 0);
   }
 
+  /** Sem vídeo na espera entre tentativas, a tela apagaria (ou entraria o protetor): segura enquanto durar. */
+  private holdAwake(on: boolean): void {
+    if (!on && !this.awakeHeld) return;
+    this.awakeHeld = on;
+    this.d.adapter.keepAwake?.(on);
+  }
+
   private closeAdapter(): void {
     this.closing = true;
     try { this.d.adapter.stop?.(true); } finally { this.closing = false; }
@@ -351,6 +360,7 @@ export class PlaybackController implements PlayerPort {
   /** Erro final: nada fica conectado. */
   private giveUp(): void {
     this.closeAdapter();
+    this.holdAwake(false);
     // na prévia, um quadro congelado por baixo do aviso pareceria vídeo parado
     if (this.lastOpen?.preview) this.d.onVideoVisibilityChanged?.(false);
     this.reconnecting = 0;
@@ -402,6 +412,7 @@ export class PlaybackController implements PlayerPort {
   private waitAndReopen(delay: number, fromStart: boolean): void {
     // Fecha por completo antes de esperar: nunca mantém duas conexões abertas.
     this.closeAdapter();
+    this.holdAwake(true);
     this.reconnectTotal++;
     this.reconnecting = this.attempts + this.refusals;
     this.state = 'loading';
@@ -661,7 +672,7 @@ export class PlaybackController implements PlayerPort {
     if (!canStart()) { this.stopAll(true); return; }
     this.errorHandled = false;
     this.clearStable();
-    if (!reconnect) { this.cancelRetry(); this.endOutage(); this.prematureEndMs = null; }
+    if (!reconnect) { this.cancelRetry(); this.endOutage(); this.holdAwake(false); this.prematureEndMs = null; }
     const snap = this.d.core.snapshot();
     const ua = a.req.headers['User-Agent'];
     this.hasCustomHeaders = Object.keys(a.req.headers ?? {}).length > 0;
@@ -898,6 +909,7 @@ export class PlaybackController implements PlayerPort {
   stopAll(immediate = false): void {
     this.cancelRetry();
     this.endOutage();
+    this.holdAwake(false);
     this.openGeneration++;
     this.clearStall();
     this.clearFrameReadyTimer();
@@ -993,6 +1005,7 @@ export class PlaybackController implements PlayerPort {
     if (!this.live && !this.catchup) this.saveProgress(true, posMs, durMs);
     const frameUrl = this.d.adapter.captureFrame?.() ?? null;
     this.cancelRetry();
+    this.holdAwake(false);
     this.clearStable();
     this.openGeneration++;
     this.clearStall();

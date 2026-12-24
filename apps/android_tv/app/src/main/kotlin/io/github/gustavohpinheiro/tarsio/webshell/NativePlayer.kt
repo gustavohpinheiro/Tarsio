@@ -126,12 +126,42 @@ class NativePlayer(
         }
     }
 
-    private val listener = object : Player.Listener {
-        override fun onIsPlayingChanged(isPlaying: Boolean) {
-            // sem isto a tela apaga (ou o protetor de tela entra) no meio do vídeo
-            surface.keepScreenOn = isPlaying
-        }
+    /** A página pediu a tela acesa (espera de reconexão). */
+    private var pageHold = false
+    /** O vídeo acabou sozinho: a tela espera o próximo episódio. */
+    private var endedHold = false
+    private val dropPageHold = Runnable { pageHold = false; updateScreen() }
+    private val dropEndedHold = Runnable { endedHold = false; updateScreen() }
 
+    /** Sem isto a tela apaga (ou o protetor de tela entra) no meio do vídeo. */
+    private fun updateScreen() {
+        val p = player
+        surface.keepScreenOn = pageHold || endedHold || (p != null && keepsScreenOn(p.playWhenReady, p.playbackState))
+    }
+
+    internal fun screenFollows(playWhenReady: Boolean, playbackState: Int) {
+        val ended = playWhenReady && playbackState == Player.STATE_ENDED
+        main.removeCallbacks(dropEndedHold)
+        if (ended) main.postDelayed(dropEndedHold, BETWEEN_ITEMS_MS)
+        endedHold = ended
+        updateScreen()
+    }
+
+    private fun holdForPage(on: Boolean) {
+        if (!on) main.removeCallbacks(dropPageHold)
+        // o prazo conta do primeiro pedido: um fluxo morto não segura a tela para sempre
+        else if (!pageHold) main.postDelayed(dropPageHold, PAGE_HOLD_MAX_MS)
+        pageHold = on
+        updateScreen()
+    }
+
+    @JavascriptInterface
+    fun playerKeepAwake(on: Boolean) {
+        if (!trusted()) return
+        main.post { holdForPage(on) }
+    }
+
+    private val listener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
             val p = player ?: return
             when (playbackState) {
@@ -143,11 +173,13 @@ class NativePlayer(
                 Player.STATE_ENDED -> state("ended")
                 else -> {}
             }
+            screenFollows(p.playWhenReady, playbackState)
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             val p = player ?: return
             if (p.playbackState == Player.STATE_READY) state(if (playWhenReady) "playing" else "paused")
+            screenFollows(playWhenReady, p.playbackState)
         }
 
         override fun onRenderedFirstFrame() {
@@ -156,6 +188,7 @@ class NativePlayer(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            screenFollows(playWhenReady = false, Player.STATE_IDLE)
             // o aparelho não deu conta do filtro: a página o desliga e reabre sem ele
             if (effectsOn && (error.errorCode == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSOR_INIT_FAILED ||
                     error.errorCode == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED)
@@ -303,6 +336,8 @@ class NativePlayer(
             p.playWhenReady = !o.optBoolean("startPaused", false)
             p.prepare()
             player = p
+            // os primeiros avisos do ExoPlayer saem antes de `player` estar atribuído
+            updateScreen()
             state("loading")
             main.postDelayed(ticker, 500)
     }
@@ -492,6 +527,9 @@ class NativePlayer(
 
     fun releaseAll() {
         recorder.stop("stopped", "app_closed")
+        main.removeCallbacks(dropEndedHold)
+        endedHold = false
+        holdForPage(false)
         release(keepFrame = false)
     }
 
@@ -513,9 +551,17 @@ class NativePlayer(
         }
         connections?.close()
         connections = null
-        surface.keepScreenOn = false
         player = null
+        updateScreen()
         effectsOn = false
         audioProcessor = null
     }
 }
+
+/** Tocando ou enchendo o buffer para tocar: a tela fica acesa; pausado, parado ou em erro, não. */
+internal fun keepsScreenOn(playWhenReady: Boolean, playbackState: Int): Boolean =
+    playWhenReady && (playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_READY)
+
+/** Um pouco além do tempo total de tentativas de reconexão da página. */
+internal const val PAGE_HOLD_MAX_MS = 11 * 60_000L
+internal const val BETWEEN_ITEMS_MS = 60_000L
