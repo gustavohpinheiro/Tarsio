@@ -785,10 +785,10 @@ export class ResumeStore {
     return 'v|' + this.canon(e.id);
   }
 
-  /** Grava a posição (síncrono). Devolve a entrada gravada ou `null` se ainda não há o que gravar. */
+  /** Grava a posição (síncrono); `dur` 0 = desconhecida. Devolve a entrada ou `null` se ainda não há o que gravar. */
   save(meta: ResumeMeta, pos: number, dur: number): ResumeEntry | null {
     if (this.isAnonymous()) return null;
-    if (!(dur > 0) || !(pos >= 0)) return null;
+    if (!(dur >= 0) || !(pos >= 0) || (dur === 0 && pos < 1)) return null;
     const d = this.load();
     const prev = d.entries[meta.id];
     const done = isFinished(pos, dur);

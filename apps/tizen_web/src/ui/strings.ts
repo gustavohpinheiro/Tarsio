@@ -634,6 +634,7 @@ const S: Record<string, Row> = {
   'resume.reopen_live': ['Reabrir o último canal: {0}?', 'Reopen the last channel: {0}?', '¿Reabrir el último canal: {0}?'],
   'resume.open': ['Abrir', 'Open', 'Abrir'],
   'player.reconnecting': ['Reconectando (tentativa {0})… Voltar cancela.', 'Reconnecting (attempt {0})… Back cancels.', 'Reconectando (intento {0})… Atrás cancela.'],
+  'player.reconnecting_saved': ['Reconectando (tentativa {0})… Ponto guardado em {1}. Voltar cancela.', 'Reconnecting (attempt {0})… Position saved at {1}. Back cancels.', 'Reconectando (intento {0})… Punto guardado en {1}. Atrás cancela.'],
   'player.next_ep': ['Próximo episódio', 'Next episode', 'Siguiente episodio'],
   'player.play': ['Reproduzir', 'Play', 'Reproducir'],
   'player.pause': ['Pausar', 'Pause', 'Pausar'],

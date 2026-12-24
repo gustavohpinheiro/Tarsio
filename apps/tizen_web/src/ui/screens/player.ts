@@ -398,7 +398,10 @@ export class PlayerScreen implements Screen {
     this.last.errorState = st;
     let msg = '';
     let base = '';
-    if (pb.reconnecting > 0) msg = tr('player.reconnecting', pb.reconnecting);
+    if (pb.reconnecting > 0) {
+      const saved = pb.savedPointSec?.() ?? null;
+      msg = saved === null ? tr('player.reconnecting', pb.reconnecting) : tr('player.reconnecting_saved', pb.reconnecting, fmtDuration(saved));
+    }
     else if (st === 'error') msg = pb.errorMessage();
     else if (st === 'loading' || st === 'buffering') {
       const pct = this.pctThrottle.next(pb.adapter.bufferPercent?.() ?? null, Date.now());
@@ -686,7 +689,7 @@ export class PlayerScreen implements Screen {
     const hasMark = !!(sid && this.ctx.prefs?.().introBySeries?.[sid]);
     if (hasMark) {
       const target = this.introTarget();
-      if (target !== null) { this.subtitleQueue.clear(); this.ctx.playback.adapter.seekTo(target); }
+      if (target !== null) { this.subtitleQueue.clear(); this.ctx.playback.seekTo(target); }
       return;
     }
     const sec = this.manualSkipSeconds();
@@ -934,7 +937,7 @@ export class PlayerScreen implements Screen {
     const cast = this.ctx.cast;
     if (!id || !cast) return;
     if (cast.isCasting(id)) { cast.stop(); return; }
-    const startMs = pb.live ? 0 : Math.max(0, Math.floor(pb.adapter.position()));
+    const startMs = pb.live ? 0 : Math.max(0, Math.floor(pb.position()));
     this.ctx.castItem?.(id, startMs, () => {
       pb.saveProgress(true);
       // para tudo já (inclusive limpa currentId/state) para não virar prévia ao fechar para o Ao vivo
@@ -1031,7 +1034,7 @@ export class PlayerScreen implements Screen {
 
   private finishSeek(commit: boolean): void {
     if (this.seekTimer) clearTimeout(this.seekTimer);
-    if (commit && this.seekTarget !== null) { this.subtitleQueue.clear(); this.ctx.playback.adapter.seekTo(this.seekTarget); }
+    if (commit && this.seekTarget !== null) { this.subtitleQueue.clear(); this.ctx.playback.seekTo(this.seekTarget); }
     this.seekTarget = null; this.seekCount = 0; this.seekDirection = 0; this.draw();
   }
 

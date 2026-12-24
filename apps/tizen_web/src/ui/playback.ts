@@ -89,6 +89,11 @@ export const STABLE_PLAY_MS = 30_000;
 /** Por quanto tempo depois de tocar uma recusa (401/403) ainda pode ser a conexão anterior contada. */
 export const REFUSED_GRACE_MS = 120_000;
 
+/** Folga para uma reabertura ser dada como chegada ao ponto pedido (o salto cai no quadro-chave anterior). */
+const ARRIVAL_SLACK_MS = 15_000;
+/** Tocando por tanto tempo antes do ponto pedido, o salto não vai mais acontecer: vale a posição real. */
+const SEEK_IGNORED_MS = 60_000;
+
 /** Estado guardado ao minimizar/ocultar o app durante a reprodução para voltar pausado sem tela preta. */
 export interface SuspendedPlayback {
   id: string;
@@ -163,6 +168,9 @@ export class PlaybackController implements PlayerPort {
   /** Quando cada item tocou pela última vez nesta execução. */
   private readonly lastGood = new Map<string, number>();
   private prematureEndMs: number | null = null;
+  /** Ponto pedido por uma abertura que ainda não chegou lá: posições anteriores não são gravadas. */
+  private floorMs: number | null = null;
+  private belowFloorFromMs: number | null = null;
   private openGeneration = 0;
   private stallTimer: ReturnType<typeof setTimeout> | undefined;
   private frameReadyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -182,6 +190,8 @@ export class PlaybackController implements PlayerPort {
     d.adapter.on('time', (pos, dur) => this.onTime(pos, dur));
     d.adapter.on('tracks', () => this.notify());
     d.adapter.on('subtitle', cue => { for (const cb of this.subtitleListeners) cb(cue); });
+    // a rede sumiu: o ponto fica guardado mesmo que o reprodutor demore a perceber
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') window.addEventListener('offline', () => this.saveProgress(true));
     d.adapter.on('frame', url => {
       if (this.suspended && url) {
         this.suspended.frameUrl = url;
@@ -461,9 +471,34 @@ export class PlaybackController implements PlayerPort {
     void this.open({ ...this.lastOpen, startMs: 0 });
   }
 
+  /** A posição informada é do ponto pedido, ou o reprodutor ainda não chegou nele? */
+  private arrived(posMs: number): boolean {
+    if (this.floorMs === null) return true;
+    if (posMs >= this.floorMs - ARRIVAL_SLACK_MS) { this.floorMs = null; return true; }
+    if (posMs > 0) this.belowFloorFromMs ??= posMs;
+    if (this.belowFloorFromMs !== null && posMs - this.belowFloorFromMs >= SEEK_IGNORED_MS) { this.floorMs = null; return true; }
+    return false;
+  }
+
+  /** Posição de reprodução confiável (ms): nunca a de um reprodutor fechado, caído ou a caminho do ponto pedido. */
+  position(): number {
+    if (this.retryTimer !== undefined || this.floorMs !== null) return this.lastPosMs;
+    const now = this.d.adapter.position();
+    if (this.state === 'error') return Math.max(this.lastPosMs, now || 0);
+    return now > 0 ? now : this.lastPosMs;
+  }
+
+  /** Ponto do filme que está guardado (s), ou `null` quando não há o que prometer. */
+  savedPointSec(): number | null {
+    if (this.live || this.catchup || this.lastPosMs < 1000 || this.d.core.raw.anonymous?.()) return null;
+    return Math.floor(this.lastPosMs / 1000);
+  }
+
   private onTime(posMs: number, durMs: number) {
-    this.lastPosMs = posMs;
+    if (this.retryTimer !== undefined) return;
     if (durMs > 0) this.lastDurMs = durMs;
+    const arrived = this.arrived(posMs);
+    if (arrived) this.lastPosMs = posMs;
     if (this.d.adapter.name === 'android') {
       const dropped = this.d.adapter.videoQuality?.()?.droppedFrames;
       if (typeof dropped === 'number' && this.dropGuard.check(dropped, this.nowMs(), this.videoFilter !== 'normal')) this.disableVideoFilter();
@@ -472,7 +507,7 @@ export class PlaybackController implements PlayerPort {
       this.suspended.frameReady = true;
       this.clearFrameReadyTimer();
     }
-    if (this.live || this.catchup || !this.currentId || durMs <= 0) {
+    if (this.live || this.catchup || !this.currentId || durMs <= 0 || !arrived) {
       this.notify();
       return;
     }
@@ -509,20 +544,32 @@ export class PlaybackController implements PlayerPort {
   saveProgress(final = false, posMs?: number, durMs?: number): void {
     if (this.live || this.catchup || !this.currentId) return;
     if (this.d.core.raw.anonymous?.()) return;
-    let p = posMs ?? this.d.adapter.position();
-    if (!(p > 0)) p = this.lastPosMs;
+    const p = posMs ?? this.position();
+    // nunca grava zero: uma reabertura sem nada tocado não apaga o ponto anterior
+    if (!(p >= 1000)) return;
     let dur = durMs ?? this.d.adapter.duration();
     if (!(dur > 0)) dur = this.lastDurMs;
-    if (!(dur > 0)) return;
+    const measured = dur > 0;
+    if (!measured) {
+      dur = this.knownDurationMs(this.currentId);
+      // duração de outra fonte pode estar errada: não serve para dar o filme por visto
+      if (isFinished(p / 1000, dur / 1000)) dur = 0;
+      if (!(dur > 0) && p < MIN_RESUME_SEC * 1000) return;
+    }
     this.lastSaveMs = this.nowMs();
     const meta = this.meta && this.meta.id === this.currentId ? this.meta : this.buildMeta(this.currentId);
     if (!meta) return;
     this.meta = meta;
     this.d.resume.save(meta, p / 1000, dur / 1000);
-    if (final) {
+    if (final && dur > 0) {
       this.d.core.raw.set_progress(this.currentId, Math.floor(p / 1000), Math.floor(dur / 1000), this.d.nowSec());
       this.d.onProgressSaved();
     }
+  }
+
+  /** Duração já conhecida do título (ms): a do registro anterior ou a do catálogo; 0 = nenhuma. */
+  private knownDurationMs(id: string): number {
+    return 1000 * (this.d.resume.get?.(id)?.dur || this.d.core.item?.(id)?.dur || 0);
   }
 
   private finishNow(posMs?: number, durMs?: number): void {
@@ -630,6 +677,8 @@ export class PlaybackController implements PlayerPort {
       this.meta = a.live ? null : this.buildMeta(a.id);
     }
     this.lastSaveMs = this.nowMs();
+    this.floorMs = !a.live && a.startMs > 0 ? a.startMs : null;
+    this.belowFloorFromMs = null;
     if (!reconnect && !a.preview) {
       this.d.onBeforeOpen?.(a.id, a.live);
       if (a.live) this.d.onOpenLive?.(a.id);
@@ -922,7 +971,7 @@ export class PlaybackController implements PlayerPort {
     if (!this.lastOpen || !this.currentId || this.pending) return;
     if (!['playing', 'paused', 'buffering', 'loading'].includes(this.state)) return;
     const posMs = !this.live || this.catchup
-      ? Math.max(0, this.d.adapter.position() || this.lastPosMs)
+      ? Math.max(0, this.position())
       : 0;
     const durMs = !this.live || this.catchup
       ? Math.max(0, this.d.adapter.duration() || this.lastDurMs)
@@ -1067,7 +1116,7 @@ export class PlaybackController implements PlayerPort {
   }
 
   private reopenAtPosition(): void {
-    const position = this.live ? 0 : this.d.adapter.position() || this.lastPosMs;
+    const position = this.live ? 0 : this.position();
     // trocar o filtro com o vídeo pausado mantém a pausa
     const paused = this.state === 'paused';
     if (this.localTitle) {
@@ -1092,16 +1141,25 @@ export class PlaybackController implements PlayerPort {
     else this.d.adapter.pause();
   }
 
+  /** Busca pedida pela pessoa: passa a ser o ponto a guardar, mesmo para trás. */
+  seekTo(ms: number): void {
+    // à espera de reconexão não há onde buscar
+    if (this.retryTimer !== undefined) return;
+    this.floorMs = null;
+    this.lastPosMs = Math.max(0, ms);
+    this.d.adapter.seekTo(ms);
+  }
+
   seekBy(ms: number): void {
     const dur = this.d.adapter.duration();
     const target = this.d.adapter.position() + ms;
-    this.d.adapter.seekTo(dur > 0 ? Math.min(dur - 1000, Math.max(0, target)) : Math.max(0, target));
+    this.seekTo(dur > 0 ? Math.min(dur - 1000, Math.max(0, target)) : Math.max(0, target));
   }
 
   /** Vai para uma fração (0..1) da duração (clique na barra de progresso). */
   seekToFraction(f: number): void {
     const dur = this.d.adapter.duration();
-    if (dur > 0) this.d.adapter.seekTo(Math.max(0, Math.min(dur - 1000, Math.floor(dur * f))));
+    if (dur > 0) this.seekTo(Math.max(0, Math.min(dur - 1000, Math.floor(dur * f))));
   }
 
   tracks(): TrackInfo[] {

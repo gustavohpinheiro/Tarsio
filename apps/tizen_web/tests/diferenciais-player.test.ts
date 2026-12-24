@@ -246,6 +246,7 @@ describe('4. pular abertura manual configurável e exportação/backup de prefer
       reconnecting: 0,
       currentId: 'ep:ser:1',
       adapter: { name: 'html5', position: () => 20_000, duration: () => 1_200_000, seekTo },
+      seekTo,
       tracks: () => [],
       nextEpisodeCached: () => null,
       providerBusy: () => true,
