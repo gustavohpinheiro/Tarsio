@@ -11,6 +11,7 @@ import { ALL_VIDEO_FILTERS, type VideoFilter } from '../core/video-filter';
 import { audioPlanJson, type AudioPrefs, type AudioSupport } from '../core/audio';
 import {
   Emitter,
+  pixelAspect,
   videoLayout,
   type AspectMode,
   type OpenOptions,
@@ -84,6 +85,14 @@ interface NativeHost {
 export function androidBridge(): NativeBridge | null {
   const w = (typeof window !== 'undefined' ? window : undefined) as unknown as { TarsioNative?: NativeBridge } | undefined;
   return w?.TarsioNative ?? null;
+}
+
+/** Menor retângulo com a proporção `ratio` que cobre `r`, no mesmo centro (modo "zoom"). */
+export function coverRect(r: Rect, ratio: number): Rect {
+  if (!(ratio > 0) || r.w <= 0 || r.h <= 0) return r;
+  const w = Math.max(r.w, r.h * ratio);
+  const h = w / ratio;
+  return { x: r.x + (r.w - w) / 2, y: r.y + (r.h - h) / 2, w, h };
 }
 
 export class AndroidPlayerAdapter implements PlayerAdapter {
@@ -330,7 +339,8 @@ export class AndroidPlayerAdapter implements PlayerAdapter {
     if (!this.opened) return;
     const q = this.quality;
     const layout = videoLayout(this.core, this.rect, this.aspect, q?.width ?? 0, q?.height ?? 0, q?.sar ?? null, true);
-    const r = layout.rect;
+    // "zoom" corta as sobras: a superfície passa do retângulo, na proporção do vídeo
+    const r = layout.object_fit === 'cover' && q ? coverRect(layout.rect, (q.width * pixelAspect(q.sar)) / q.height) : layout.rect;
     try { this.bridge.playerRect(Math.round(r.x), Math.round(r.y), Math.round(r.w), Math.round(r.h), window.innerWidth || 1920); } catch { /* sem ponte */ }
   }
 

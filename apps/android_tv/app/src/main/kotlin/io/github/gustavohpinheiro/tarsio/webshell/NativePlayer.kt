@@ -20,6 +20,7 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.text.CueGroup
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.effect.Presentation
 import androidx.media3.effect.RgbMatrix
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -68,6 +69,10 @@ class NativePlayer(
     private var player: ExoPlayer? = null
     /** O item atual foi aberto com o processamento de vídeo (filtro de imagem) montado. */
     private var effectsOn = false
+    private var filterName = ""
+    /** Tamanho da superfície em px: com filtro, o quadro é esticado para ela (4:3, 16:9, "preencher"). */
+    private var surfaceWidth = 0
+    private var surfaceHeight = 0
     private var generation = 0
     private var captureGeneration = 0
     private var currentStreamUrl = ""
@@ -360,8 +365,17 @@ class NativePlayer(
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun applyFilter(p: ExoPlayer, name: String): Boolean = try {
+        filterName = name
         val matrix = VideoFilterMatrix.of(name)
-        p.setVideoEffects(if (matrix == null) emptyList<Effect>() else listOf(RgbMatrix { _, _ -> matrix }))
+        val effects = mutableListOf<Effect>()
+        if (matrix != null) {
+            effects += RgbMatrix { _, _ -> matrix }
+            // o processamento de vídeo encaixaria o quadro na superfície; o aspecto escolhido é o da própria superfície
+            if (surfaceWidth > 0 && surfaceHeight > 0) {
+                effects += Presentation.createForWidthAndHeight(surfaceWidth, surfaceHeight, Presentation.LAYOUT_STRETCH_TO_FIT)
+            }
+        }
+        p.setVideoEffects(effects)
         true
     } catch (_: Exception) {
         false
@@ -375,7 +389,15 @@ class NativePlayer(
         main.post {
             // pixels CSS -> pixels reais: a largura do WebView dividida pela largura CSS do viewport
             val f = if (cssWidth > 0) viewWidth().toFloat() / cssWidth else 1f
-            moveSurface(Math.round(x * f), Math.round(y * f), Math.round(w * f), Math.round(h * f))
+            val width = Math.round(w * f)
+            val height = Math.round(h * f)
+            moveSurface(Math.round(x * f), Math.round(y * f), width, height)
+            if (width != surfaceWidth || height != surfaceHeight) {
+                surfaceWidth = width
+                surfaceHeight = height
+                val p = player
+                if (p != null && effectsOn && !applyFilter(p, filterName)) emitEvent("filter_off", "\"broken\":false")
+            }
         }
     }
 
