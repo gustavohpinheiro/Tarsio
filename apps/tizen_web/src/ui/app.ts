@@ -1427,7 +1427,7 @@ export class App implements Ctx {
 
   askRecordingNotice(onAccepted: () => void): void {
     this.modal.confirm(
-      `${tr('rec.notice_title')}\n\n${tr('rec.notice_body')}`,
+      tr('rec.notice_title'),
       () => {
         try {
           this.recorder.acceptNotice();
@@ -1438,6 +1438,8 @@ export class App implements Ctx {
       },
       tr('rec.notice_accept'),
       false,
+      undefined,
+      tr('rec.notice_body'),
     );
   }
 
