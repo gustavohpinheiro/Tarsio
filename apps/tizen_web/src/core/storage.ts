@@ -37,6 +37,14 @@ interface Envelope<T> {
 /** Migrações por versão de origem; cada uma devolve os dados na versão seguinte. */
 export type Migration = (data: unknown) => unknown;
 
+/** Grava os dados do usuário; `false` se não couberam nem sem o que só serve para religar ids. */
+export function saveUserData(store: Store, raw: { user_json(): string; drop_rebinding_aids?(): void }): boolean {
+  const save = () => store.save('user', JSON.parse(raw.user_json()) as Record<string, unknown>);
+  if (save()) return true;
+  raw.drop_rebinding_aids?.();
+  return save();
+}
+
 export class Store {
   private revisions = new Map<string, number>();
 

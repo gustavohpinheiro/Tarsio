@@ -3,7 +3,7 @@
 
 // Numa lista M3U o id é o hash do endereço: trocada a senha, o que foi assistido segue para os ids novos.
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
@@ -11,7 +11,7 @@ import { Core } from '../src/core/engine';
 import { Net } from '../src/core/net';
 import { followNewIds, ResumeStore, trackedItems } from '../src/core/resume';
 import { SourceLoader } from '../src/core/sources';
-import { MemoryBlobStore, MemoryKV, Store } from '../src/core/storage';
+import { MemoryBlobStore, MemoryKV, saveUserData, Store } from '../src/core/storage';
 import type { EngineApi, Item, SourceRecord } from '../src/types';
 
 const wasm = createRequire(import.meta.url)('./wasm-node/iptv_wasm.js') as { Engine: new () => EngineApi & { free(): void } };
@@ -20,6 +20,7 @@ let server: Server;
 let base = '';
 /** `dup`: a lista passa a ter dois filmes iguais; nenhum deles pode herdar o progresso. */
 let dup = false;
+let hits = 0;
 
 const list = (pass: string) => {
   const entry = (group: string, name: string, path: string) => `#EXTINF:-1 group-title="${group}",${name}\n${base}/${path}?password=${pass}\n`;
@@ -34,9 +35,13 @@ const list = (pass: string) => {
 
 beforeAll(async () => {
   server = createServer((req, res) => {
+    hits++;
     res.shouldKeepAlive = false;
     res.writeHead(200);
-    res.end(list(new URL(req.url ?? '/', 'http://localhost').searchParams.get('password') ?? ''));
+    const query = new URL(req.url ?? '/', 'http://localhost').searchParams;
+    res.end(query.has('outra')
+      ? `#EXTM3U\n#EXTINF:-1 group-title="Filmes",De Outra Lista\n${base}/outra/1.mp4\n`
+      : list(query.get('password') ?? ''));
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -207,6 +212,90 @@ describe('atualização interrompida', () => {
     expect(outcome).toBe('falhou');
     expect(x.resume.get(x.named('vod', 'Filme Um'))?.pos).toBe(100);
     x.engine.free();
+  });
+});
+
+type Loading = { ensureSeriesInfo(series: string): Promise<void>; followReboundIds(): Promise<void>; d: { isPlaying?: () => boolean } };
+
+describe('espera antes e depois da atualização', () => {
+  it('edição enquanto os episódios do histórico carregam não liga para o endereço antigo', async () => {
+    const x = device();
+    await x.refresh('a');
+    await x.watch();
+    // reaberto: os episódios da série assistida ainda não foram carregados
+    const reopened = device(x.blobs, x.store);
+    (reopened.engine as unknown as { load_user_json(json: string): void }).load_user_json((x.engine as unknown as { user_json(): string }).user_json());
+    reopened.core.dispatch({ type: 'sources_loaded', sources: [record('a')] });
+    await reopened.loader.loadAllFromCache([record('a')]);
+    const loader = reopened.loader as unknown as Loading;
+    const load = loader.ensureSeriesInfo.bind(reopened.loader);
+    let release = () => {};
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const spy = vi.spyOn(loader, 'ensureSeriesInfo').mockImplementation(async series => { await gate; await load(series); });
+    const before = hits;
+    const run = reopened.loader.refresh(record('a'), true).then(() => 'publicada', (e: Error) => e.message);
+    await vi.waitFor(() => expect(spy).toHaveBeenCalled());
+    reopened.loader.supersede('l'); // o que a edição da lista faz
+    release();
+    expect(await run).toBe('source_changed');
+    expect(hits).toBe(before);
+    for (const d of [x, reopened]) d.engine.free();
+  });
+
+  it('histórico de outra lista não faz a abertura recarregar as séries', async () => {
+    const x = device();
+    const outra: SourceRecord = { ...record('a'), id: 'm', name: 'Outra', url: `${base}/get.php?outra=1` };
+    x.core.dispatch({ type: 'sources_loaded', sources: [record('a'), outra] });
+    x.store.save('sources', [record('a'), outra]);
+    for (const source of [record('a'), outra]) {
+      await x.loader.refresh(source, true);
+      await x.loader.waitForParsed(source.id);
+    }
+    const eps = await x.episodes();
+    for (const id of [eps.ids[1], x.named('vod', 'Filme Um'), x.named('vod', 'De Outra Lista')]) {
+      x.engine.set_progress(id, 100, 1000, 4000);
+      x.resume.save({ id, kind: 'vod', name: 'x' }, 100, 1000);
+    }
+    await x.loader.refresh(record('a'), true); // anota as identidades
+    const reopened = device(x.blobs, x.store);
+    (reopened.engine as unknown as { load_user_json(json: string): void }).load_user_json((x.engine as unknown as { user_json(): string }).user_json());
+    reopened.core.dispatch({ type: 'sources_loaded', sources: [record('a'), outra] });
+    const spy = vi.spyOn(reopened.loader as unknown as Loading, 'ensureSeriesInfo');
+    await reopened.loader.loadAllFromCache([record('a'), outra]);
+    await (reopened.loader as unknown as Loading).followReboundIds();
+    expect(spy).not.toHaveBeenCalled();
+    for (const d of [x, reopened]) d.engine.free();
+  });
+
+  it('os episódios a religar só carregam com a TV sem vídeo', async () => {
+    const x = device();
+    const loader = x.loader as unknown as Loading;
+    (x.engine as unknown as { pending_episode_series(): string }).pending_episode_series = () => '["l:serie"]';
+    const spy = vi.spyOn(loader, 'ensureSeriesInfo').mockResolvedValue(undefined);
+    let playing = true;
+    loader.d.isPlaying = () => playing;
+    const run = loader.followReboundIds();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(spy).not.toHaveBeenCalled();
+    playing = false;
+    await run;
+    expect(spy).toHaveBeenCalledTimes(1);
+    x.engine.free();
+  });
+});
+
+describe('sem espaço para gravar', () => {
+  it('saem os dados de religação e o principal é gravado', () => {
+    const kv = new MemoryKV();
+    const set = kv.setItem.bind(kv);
+    kv.setItem = (key: string, value: string) => { if (value.length > 200) throw new Error('QuotaExceededError'); set(key, value); };
+    const store = new Store(kv);
+    const user = { favorites: ['a'], history_keys: { a: 'x'.repeat(300) } as Record<string, string> };
+    const raw = { user_json: () => JSON.stringify(user), drop_rebinding_aids: () => { user.history_keys = {}; } };
+    expect(saveUserData(store, raw)).toBe(true);
+    expect(store.load<{ favorites: string[] }>('user', { favorites: [] }).favorites).toEqual(['a']);
+    user.favorites = ['y'.repeat(300)];
+    expect(saveUserData(store, raw)).toBe(false);
   });
 });
 

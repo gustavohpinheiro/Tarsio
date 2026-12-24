@@ -1503,10 +1503,24 @@ export class SourceLoader {
   /** Baixa/lê a fonte, atualiza o núcleo e (se houver) o EPG. */
   async refresh(source: SourceRecord, manual = true): Promise<{ live: number; vod: number; series: number }> {
     return this.counted(async () => {
-      await this.rememberIdentities();
-      // filmes e canais seguem na publicação, mesmo que o resto da atualização falhe; episódios, depois
-      try { return await this.refreshWithFallback(source, manual); }
-      finally { await this.followReboundIds(); }
+      // Antes de qualquer espera: uma edição daqui em diante interrompe esta tentativa, e a senha é a do registro.
+      const download = newDownload(source.id, this.revisions.get(source.id) ?? 0);
+      download.pass = this.passwordOf(source);
+      // A file chosen by the user is read from storage: there is no connection to stop.
+      download.done = source.kind === 'm3u_file';
+      this.downloads.add(download);
+      try {
+        await this.rememberIdentities(download);
+        return await this.refreshWithFallback(source, manual, download);
+      } catch (e) {
+        if (this.superseded(download)) throw new Error('source_changed');
+        throw e;
+      } finally {
+        this.downloads.delete(download);
+        // filmes e canais seguem mesmo que o resto da atualização falhe; episódios, depois, sem segurar quem chamou
+        this.deliverRebound();
+        void this.followReboundIds().catch(() => undefined);
+      }
     });
   }
 
@@ -1515,15 +1529,18 @@ export class SourceLoader {
   }
 
   /** Antes de baixar: anota quem é cada item com histórico, para religar mesmo que o app feche no meio. */
-  private async rememberIdentities(): Promise<void> {
+  private async rememberIdentities(download: ListDownload): Promise<void> {
     const raw = this.d.core.raw;
     this.pushTrackedIds();
-    await this.loadSeries(raw.history_series?.() ?? '[]');
+    await this.loadSeries(raw.history_series?.() ?? '[]', download);
+    if (this.superseded(download)) throw new Error('source_changed');
     if (raw.remember_identities?.()) this.d.saveUser?.();
   }
 
-  private async loadSeries(json: string): Promise<void> {
+  /** Episódios guardados neste aparelho (M3U não consulta o provedor), e só com a TV sem vídeo nem gravação. */
+  private async loadSeries(json: string, download?: ListDownload): Promise<void> {
     for (const series of JSON.parse(json) as string[]) {
+      await this.waitUntilIdle(undefined, download);
       // o que não carregar agora é religado quando a série for aberta
       try { await this.ensureSeriesInfo(series, undefined, true); } catch { /* sem os episódios agora */ }
     }
@@ -1553,25 +1570,18 @@ export class SourceLoader {
   private altBypass = new Set<string>();
 
   /** Tenta o alternativo; se falhar (e não foi cancelamento/remoção), tenta o principal depois, nunca em paralelo. */
-  private async refreshWithFallback(source: SourceRecord, manual: boolean): Promise<{ live: number; vod: number; series: number }> {
-    const download = newDownload(source.id, this.revisions.get(source.id) ?? 0);
-    download.pass = this.passwordOf(source);
-    // A file chosen by the user is read from storage: there is no connection to stop.
-    download.done = source.kind === 'm3u_file';
-    this.downloads.add(download);
-    try {
+  private async refreshWithFallback(source: SourceRecord, manual: boolean, download: ListDownload): Promise<{ live: number; vod: number; series: number }> {
+    try { return await this.refreshCatalog(source, manual, download); }
+    catch (e) {
+      if (this.superseded(download)) throw new Error('source_changed');
+      const stop = this.d.isCancelled?.() || (e instanceof Error && (e.message === 'source_removed' || e.message === 'maintenance_deferred' || e.name === 'AbortError'));
+      if (stop || !this.alt(source) || this.altBypass.has(source.id)) throw e;
+      this.altBypass.add(source.id);
+      // The first server may have delivered its whole answer: this attempt connects again.
+      download.done = false;
       try { return await this.refreshCatalog(source, manual, download); }
-      catch (e) {
-        if (this.superseded(download)) throw new Error('source_changed');
-        const stop = this.d.isCancelled?.() || (e instanceof Error && (e.message === 'source_removed' || e.message === 'maintenance_deferred' || e.name === 'AbortError'));
-        if (stop || !this.alt(source) || this.altBypass.has(source.id)) throw e;
-        this.altBypass.add(source.id);
-        // The first server may have delivered its whole answer: this attempt connects again.
-        download.done = false;
-        try { return await this.refreshCatalog(source, manual, download); }
-        finally { this.altBypass.delete(source.id); }
-      }
-    } finally { this.downloads.delete(download); }
+      finally { this.altBypass.delete(source.id); }
+    }
   }
 
   private async refreshCatalog(source: SourceRecord, manual: boolean, download: ListDownload): Promise<{ live: number; vod: number; series: number }> {

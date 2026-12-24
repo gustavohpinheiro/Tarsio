@@ -27,7 +27,7 @@ import { finishImdbAttempt, ImdbManager } from '../core/imdb';
 import { TmdbManager } from '../core/tmdb';
 import { WishlistBanner } from './wishlist_banner';
 import { PackedBlobStore, tick } from '../core/blobs';
-import { createBlobStore, createKV, loadPrefs, migrateSourceRefresh, effectiveRefreshHours, isReopen, REFRESH_ON_OPEN, Store, type Prefs } from '../core/storage';
+import { createBlobStore, createKV, loadPrefs, migrateSourceRefresh, effectiveRefreshHours, isReopen, REFRESH_ON_OPEN, Store, type Prefs, saveUserData } from '../core/storage';
 import { isThinShell, thinMark, thinSourceAction } from '../core/thin';
 import {
   parseSmartHubActionData,
@@ -1807,7 +1807,7 @@ export class App implements Ctx {
       this.core.raw.home_refresh?.();
       return;
     }
-    this.store.save('user', JSON.parse(this.core.raw.user_json()) as Record<string, unknown>);
+    if (!saveUserData(this.store, this.core.raw)) this.toast(tr('error.storage_full'));
     if (this.bootCatalogReady) this.loader?.scheduleHomeWrite();
     this.syncSmartHubPreview();
   }
