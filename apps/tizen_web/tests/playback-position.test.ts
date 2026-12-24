@@ -157,7 +157,7 @@ describe('perda de rede', () => {
     const online = stubOnline(true);
     const a = fakeAdapter({ error: null });
     const t = makeController(a);
-    t.play(); a.time(600_000); a.time(603_000);
+    t.play(); vi.advanceTimersByTime(5000); a.time(600_000); a.time(603_000);
     expect(t.saved()!.pos).toBe(600);
     online.fire('offline');
     expect(t.saved()!.pos).toBe(603);

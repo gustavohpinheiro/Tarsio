@@ -112,6 +112,8 @@ export class Html5Adapter implements PlayerAdapter {
   private started = false;
   private rect: Rect = { x: 0, y: 0, w: 1920, h: 1080 };
   private url = '';
+  /** Tipo já identificado de endereços sem extensão: reconectar não sonda o servidor de novo. */
+  private readonly sniffed = new Map<string, 'hls' | 'ts' | 'file'>();
   private aspect: AspectMode = 'auto';
   /** Evita que erros de uma abertura antiga (já trocada) contaminem a atual. */
   private gen = 0;
@@ -234,7 +236,8 @@ export class Html5Adapter implements PlayerAdapter {
     if (type === 'unknown') {
       // sem extensão: olha o conteúdo (HLS -> MPEG-TS -> nativo)
       type = o.live ? 'ts' : 'file';
-      const sniffed = await sniffUrl(url);
+      const sniffed = this.sniffed.get(url) ?? await sniffUrl(url);
+      if (sniffed) this.sniffed.set(url, sniffed);
       if (gen !== this.gen) return;
       if (sniffed) type = sniffed;
     }
@@ -284,7 +287,12 @@ export class Html5Adapter implements PlayerAdapter {
         v = this.gateAudio(true);
         const p = M.createPlayer({ type: 'mpegts', isLive: o.live, url }, { enableWorker: false, liveBufferLatencyChasing: o.live });
         this.ts = p;
-        p.on('error', (...a: unknown[]) => { if (gen === this.gen) this.fail(String(a[1] ?? 'erro MPEG-TS')); });
+        p.on('error', (...a: unknown[]) => {
+          if (gen !== this.gen) return;
+          // o código HTTP distingue um canal removido de uma queda
+          const code = (a[2] as { code?: number } | undefined)?.code;
+          this.fail(String(a[1] ?? 'erro MPEG-TS') + (code && code >= 400 ? ` HTTP ${code}` : ''));
+        });
         p.attachMediaElement(v);
         p.load();
         if (o.canStart && !o.canStart()) { this.stop(); return; }
