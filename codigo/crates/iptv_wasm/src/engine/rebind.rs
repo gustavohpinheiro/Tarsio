@@ -12,8 +12,14 @@ use iptv_core::favorites::{FavoriteIdentity, FavoriteKey};
 /// `(série, temporada, número)` de um episódio.
 pub type EpisodeCoords = (String, u32, u32);
 
-/// Episódios anotados à espera de a série carregar; passando disso os novos não entram.
+/// `(id antigo, onde procurar)`, na ordem em que foi anotado.
+pub type PendingEpisode = (String, String, u32, u32);
+
+/// Episódios anotados à espera de a série carregar; passando disso saem os mais antigos.
 const MAX_PENDING: usize = 500;
+/// Identidades anotadas: cada uma ocupa uns 200 bytes, então são uns 200 KB (400 KB em UTF-16) dos poucos MB
+/// que a TV dá à página. Saem primeiro as de quem não é favorito e foi visto há mais tempo.
+const MAX_HISTORY_KEYS: usize = 1000;
 
 /// Quem é um item com histórico, anotado sem endereço nenhum antes de a lista ser atualizada.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -81,7 +87,7 @@ impl Engine {
 
     /// Séries com episódio esperando religação cujos episódios ainda não foram carregados.
     pub fn pending_episode_series(&self) -> String {
-        self.unloaded_series(self.user.pending_episodes.values().map(|c| c.0.as_str()))
+        self.unloaded_series(self.user.pending_episodes.iter().map(|c| c.1.as_str()))
     }
 
     /// Séries M3U com histórico cujos episódios faltam carregar antes de anotar as identidades.
@@ -99,10 +105,51 @@ impl Engine {
         let before = self.user.history_keys.clone();
         for source in self.source_ids().iter().filter(|source| !providers.contains(*source)) {
             let found = self.identify(&self.store, source, ids.iter(), &providers);
-            self.user.history_keys.extend(found);
+            self.note_identities(found);
         }
         self.user.history_keys.retain(|id, _| ids.contains(id));
+        self.trim_history_keys();
         before != self.user.history_keys
+    }
+
+    /// Quem já teve um igual continua marcado: numa lista parcial o outro some e ele pareceria único.
+    fn note_identities(&mut self, found: Vec<(String, HistoryKey)>) {
+        for (id, key) in found {
+            if !matches!(self.user.history_keys.get(&id), Some(HistoryKey::Ambiguous { .. })) {
+                self.user.history_keys.insert(id, key);
+            }
+        }
+    }
+
+    fn trim_history_keys(&mut self) {
+        let excess = self.user.history_keys.len().saturating_sub(MAX_HISTORY_KEYS);
+        if excess == 0 {
+            return;
+        }
+        let user = &self.user;
+        let mut seen: HashMap<&String, i64> = HashMap::new();
+        let profiles = std::iter::once((&user.favorites, [&user.progress, &user.recommendation_history, &user.episode_history]))
+            .chain(user.profile_data.values().map(|d| (&d.favorites, [&d.progress, &d.recommendation_history, &d.episode_history])));
+        for (favorites, progress) in profiles {
+            for (id, entry) in progress.into_iter().flatten() {
+                let at = seen.entry(id).or_default();
+                *at = (*at).max(entry.at);
+            }
+            for id in favorites {
+                seen.insert(id, i64::MAX);
+            }
+        }
+        let mut ranked: Vec<(i64, String)> = user.history_keys.keys().map(|id| (seen.get(id).copied().unwrap_or(0), id.clone())).collect();
+        ranked.sort();
+        for (_, id) in ranked.into_iter().take(excess) {
+            self.user.history_keys.remove(&id);
+        }
+    }
+
+    /// Sem espaço para gravar: o que só serve para religar ids é o primeiro a sair.
+    pub fn drop_rebinding_aids(&mut self) {
+        self.user.history_keys.clear();
+        self.user.id_aliases = Default::default();
     }
 
     fn provider_sources(&self) -> HashSet<String> {
@@ -228,62 +275,71 @@ impl Engine {
 
         let prefix = format!("ep:{source}:");
         let (episodes, items): (Vec<&String>, Vec<&String>) = referenced.iter().partition(|id| id.starts_with("ep:"));
-        let gone: Vec<&String> = items.iter().copied().filter(|id| !new.by_id.contains_key(*id)).collect();
+        let missing: Vec<&String> = items.iter().copied().filter(|id| !new.by_id.contains_key(*id)).collect();
         let episodes: Vec<&String> = episodes.into_iter().filter(|id| id.starts_with(&prefix)).collect();
-        if gone.is_empty() && episodes.is_empty() { return; }
-        let changed = self.addresses_changed(source, new, &items, !gone.is_empty());
+        if missing.is_empty() && episodes.is_empty() { return; }
         // o que foi anotado antes de baixar dispensa percorrer o catálogo antigo de novo na publicação
-        let unknown: Vec<&String> = gone.iter().copied().chain(episodes.iter().copied().filter(|_| changed))
-            .filter(|id| !self.user.history_keys.contains_key(*id))
-            .collect();
-        if !unknown.is_empty() {
-            let found = self.identify(&self.store, source, unknown.into_iter(), &providers);
-            self.user.history_keys.extend(found);
-        }
+        self.identify_unknown(source, &missing, &providers);
 
         let identity = |user: &UserData, id: &str| {
             user.history_keys.get(id).cloned()
                 .or_else(|| user.favorite_keys.get(id).or_else(|| user.profile_data.values().find_map(|d| d.favorite_keys.get(id))).cloned().map(HistoryKey::Item))
                 .filter(|key| key.source() == source)
         };
-        let wanted: HashMap<&String, FavoriteKey> = gone.iter()
+        // só o que é desta lista conta: o das outras não está no catálogo novo e continua onde está
+        let wanted: HashMap<&String, FavoriteKey> = missing.iter()
             .filter_map(|id| match identity(&self.user, id)? { HistoryKey::Item(key) => Some((*id, key)), _ => None })
             .collect();
         let candidates = self.matching(new, source, &wanted.values().cloned().collect(), &providers);
         let map: HashMap<String, String> = wanted.into_iter()
             .filter_map(|(id, key)| {
                 let next = candidates.get(&key).cloned().flatten()?;
-                (!self.store.by_id.contains_key(&next)).then(|| (id.clone(), next))
+                let free = !self.store.by_id.contains_key(&next)
+                    && !matches!(self.user.history_keys.get(&next), Some(HistoryKey::Ambiguous { .. }));
+                free.then(|| (id.clone(), next))
             })
             .collect();
 
-        self.old_episode_ids.clear();
-        if changed {
+        if !episodes.is_empty() && (!map.is_empty() || self.addresses_changed(source, new, &items, &providers)) {
+            self.identify_unknown(source, &episodes, &providers);
+            let mut old_ids = HashSet::new();
             for id in episodes {
                 let Some(HistoryKey::Episode { series, season, number, .. }) = identity(&self.user, id) else { continue };
                 if let Some(old) = self.store.episodes_of(&series) {
-                    self.old_episode_ids.extend(old.into_iter().map(|e| e.id));
+                    old_ids.extend(old.into_iter().map(|e| e.id));
                 }
-                if self.user.pending_episodes.len() < MAX_PENDING {
-                    self.user.pending_episodes.insert(id.clone(), (series, season, number));
-                }
+                self.user.pending_episodes.retain(|pending| &pending.0 != id);
+                self.user.pending_episodes.push((id.clone(), series, season, number));
             }
+            self.old_episode_ids.insert(source.to_string(), old_ids);
+            let excess = self.user.pending_episodes.len().saturating_sub(MAX_PENDING);
+            self.user.pending_episodes.drain(..excess);
         }
         self.apply_rebound(source, map);
+        self.trim_history_keys();
     }
 
-    /// Se os endereços desta lista mudaram (senha nova, por exemplo): só então os episódios, que podem não
-    /// estar carregados, ficam anotados para conferir.
-    fn addresses_changed(&self, source: &str, new: &Store, items: &[&String], history_gone: bool) -> bool {
-        if history_gone { return true; }
-        let mut old = self.store.vod.iter().filter(|v| v.source_id == source).map(|v| &v.id)
-            .chain(self.store.live.iter().filter(|c| c.source_id == source).map(|c| &c.id))
-            .take(200).peekable();
-        if old.peek().is_some() {
-            return old.any(|id| !new.by_id.contains_key(id));
+    fn identify_unknown(&mut self, source: &str, ids: &[&String], providers: &HashSet<String>) {
+        let unknown: Vec<&String> = ids.iter().copied().filter(|id| !self.user.history_keys.contains_key(*id)).collect();
+        if !unknown.is_empty() {
+            let found = self.identify(&self.store, source, unknown.into_iter(), providers);
+            self.note_identities(found);
         }
-        // sem o catálogo antigo: os filmes e canais com histórico continuarem é o sinal de que nada mudou
-        !items.iter().any(|id| new.by_id.get(*id).is_some_and(|(kind, _)| *kind != Kind::Series))
+    }
+
+    /// Se os endereços desta lista mudaram (senha nova, por exemplo) sem que filme ou canal com histórico o
+    /// mostre: só então os episódios, que podem não estar carregados, ficam anotados para conferir.
+    fn addresses_changed(&self, source: &str, new: &Store, items: &[&String], providers: &HashSet<String>) -> bool {
+        let old: Vec<&String> = self.store.vod.iter().filter(|v| v.source_id == source).map(|v| &v.id)
+            .chain(self.store.live.iter().filter(|c| c.source_id == source).map(|c| &c.id))
+            .take(200).collect();
+        if !old.is_empty() {
+            // itens saem de uma lista todo dia; endereço novo muda quase todos
+            return old.iter().filter(|id| !new.by_id.contains_key(**id)).count() * 2 > old.len();
+        }
+        // sem o catálogo antigo: um filme ou canal desta lista com histórico continuar é o sinal de que nada mudou
+        !items.iter().any(|id| new.by_id.get(*id).is_some_and(|(kind, _)| *kind != Kind::Series)
+            && Self::favorite_key_for(new, id, providers).is_some_and(|key| key.source_id == source))
     }
 
     /// Aplica as trocas em todos os perfis e as anota para a casca e para o que chegar da conta.
@@ -311,7 +367,8 @@ impl Engine {
         }
         let taken: Vec<(&String, HistoryKey)> = map.iter().filter_map(|(old, new)| user.history_keys.remove(old).map(|key| (new, key))).collect();
         user.history_keys.extend(taken.into_iter().map(|(new, key)| (new.clone(), key)));
-        user.id_aliases.record(source, &map);
+        let favorites: HashSet<&String> = user.favorites.iter().chain(user.profile_data.values().flat_map(|d| d.favorites.iter())).collect();
+        user.id_aliases.record(source, &map, |id| favorites.iter().any(|f| f.as_str() == id));
         for new in self.rebound.values_mut() {
             if let Some(next) = map.get(new) {
                 new.clone_from(next);
@@ -325,11 +382,12 @@ impl Engine {
     /// Religa os episódios anotados cujas séries já têm episódios carregados (todas, ou só `series`).
     pub(super) fn resolve_episodes(&mut self, series: Option<&str>) {
         let mut waiting: HashMap<String, Vec<(String, u32, u32)>> = HashMap::new();
-        for (id, (sid, season, number)) in &self.user.pending_episodes {
+        for (id, sid, season, number) in &self.user.pending_episodes {
             if series.is_none_or(|only| only == sid) {
                 waiting.entry(sid.clone()).or_default().push((id.clone(), *season, *number));
             }
         }
+        let mut done: HashSet<String> = HashSet::new();
         let mut maps: HashMap<String, HashMap<String, String>> = HashMap::new();
         for (sid, pending) in waiting {
             let Some(episodes) = self.store.episodes_of(&sid) else { continue };
@@ -337,17 +395,18 @@ impl Engine {
             let source = sid.split(':').next().unwrap_or_default().to_string();
             for (old, season, number) in pending {
                 if present.contains(old.as_str()) {
-                    self.user.pending_episodes.remove(&old);
+                    done.insert(old);
                     continue;
                 }
                 let mut matches = episodes.iter().filter(|e| e.season == season && e.number == number);
                 if let (Some(only), None) = (matches.next(), matches.next()) {
-                    if self.old_episode_ids.contains(&only.id) { continue; }
-                    self.user.pending_episodes.remove(&old);
+                    if self.old_episode_ids.get(&source).is_some_and(|ids| ids.contains(&only.id)) { continue; }
+                    done.insert(old.clone());
                     maps.entry(source.clone()).or_default().insert(old, only.id.clone());
                 }
             }
         }
+        self.user.pending_episodes.retain(|pending| !done.contains(&pending.0));
         for (source, map) in maps {
             self.apply_rebound(&source, map);
         }
@@ -356,7 +415,7 @@ impl Engine {
     /// A lista foi excluída: nada dela fica anotado.
     pub(super) fn forget_rebinding(&mut self, source: &str) {
         let prefix = format!("ep:{source}:");
-        self.user.pending_episodes.retain(|id, _| !id.starts_with(&prefix));
+        self.user.pending_episodes.retain(|pending| !pending.0.starts_with(&prefix));
         self.user.history_keys.retain(|_, key| key.source() != source);
         self.user.id_aliases.remove_source(source);
     }

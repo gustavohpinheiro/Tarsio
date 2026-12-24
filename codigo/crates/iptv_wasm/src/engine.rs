@@ -590,8 +590,8 @@ pub struct UserData {
     pub epg_dismissed_auto: Vec<String>,
     pub epg_wishlist_seen: HashMap<String, i64>,
     /// Episódios que mudaram de endereço e esperam a série carregar para serem religados.
-    #[serde(skip_serializing_if = "HashMap::is_empty")]
-    pub pending_episodes: HashMap<String, rebind::EpisodeCoords>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pending_episodes: Vec<rebind::PendingEpisode>,
     /// Quem é cada item com histórico, anotado antes de a lista ser atualizada.
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub history_keys: HashMap<String, rebind::HistoryKey>,
@@ -705,7 +705,7 @@ pub struct Engine {
     /// Trocas de id ainda não entregues à casca (`take_rebound_ids`).
     rebound: HashMap<String, String>,
     /// Episódios do catálogo anterior das séries anotadas: nenhum deles é destino de troca.
-    old_episode_ids: HashSet<String>,
+    old_episode_ids: HashMap<String, HashSet<String>>,
     xtream_partial: Option<String>,
     source_diff: Option<SourceDiffJob>,
     recommendation_ranker: Option<iptv_core::recommendations::Ranker>,
@@ -1154,7 +1154,7 @@ impl Engine {
             xtream_bypass_shrink: false,
             tracked: HashMap::new(),
             rebound: HashMap::new(),
-            old_episode_ids: HashSet::new(),
+            old_episode_ids: HashMap::new(),
             xtream_partial: None,
             source_diff: None,
             recommendation_ranker: None,

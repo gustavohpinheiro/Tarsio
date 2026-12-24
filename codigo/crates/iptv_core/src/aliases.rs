@@ -8,41 +8,57 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-/// Trocas guardadas por lista; passando disso saem as mais antigas.
-pub const MAX_ALIASES: usize = 2000;
+/// Trocas guardadas ao todo (uns 70 KB); passando disso saem as mais antigas que não são de favoritos.
+pub const MAX_ALIASES: usize = 1000;
+
+/// Uma troca: lista, id antigo, id atual e se é de um favorito.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Alias(String, String, String, bool);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdAliases(BTreeMap<String, Vec<(String, String)>>);
+pub struct IdAliases(Vec<Alias>);
 
 impl IdAliases {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    /// Acrescenta as trocas de `source`, encurtando cadeias e tirando o que voltou a ser o que era.
-    pub fn record<'a>(&mut self, source: &str, moves: impl IntoIterator<Item = (&'a String, &'a String)>) {
-        let moves: BTreeMap<&String, &String> = moves.into_iter().filter(|(old, new)| old != new).collect();
+    /// Acrescenta as trocas de `source`, encurtando cadeias e tirando o que voltou a ser o que era. Episódio
+    /// não entra: só serve para traduzir o que chega de fora, e favorito não é episódio.
+    pub fn record<'a>(
+        &mut self,
+        source: &str,
+        moves: impl IntoIterator<Item = (&'a String, &'a String)>,
+        favorite: impl Fn(&str) -> bool,
+    ) {
+        let moves: BTreeMap<&String, &String> =
+            moves.into_iter().filter(|(old, new)| old != new && !old.starts_with("ep:")).collect();
         if moves.is_empty() {
             return;
         }
-        let list = self.0.entry(source.to_string()).or_default();
-        for (_, new) in list.iter_mut() {
-            if let Some(next) = moves.get(new) {
-                new.clone_from(next);
+        for alias in self.0.iter_mut().filter(|alias| alias.0 == source) {
+            if let Some(next) = moves.get(&alias.2) {
+                alias.2.clone_from(next);
+                alias.3 |= favorite(next);
             }
         }
-        list.retain(|(old, new)| old != new && !moves.contains_key(old));
-        list.extend(moves.into_iter().map(|(old, new)| (old.clone(), new.clone())));
-        let excess = list.len().saturating_sub(MAX_ALIASES);
-        list.drain(..excess);
+        self.0.retain(|alias| alias.0 != source || (alias.1 != alias.2 && !moves.contains_key(&alias.1)));
+        self.0.extend(moves.into_iter().map(|(old, new)| Alias(source.to_string(), old.clone(), new.clone(), favorite(new))));
+        let mut excess = self.0.len().saturating_sub(MAX_ALIASES);
+        self.0.retain(|alias| {
+            let drop = excess > 0 && !alias.3;
+            excess -= usize::from(drop);
+            !drop
+        });
+        self.0.drain(..excess);
     }
 
     pub fn translate(&self, source: &str, id: &str) -> Option<&str> {
-        self.0.get(source)?.iter().find(|(old, _)| old == id).map(|(_, new)| new.as_str())
+        self.0.iter().find(|alias| alias.0 == source && alias.1 == id).map(|alias| alias.2.as_str())
     }
 
     pub fn remove_source(&mut self, source: &str) {
-        self.0.remove(source);
+        self.0.retain(|alias| alias.0 != source);
     }
 }
 
@@ -56,7 +72,7 @@ mod tests {
 
     fn record(aliases: &mut IdAliases, pairs: &[(&str, &str)]) {
         let pairs = moves(pairs);
-        aliases.record("l", pairs.iter().map(|(a, b)| (a, b)));
+        aliases.record("l", pairs.iter().map(|(a, b)| (a, b)), |_| false);
     }
 
     #[test]
@@ -68,8 +84,12 @@ mod tests {
         record(&mut aliases, &[("c", "a")]);
         assert_eq!((aliases.translate("l", "a"), aliases.translate("l", "c")), (None, Some("a")));
         let many: Vec<(String, String)> = (0..MAX_ALIASES + 5).map(|i| (format!("o{i}"), format!("n{i}"))).collect();
-        aliases.record("m", many.iter().map(|(a, b)| (a, b)));
-        assert_eq!(aliases.translate("m", "o0"), None);
+        // o favorito mais antigo fica; episódio não entra; o teto é de todas as listas
+        aliases.record("m", many.iter().map(|(a, b)| (a, b)), |new| new == "n0");
+        record(&mut aliases, &[("ep:l:s:1", "ep:l:s:2")]);
+        assert_eq!(aliases.translate("l", "ep:l:s:1"), None);
+        assert_eq!(aliases.translate("m", "o0"), Some("n0"));
+        assert_eq!(aliases.translate("m", "o1"), None);
         assert!(aliases.translate("m", &format!("o{}", MAX_ALIASES + 4)).is_some());
         aliases.remove_source("l");
         assert_eq!(aliases.translate("l", "c"), None);

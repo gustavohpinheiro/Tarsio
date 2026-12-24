@@ -358,7 +358,12 @@ pub(crate) fn apply(tx: &Transaction<'_>, source: &str, map: &HashMap<String, St
     }
     pending.extend(map.iter().map(|(old, new)| (old.clone(), new.clone())));
     let mut aliases: IdAliases = setting(tx, ALIASES)?.and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default();
-    aliases.record(source, map);
+    let favorites: HashSet<String> = {
+        let mut st = tx.prepare("SELECT item_key FROM favorites WHERE source_id = ?1")?;
+        let rows = st.query_map([source], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    aliases.record(source, map, |id| favorites.contains(id));
     put_setting(tx, ALIASES, &serde_json::to_string(&aliases)?)?;
     pending.retain(|old, new| old != new);
     put_setting(tx, REBOUND_IDS, &serde_json::to_string(&pending)?)

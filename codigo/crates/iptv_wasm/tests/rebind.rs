@@ -136,9 +136,76 @@ fn episodio_so_fica_anotado_quando_os_enderecos_mudam_e_sai_com_a_lista() {
     assert_eq!(waiting(&e), None);
     // senha nova e o episódio 2 fora do ar: fica esperando voltar
     load(&mut e, "b", &BASE[..3]);
-    assert!(waiting(&e).unwrap().get(&old[1]).is_some());
+    assert_eq!(waiting(&e).unwrap()[0][0], json!(old[1]));
     e.remove_source_items("l");
     let user: Value = serde_json::from_str(&e.user_json()).unwrap();
     assert_eq!(user.get("pending_episodes"), None);
     assert_eq!(user.get("history_keys"), None);
+}
+
+fn pending(e: &Engine) -> Vec<String> {
+    let user: Value = serde_json::from_str(&e.user_json()).unwrap();
+    user.get("pending_episodes").map_or_else(Vec::new, |list| list.as_array().unwrap().iter().map(|p| p[0].as_str().unwrap().to_string()).collect())
+}
+
+#[test]
+fn quem_ja_teve_um_igual_nao_volta_a_ser_unico_numa_lista_parcial() {
+    let twins: &[(&str, &str, &str)] = &[("Filmes", "Filme Dois", "movie/2.mp4"), ("Filmes", "Filme Dois", "movie/3.mp4")];
+    let mut e = Engine::new();
+    load(&mut e, "a", twins);
+    let first = items(&e, "vod")[0].1.clone();
+    e.set_progress(&first, 100, 1000, 1);
+    e.remember_identities();
+    load(&mut e, "a", &twins[..1]);
+    e.remember_identities();
+    load(&mut e, "b", &twins[1..]);
+    assert_eq!(progressed(&e), vec![first]);
+}
+
+#[test]
+fn acima_do_teto_sai_o_episodio_anotado_ha_mais_tempo() {
+    let series = |name: &str, from: u32, count: u32| -> String {
+        let mut out = String::from("#EXTM3U\n");
+        for number in from..from + count {
+            out += &format!("#EXTINF:-1 group-title=\"Séries\",{name} S01E{number:03}\nhttp://exemplo.invalid/{name}/{number}.mp4\n");
+        }
+        out
+    };
+    let mut e = Engine::new();
+    for source in ["l", "m"] {
+        e.load_m3u(source, series(source, 1, 300).as_bytes(), None).unwrap();
+    }
+    for (_, id) in items(&e, "series") {
+        for episode in e.series_info(&id).unwrap()["seasons"][0]["episodes"].as_array().unwrap() {
+            e.set_progress(episode["id"].as_str().unwrap(), 100, 1000, 1);
+        }
+    }
+    // nenhum dos episódios assistidos está mais lá
+    for source in ["l", "m"] {
+        e.load_m3u(source, series(source, 900, 1).as_bytes(), None).unwrap();
+    }
+    let waiting = pending(&e);
+    assert_eq!(waiting.len(), 500);
+    assert_eq!(waiting.iter().filter(|id| id.starts_with("ep:m:")).count(), 300);
+}
+
+#[test]
+fn identidades_anotadas_tem_teto_e_o_favorito_fica() {
+    let mut list = String::from("#EXTM3U\n");
+    for number in 0..1100 {
+        list += &format!("#EXTINF:-1 group-title=\"Filmes\",F{number}\nhttp://exemplo.invalid/{number}.mp4\n");
+    }
+    let mut e = Engine::new();
+    e.load_m3u("l", list.as_bytes(), None).unwrap();
+    let ids: Vec<String> = (0..3).flat_map(|page| e.items_page("vod", "", page * 500, 500).unwrap()["items"].as_array().unwrap().clone()).map(|i| i["id"].as_str().unwrap().into()).collect();
+    // o que a casca guarda (assistidos, recentes) não tem o limite do progresso
+    let tracked: Vec<Value> = ids.iter().map(|id| json!([id, "", 0, 0])).collect();
+    e.set_tracked_ids(&Value::Array(tracked).to_string());
+    e.set_progress(&ids[1099], 100, 1000, 9);
+    e.toggle_favorite(&ids[0]);
+    e.remember_identities();
+    let user: Value = serde_json::from_str(&e.user_json()).unwrap();
+    let kept = user["history_keys"].as_object().unwrap();
+    assert_eq!(kept.len(), 1000);
+    assert!(kept.contains_key(&ids[0]) && kept.contains_key(&ids[1099]));
 }
