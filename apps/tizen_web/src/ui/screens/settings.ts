@@ -180,6 +180,11 @@ export function imdbProgressLines(st: ImdbState): string[] {
   return lines;
 }
 
+/** O seletor de arquivo não existe no Tizen nem no WebView do app Android. */
+export function canPickLocalFile(): boolean {
+  return !isTizen() && !isAndroidShell();
+}
+
 /** Aparelho preparado pelo painel e ainda sem TV tem `last_sync_at` zero. */
 export function deviceLabel(device: AccountDeviceEntry): string {
   const name = device.name + ' (' + device.id.slice(0, 6) + ')';
@@ -645,7 +650,7 @@ export class SettingsScreen extends MainScreen {
           try { this.ctx.core.raw.enable_all_sources(); this.ctx.persistUser(); this.ctx.refresh(); this.refresh(); } catch { this.ctx.toast(tr('profile.error')); }
         } });
         rows.push({ label: '+ ' + tr('set.add_m3u_url'), run: () => this.addM3u() });
-        if (!isTizen()) rows.push({ label: '+ ' + tr('set.add_m3u_file'), run: () => this.addM3uFile() });
+        if (canPickLocalFile()) rows.push({ label: '+ ' + tr('set.add_m3u_file'), run: () => this.addM3uFile() });
         rows.push({ label: '+ ' + tr('set.add_xtream'), run: () => this.addXtream() });
         break;
       }
