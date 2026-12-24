@@ -273,3 +273,16 @@ describe('o que o resto do app enxerga durante a reconexão', () => {
     t.p.stopAll();
   });
 });
+
+describe('arquivo local depois de um fluxo que falhou', () => {
+  it('a falha do arquivo ainda é mostrada', async () => {
+    const a = fakeAdapter({ error: null });
+    const t = makeController(a);
+    t.play(); a.events.error('HTTP 404');
+    a.open.mockImplementationOnce(async () => { a.events.state('error'); a.events.error('erro de mídia 3'); });
+    await t.p.playLocalFile('Gravação', 'file:///rec.ts');
+    expect(t.p.state).toBe('error');
+    expect(a.open).toHaveBeenCalledTimes(2);
+    t.p.stopAll();
+  });
+});

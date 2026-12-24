@@ -761,6 +761,7 @@ export class PlaybackController implements PlayerPort {
     this.openingMs = null;
     this.openStarted = this.nowMs();
     this.lastOpen = null;
+    this.errorHandled = false;
     this.d.onVideoVisibilityChanged?.(true);
     this.d.adapter.setRect(this.d.toScreen(FULLSCREEN));
     this.d.adapter.setAspect(this.aspect);
