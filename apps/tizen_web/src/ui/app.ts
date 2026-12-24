@@ -335,7 +335,7 @@ export class App implements Ctx {
       watchdog.stage(label, stage.activity);
     });
     const dev = isDevBrowser();
-    this.resume = new ResumeStore(this.store, () => this.nowSec(), () => this.core.raw.anonymous?.() ?? false);
+    this.resume = new ResumeStore(this.store, () => this.nowSec(), () => this.core.raw.anonymous?.() ?? false, () => this.warnStorage());
     // progresso e "assistido" valem pelo objeto: o que se viu em qualquer fonte do mesmo título conta
     this.resume.setSiblings({
       of: (id) => { const raw = this.core.raw.version_siblings?.(id); return raw ? JSON.parse(raw) as string[] : []; },
@@ -1807,9 +1807,18 @@ export class App implements Ctx {
       this.core.raw.home_refresh?.();
       return;
     }
-    if (!saveUserData(this.store, this.core.raw)) this.toast(tr('error.storage_full'));
+    if (!saveUserData(this.store, this.core.raw)) this.warnStorage();
     if (this.bootCatalogReady) this.loader?.scheduleHomeWrite();
     this.syncSmartHubPreview();
+  }
+
+  private storageWarned = false;
+
+  /** Uma vez por sessão: repetir a cada gravação cobriria o vídeo de avisos. */
+  private warnStorage(): void {
+    if (this.storageWarned) return;
+    this.storageWarned = true;
+    this.toast(tr('error.storage_full'));
   }
 
   discardHomeLink(): void {
@@ -1995,11 +2004,17 @@ export class App implements Ctx {
     try { return (JSON.parse(this.core.raw.profiles()) as { profiles: { id: string }[] }).profiles.map((p) => p.id); } catch { return ['default']; }
   }
 
-  private followReboundIds(map: Record<string, string>): void {
-    followNewIds(this.store, this.profileIds(), map);
+  /** `false` se o que a casca guarda não coube no armazenamento. */
+  private followReboundIds(map: Record<string, string>): boolean {
+    const saved = followNewIds(this.store, this.profileIds(), map, () => {
+      this.core.raw.drop_rebinding_aids?.();
+      if (!isThinShell()) saveUserData(this.store, this.core.raw);
+    });
+    if (!saved) this.warnStorage();
     this.resume.reload();
     this.persistUser();
     this.refresh();
+    return saved;
   }
 
   /** Casco fino: o núcleo atualiza sozinho; a página busca os ids trocados e diz quais ainda guarda. */
@@ -2007,9 +2022,8 @@ export class App implements Ctx {
     const json = this.core.raw.take_rebound_ids?.() || '{}';
     const map = JSON.parse(json) as Record<string, string>;
     if (Object.keys(map).length) {
-      this.followReboundIds(map);
       // o núcleo só esquece depois de gravado aqui; receber de novo não muda nada
-      this.core.raw.ack_rebound_ids?.(json);
+      if (this.followReboundIds(map)) this.core.raw.ack_rebound_ids?.(json);
     }
     this.pushTrackedIds();
   }

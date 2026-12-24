@@ -193,14 +193,17 @@ function moveKeys<T>(values: Record<string, T>, moves: [string, string][], keep:
 }
 
 /** Leva o que está guardado dos ids antigos para os novos, sem passar por cima do que for mais recente. */
-export function followNewIds(store: Store, profiles: string[], map: Record<string, string>): void {
+export function followNewIds(store: Store, profiles: string[], map: Record<string, string>, makeRoom?: () => void): boolean {
   const moves = Object.entries(map).filter(([old, id]) => old !== id);
-  if (!moves.length) return;
+  let saved = true;
+  if (!moves.length) return saved;
   for (const profile of profiles) {
     const prefix = profilePrefix(profile);
     const move = <T>(key: string, fallback: T, change: (value: T) => boolean) => {
       const value = store.load<T>(prefix + key, fallback);
-      if (value && change(value)) store.save(prefix + key, value);
+      if (!value || !change(value) || store.save(prefix + key, value)) return;
+      makeRoom?.();
+      if (!store.save(prefix + key, value)) saved = false;
     };
     move<Data>('resume', { entries: {} }, (data) => {
       if (!data.entries || !moveKeys(data.entries, moves, (kept, moved) => (kept.at < moved.at ? moved : kept))) return false;
@@ -231,6 +234,7 @@ export function followNewIds(store: Store, profiles: string[], map: Record<strin
       return true;
     });
   }
+  return saved;
 }
 
 export class ResumeStore {
@@ -240,7 +244,12 @@ export class ResumeStore {
     private readonly store: Store,
     private readonly nowSec: () => number,
     private readonly anonymousFromCore?: () => boolean,
+    private readonly onSaveFailed: () => void = () => {},
   ) {}
+
+  private write<T>(key: string, value: T): void {
+    if (!this.store.save(key, value)) this.onSaveFailed();
+  }
 
   // ------------------------------------------------------- versões do mesmo título
 
@@ -549,7 +558,7 @@ export class ResumeStore {
   }
 
   private saveManual(): void {
-    this.store.save(this.key('watched'), Array.from(this.manualSet()));
+    this.write(this.key('watched'), Array.from(this.manualSet()));
   }
 
   private watchedAtMap(): Record<string, number> {
@@ -558,7 +567,7 @@ export class ResumeStore {
   }
 
   private saveWatchedAt(): void {
-    this.store.save(this.key('watchedat'), this.watchedAtMap());
+    this.write(this.key('watchedat'), this.watchedAtMap());
   }
 
   private totalsMap(): Record<string, number> {
@@ -572,7 +581,7 @@ export class ResumeStore {
   }
 
   private saveEpCoords(): void {
-    this.store.save(this.key('epcoords'), this.epCoordsMap());
+    this.write(this.key('epcoords'), this.epCoordsMap());
   }
 
   // ---------------------------------------------------------------- assistidos
@@ -638,7 +647,7 @@ export class ResumeStore {
     if (t[seriesId] === total) return;
     t[seriesId] = total;
     this.revision++;
-    this.store.save(this.key('seriestotals'), t);
+    this.write(this.key('seriestotals'), t);
   }
 
   /** Estado assistido de um episódio considerando todas as versões da série por `(temporada, número)`. */
@@ -762,7 +771,7 @@ export class ResumeStore {
       const e = d.entries[id];
       if (e) {
         d.entries[id] = { ...e, done: true, pos: 0, at: now };
-        this.store.save(this.key('resume'), d);
+        this.write(this.key('resume'), d);
       }
       const c = this.coordOf(id, e);
       if (c && c[1] > 0 && c[2] > 0) {
@@ -781,7 +790,7 @@ export class ResumeStore {
           touched = true;
         }
       }
-      if (touched) this.store.save(this.key('resume'), d);
+      if (touched) this.write(this.key('resume'), d);
     }
     this.saveWatchedAt();
     this.saveManual();
@@ -819,7 +828,7 @@ export class ResumeStore {
         if (e && (requested.has(id) || e.done)) delete d.entries[id];
       }
     }
-    this.store.save(this.key('resume'), d);
+    this.write(this.key('resume'), d);
     this.saveWatchedAt();
     this.saveManual();
     if (coordsDirty) this.saveEpCoords();
@@ -892,7 +901,7 @@ export class ResumeStore {
     // reassistindo (< 95 %): deixa de contar como marcado à mão
     if (!done && this.manualSet().delete(meta.id)) this.saveManual();
     this.trim(d);
-    this.store.save(this.key('resume'), d);
+    this.write(this.key('resume'), d);
     return entry;
   }
 
@@ -906,7 +915,7 @@ export class ResumeStore {
       this.saveWatchedAt();
     }
     this.revision++;
-    this.store.save(this.key('resume'), d);
+    this.write(this.key('resume'), d);
   }
 
   /**
@@ -930,7 +939,7 @@ export class ResumeStore {
     if (profile !== this.profile || this.get(entry.id)) return false;
     this.load().entries[entry.id] = { ...entry };
     this.revision++;
-    this.store.save(this.key('resume'), this.load());
+    this.write(this.key('resume'), this.load());
     return true;
   }
 
@@ -965,7 +974,7 @@ export class ResumeStore {
       const sc = snapshot.epCoords?.[id];
       if (sc) { coords[id] = sc; coordsDirty = true; }
     }
-    this.store.save(this.key('resume'), this.load());
+    this.write(this.key('resume'), this.load());
     this.saveManual(); this.saveWatchedAt();
     if (coordsDirty) this.saveEpCoords();
     this.revision++;
@@ -979,7 +988,7 @@ export class ResumeStore {
     const item = items[index];
     const wasLast = this.lastLive()?.id === id;
     items.splice(index, 1);
-    this.store.save(this.key('recentlive'), items);
+    this.write(this.key('recentlive'), items);
     if (wasLast) this.store.remove(this.key('lastlive'));
     this.revision++;
     return { profile: this.profile, item, index, wasLast };
@@ -990,18 +999,18 @@ export class ResumeStore {
     const items = this.recentLive(MAX_RECENT);
     if (items.some(item => item.id === removed.item.id)) return false;
     items.splice(Math.min(removed.index, items.length), 0, removed.item);
-    this.store.save(this.key('recentlive'), items.slice(0, MAX_RECENT));
-    if (removed.wasLast && !this.lastLive()) this.store.save(this.key('lastlive'), removed.item);
+    this.write(this.key('recentlive'), items.slice(0, MAX_RECENT));
+    if (removed.wasLast && !this.lastLive()) this.write(this.key('lastlive'), removed.item);
     this.revision++;
     return true;
   }
 
   clearHistory(): void {
     for (const key of ['resume', 'watched', 'watchedat', 'seriestotals', 'epcoords', 'lastlive', 'recentlive']) this.store.remove(this.key(key));
-    this.store.save(this.key('lastlivecategory'), '');
+    this.write(this.key('lastlivecategory'), '');
     if (this.profile === 'default') {
       const prefs = this.store.load<Record<string, unknown>>('prefs', {});
-      if (prefs && typeof prefs === 'object' && 'lastLiveCategory' in prefs) { delete prefs.lastLiveCategory; this.store.save('prefs', prefs); }
+      if (prefs && typeof prefs === 'object' && 'lastLiveCategory' in prefs) { delete prefs.lastLiveCategory; this.write('prefs', prefs); }
     }
     this.cache = null; this.manual = null; this.watchedAt = null; this.totals = null;
     this.epCoords = null; this.epCoordsMem.clear();
@@ -1026,16 +1035,16 @@ export class ResumeStore {
   }
 
   setLastLiveCategory(id: string): void {
-    if (!this.isAnonymous()) this.store.save(this.key('lastlivecategory'), id);
+    if (!this.isAnonymous()) this.write(this.key('lastlivecategory'), id);
   }
 
   setLastLive(id: string, name: string): void {
     if (this.isAnonymous()) return;
     const at = this.nowSec();
-    this.store.save(this.key('lastlive'), { id, name, at });
+    this.write(this.key('lastlive'), { id, name, at });
     const rec = this.recentLive(MAX_RECENT).filter((r) => r.id !== id);
     rec.unshift({ id, name, at });
-    this.store.save(this.key('recentlive'), rec.slice(0, MAX_RECENT));
+    this.write(this.key('recentlive'), rec.slice(0, MAX_RECENT));
   }
 
   /** Canais assistidos recentemente (mais novo primeiro). */

@@ -11,6 +11,7 @@ import { Core } from '../src/core/engine';
 import { Net } from '../src/core/net';
 import { followNewIds, ResumeStore, trackedItems } from '../src/core/resume';
 import { SourceLoader } from '../src/core/sources';
+import { App } from '../src/ui/app';
 import { MemoryBlobStore, MemoryKV, saveUserData, Store } from '../src/core/storage';
 import type { EngineApi, Item, SourceRecord } from '../src/types';
 
@@ -296,6 +297,60 @@ describe('sem espaço para gravar', () => {
     expect(store.load<{ favorites: string[] }>('user', { favorites: [] }).favorites).toEqual(['a']);
     user.favorites = ['y'.repeat(300)];
     expect(saveUserData(store, raw)).toBe(false);
+  });
+});
+
+describe('sem espaço para o que a casca guarda', () => {
+  /** Armazenamento em que, depois de `full()`, nada novo é gravado até `free()`. */
+  const limited = () => {
+    const kv = new MemoryKV();
+    const set = kv.setItem.bind(kv);
+    let blocked = false;
+    kv.setItem = (key: string, value: string) => { if (blocked) throw new Error('QuotaExceededError'); set(key, value); };
+    const store = new Store(kv);
+    store.save('watched', ['a']);
+    return { store, full: () => { blocked = true; }, free: () => { blocked = false; } };
+  };
+
+  it('libera os dados de religação e tenta de novo, ou diz que não gravou', () => {
+    const x = limited();
+    x.full();
+    expect(followNewIds(x.store, ['default'], { a: 'b' })).toBe(false);
+    expect(followNewIds(x.store, ['default'], { a: 'b' }, () => x.free())).toBe(true);
+    expect(x.store.load<string[]>('watched', [])).toEqual(['b']);
+  });
+
+  it('o núcleo nativo só é confirmado depois de gravado', () => {
+    const x = limited();
+    const ack = vi.fn();
+    const drop = vi.fn();
+    const toast = vi.fn();
+    const app = Object.assign(Object.create(App.prototype), {
+      store: x.store, core: { raw: { take_rebound_ids: () => '{"a":"b"}', ack_rebound_ids: ack, drop_rebinding_aids: drop, user_json: () => '{}' } },
+      resume: { reload: () => {} }, profileIds: () => ['default'], persistUser: () => {}, refresh: () => {}, pushTrackedIds: () => {}, toast,
+    }) as { followNativeIds(): void };
+    x.full();
+    app.followNativeIds();
+    app.followNativeIds();
+    expect(drop).toHaveBeenCalled();
+    expect(ack).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledTimes(1);
+    x.free();
+    app.followNativeIds();
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(x.store.load<string[]>('watched', [])).toEqual(['b']);
+  });
+
+  it('avisa quando o continuar assistindo ou o assistido não são gravados', () => {
+    const x = limited();
+    const failed = vi.fn();
+    const resume = new ResumeStore(x.store, () => 5000, undefined, failed);
+    x.full();
+    resume.save({ id: 'm', kind: 'vod', name: 'm' }, 100, 1000);
+    expect(failed).toHaveBeenCalled();
+    failed.mockClear();
+    resume.setWatched('m', true);
+    expect(failed).toHaveBeenCalled();
   });
 });
 
