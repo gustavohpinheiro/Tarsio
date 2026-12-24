@@ -196,6 +196,7 @@ describe('3. legendas: estilo, atraso e encaminhamento do casco Android', () => 
     let pos = 1000;
     let emitSub: ((c: { text: string; startMs: number; endMs: number }) => void) | undefined;
     const playback = {
+      position() { return (this as any).adapter.position(); },
       live: false,
       state: 'playing',
       reconnecting: 0,
@@ -241,6 +242,7 @@ describe('4. pular abertura manual configurável e exportação/backup de prefer
     const seekBy = vi.fn();
     const seekTo = vi.fn();
     const playback = {
+      position() { return (this as any).adapter.position(); },
       live: false,
       state: 'playing',
       reconnecting: 0,
@@ -285,6 +287,7 @@ describe('4. pular abertura manual configurável e exportação/backup de prefer
     let pos = 700_000;
     let currentId = 'ep:ser:1';
     const playback = {
+      position() { return (this as any).adapter.position(); },
       live: false,
       state: 'playing',
       reconnecting: 0,
@@ -488,6 +491,7 @@ describe('5. aviso de limite de conexões e estatísticas da reprodução', () =
     const root = new FakeElement();
     const modal = new ModalHost(root as unknown as HTMLElement);
     const playback = {
+      position() { return (this as any).adapter.position(); },
       live: true,
       state: 'playing',
       reconnecting: 0,
@@ -540,6 +544,7 @@ describe('6. ergonomia do ao vivo: mini guia sobre o vídeo', () => {
       { id: 'c3', kind: 'live' as const, name: 'Canal 3', n: 3 },
     ];
     const playback = {
+      position() { return (this as any).adapter.position(); },
       live: true,
       state: 'playing',
       reconnecting: 0,

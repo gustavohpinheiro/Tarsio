@@ -94,13 +94,14 @@ describe('ponto do filme', () => {
     t.p.stopAll();
   });
 
-  it('o mesmo "fim" repetido no mesmo ponto é aceito', async () => {
+  it('o mesmo "fim" repetido no mesmo ponto para ali, sem dar por visto', async () => {
     const { a, t } = playingAt(600_000);
     a.events.state('ended');
     await advance(1000);
     a.time(600_000);
     a.events.state('ended');
-    expect(t.p.state).toBe('ended');
+    expect(t.p.state).toBe('error');
+    expect(t.saved()!.done).toBeFalsy();
     t.p.stopAll();
   });
 
@@ -142,12 +143,12 @@ describe('ponto do filme: buscas e rede', () => {
     t.p.stopAll();
   });
 
-  it('se o servidor ignora o salto, depois de um minuto vale a posição real', async () => {
+  it('se o servidor ignora o salto, o ponto antigo continua guardado', async () => {
     const { a, t } = await reopening();
     await advance(1000);
     for (let ms = 1000; ms <= 62_000; ms += 1000) a.time(ms);
     t.p.saveProgress(true);
-    expect(t.saved()!.pos).toBe(62);
+    expect(t.saved()!.pos).toBe(600);
     t.p.stopAll();
   });
 });

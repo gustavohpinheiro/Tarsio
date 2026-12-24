@@ -144,6 +144,7 @@ describe('relógio do player desativável', () => {
     const modal = new ModalHost(root as unknown as HTMLElement);
     const prefs: Prefs = { ...DEFAULT_PREFS, playerClock: 'always' };
     const playback = {
+      position() { return (this as any).adapter.position(); },
       live: false, state: 'playing', reconnecting: 0, currentId: 'v1', suspended: null,
       adapter: { name: 'html5', position: () => 10000, duration: () => 100000 },
       tracks: () => [], nextEpisodeCached: () => null, providerBusy: () => true,

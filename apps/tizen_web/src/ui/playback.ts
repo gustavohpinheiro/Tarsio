@@ -45,6 +45,8 @@ export interface PlaybackDeps {
   onVideoFilterFailed?: () => void;
   /** Canal com gravação em andamento (reabrir o fluxo a interromperia). */
   isRecording?: (id: string) => boolean;
+  /** O fluxo do item caiu; chamado antes de fechar o reprodutor (quem grava por ele encerra como interrompida). */
+  onDropped?: (id: string) => void;
   onAspectChanged?: (mode: AspectMode) => void;
   onOpenLive?: (id: string) => void;
   /** Antes de conectar ao provedor (inclusive prévia, troca e retomada): para os downloads de fundo. */
@@ -92,8 +94,6 @@ export const REFUSED_GRACE_MS = 120_000;
 
 /** Folga para uma reabertura ser dada como chegada ao ponto pedido (o salto cai no quadro-chave anterior). */
 const ARRIVAL_SLACK_MS = 15_000;
-/** Tocando por tanto tempo antes do ponto pedido, o salto não vai mais acontecer: vale a posição real. */
-const SEEK_IGNORED_MS = 60_000;
 
 /** Estado guardado ao minimizar/ocultar o app durante a reprodução para voltar pausado sem tela preta. */
 export interface SuspendedPlayback {
@@ -161,8 +161,14 @@ export class PlaybackController implements PlayerPort {
   private attempts = 0;
   private refusals = 0;
   /** Queda em curso: desde quando, e se começou (ou passou) por um vídeo que tocava. */
-  private outage: { since: number; played: boolean } | null = null;
+  private outage: { since: number | null; waited: number; played: boolean } | null = null;
   private awakeHeld = false;
+  /** Filme pausado que caiu: nada conectado e nenhuma tentativa até pedirem para tocar. */
+  private parked = false;
+  private pausedByUser = false;
+  /** Tempo tocado desde a última queda, somado entre travadinhas e pausas. */
+  private playedMs = 0;
+  private playingSince: number | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private onlineHandler: (() => void) | undefined;
   private stableTimer: ReturnType<typeof setTimeout> | undefined;
@@ -175,7 +181,6 @@ export class PlaybackController implements PlayerPort {
   private prematureEndMs: number | null = null;
   /** Ponto pedido por uma abertura que ainda não chegou lá: posições anteriores não são gravadas. */
   private floorMs: number | null = null;
-  private belowFloorFromMs: number | null = null;
   private openGeneration = 0;
   private stallTimer: ReturnType<typeof setTimeout> | undefined;
   private frameReadyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -257,6 +262,7 @@ export class PlaybackController implements PlayerPort {
   // ------------------------------------------------------------------ eventos do player
 
   private onState(s: PlayerState): void {
+    if (this.parked) return;
     // à espera da próxima tentativa o reprodutor está fechado: o que ainda chegar é da abertura anterior
     if (this.closing || (this.retryTimer !== undefined && s !== 'playing')) return;
     // o erro só vira estado depois que `onError` decide: quem observa não vê "erro" no meio de uma reconexão
@@ -273,14 +279,19 @@ export class PlaybackController implements PlayerPort {
     this.state = s;
     this.clearStall();
     this.clearStable();
-    if (s === 'playing' || s === 'paused') this.holdAwake(false);
+    if (s === 'playing' || s === 'paused') {
+      this.holdAwake(false);
+      this.pausedByUser = s === 'paused';
+      this.stopOutageClock();
+    }
     if (s === 'playing') {
       this.cancelRetry();
       this.errorHandled = false;
       if (this.currentId) this.lastGood.set(this.currentId, this.nowMs());
       if (this.outage) {
         this.outage.played = true;
-        this.stableTimer = setTimeout(() => this.endOutage(), STABLE_PLAY_MS);
+        this.playingSince = this.nowMs();
+        this.stableTimer = setTimeout(() => this.endOutage(), Math.max(0, STABLE_PLAY_MS - this.playedMs));
       }
       this.openingMs = Math.max(0, this.nowMs() - this.openStarted);
       if (this.currentId && this.currentFormat && this.trialFormat && !this.lastOpen?.preview) this.d.onFormatWorking?.(this.currentId, this.currentFormat);
@@ -323,8 +334,9 @@ export class PlaybackController implements PlayerPort {
       this.notify();
       return;
     }
-    if (this.retryTimer !== undefined || this.errorHandled) return;
+    if (this.parked || this.retryTimer !== undefined || this.errorHandled) return;
     this.errorHandled = true;
+    if (this.currentId && !this.lastOpen?.preview) this.d.onDropped?.(this.currentId);
     const known = this.playedBefore();
     this.lastError = message;
     this.lastErrorKind = classifyPlayerError(this.d.core.raw, message, known);
@@ -369,12 +381,15 @@ export class PlaybackController implements PlayerPort {
   }
 
   private tryAlternateFormat(cause: string, known: boolean): boolean {
-    if (['auth', 'forbidden', 'removed', 'account_expired', 'account_disabled'].includes(cause)) return false;
+    if (['auth', 'forbidden', 'connection_limit', 'removed', 'account_expired', 'account_disabled'].includes(cause)) return false;
     const alternative = this.d.core.raw.alternate_live_format?.(this.live, this.currentFormat ?? '', this.formatFallbackTried, !!this.lastOpen, known, this.lastErrorKind ?? '', true);
     if (!alternative) return false;
     this.formatFallbackTried = true;
     this.trialFormat = alternative as 'ts' | 'hls';
-    this.outage ??= { since: this.nowMs(), played: this.hasPlayed };
+    this.outage ??= { since: this.nowMs(), waited: 0, played: this.hasPlayed };
+    this.outage.since ??= this.nowMs();
+    this.clearStable();
+    this.playedMs = 0;
     this.attempts++;
     this.waitAndReopen(this.d.core.raw.playback_recovery_delay('network', this.outage.played, 0, 0) ?? 0, true);
     return true;
@@ -390,14 +405,19 @@ export class PlaybackController implements PlayerPort {
     const preview = !!this.lastOpen.preview;
     if (!errorClass || errorClass === 'never' || (preview && errorClass !== 'network')) return false;
     const now = this.nowMs();
-    const outage = this.outage ?? { since: now, played: this.hasPlayed };
+    const outage = this.outage ?? { since: now, waited: 0, played: this.hasPlayed };
     const refused = errorClass === 'refused';
     const played = refused
       ? outage.played || now - (this.lastGood.get(this.currentId) ?? -Infinity) < REFUSED_GRACE_MS
       : outage.played;
-    const delay = rules.playback_recovery_delay(preview ? 'preview' : errorClass, played, refused ? this.refusals : this.attempts, now - outage.since);
+    const delay = rules.playback_recovery_delay(preview ? 'preview' : errorClass, played, refused ? this.refusals : this.attempts,
+      outage.waited + (outage.since === null ? 0 : now - outage.since));
     if (delay === undefined || delay === null) return false;
     this.outage = outage;
+    outage.since ??= now;
+    this.playedMs = 0;
+    // pausado não há o que insistir: reabre quando pedirem para tocar (nenhuma conexão até lá)
+    if (this.pausedByUser && !this.live && !this.catchup) { this.park(); return true; }
     if (refused) this.refusals++;
     else this.attempts++;
     // o formato alternativo não tocou: as próximas tentativas voltam ao preferido
@@ -407,6 +427,47 @@ export class PlaybackController implements PlayerPort {
     }
     this.waitAndReopen(delay, false);
     return true;
+  }
+
+  /** Só o tempo sem tocar e sem pausa conta no prazo das tentativas. */
+  private stopOutageClock(): void {
+    const o = this.outage;
+    if (!o || o.since === null) return;
+    o.waited += this.nowMs() - o.since;
+    o.since = null;
+  }
+
+  /** Fecha tudo e fica pausado no ponto guardado. */
+  private park(): void {
+    this.saveProgress(true);
+    this.cancelRetry();
+    this.clearStall();
+    this.clearStable();
+    this.openGeneration++;
+    this.closeAdapter();
+    this.holdAwake(false);
+    this.stopOutageClock();
+    this.parked = true;
+    this.reconnecting = 0;
+    this.state = 'paused';
+    this.notify();
+  }
+
+  pausePlayback(): void {
+    if (this.parked) return;
+    if (!this.live && !this.catchup) {
+      this.pausedByUser = true;
+      // pausa pedida durante a reconexão: não há reprodutor para pausar
+      if (this.lastOpen && (this.retryTimer !== undefined || this.reconnecting > 0)) { this.park(); return; }
+    }
+    this.d.adapter.pause();
+  }
+
+  resumePlayback(): void {
+    this.pausedByUser = false;
+    if (!this.parked || !this.lastOpen) { this.d.adapter.play(); return; }
+    this.endOutage();
+    void this.open({ ...this.lastOpen, startMs: Math.max(0, this.lastPosMs - 2000), startPaused: false }, true);
   }
 
   private waitAndReopen(delay: number, fromStart: boolean): void {
@@ -447,12 +508,15 @@ export class PlaybackController implements PlayerPort {
   }
 
   private clearStable(): void {
+    if (this.playingSince !== null) this.playedMs += this.nowMs() - this.playingSince;
+    this.playingSince = null;
     if (this.stableTimer) clearTimeout(this.stableTimer);
     this.stableTimer = undefined;
   }
 
   private endOutage(): void {
     this.clearStable();
+    this.playedMs = 0;
     this.outage = null;
     this.attempts = 0;
     this.refusals = 0;
@@ -468,11 +532,22 @@ export class PlaybackController implements PlayerPort {
       const dur = this.d.adapter.duration?.() || this.lastDurMs;
       const pos = Math.max(this.lastPosMs, this.d.adapter.position?.() || 0);
       if (!(dur > 0) || dur - pos <= Math.max(30_000, dur * 0.1)) return false;
-      if (this.prematureEndMs !== null && Math.abs(pos - this.prematureEndMs) < 5000) return false;
+      if (this.prematureEndMs !== null && Math.abs(pos - this.prematureEndMs) < 5000) { this.stopShort(); return true; }
       this.prematureEndMs = pos;
     }
     this.onError('network: stream ended early');
     return true;
+  }
+
+  /** Acabou de novo no mesmo ponto, longe do fim: para ali, sem dar por visto. */
+  private stopShort(): void {
+    this.saveProgress(true);
+    if (this.currentId) this.d.onDropped?.(this.currentId);
+    this.clearStall();
+    this.cancelRetry();
+    this.lastError = 'network: stream ended early';
+    this.lastErrorKind = 'network';
+    this.giveUp();
   }
 
   /** Nova tentativa explícita: conexão nova, estado limpo e a posição mais recente em VOD. */
@@ -491,18 +566,18 @@ export class PlaybackController implements PlayerPort {
     void this.open({ ...this.lastOpen, startMs: 0 });
   }
 
-  /** A posição informada é do ponto pedido, ou o reprodutor ainda não chegou nele? */
+  /**
+   * A posição informada é do ponto pedido, ou o reprodutor ainda não chegou nele? Um servidor que ignora a busca
+   * recomeça do zero: o ponto antigo fica até a pessoa buscar ou o vídeo passar dele.
+   */
   private arrived(posMs: number): boolean {
-    if (this.floorMs === null) return true;
-    if (posMs >= this.floorMs - ARRIVAL_SLACK_MS) { this.floorMs = null; return true; }
-    if (posMs > 0) this.belowFloorFromMs ??= posMs;
-    if (this.belowFloorFromMs !== null && posMs - this.belowFloorFromMs >= SEEK_IGNORED_MS) { this.floorMs = null; return true; }
-    return false;
+    if (this.floorMs !== null && posMs >= this.floorMs - ARRIVAL_SLACK_MS) this.floorMs = null;
+    return this.floorMs === null;
   }
 
   /** Posição de reprodução confiável (ms): nunca a de um reprodutor fechado, caído ou a caminho do ponto pedido. */
   position(): number {
-    if (this.retryTimer !== undefined || this.floorMs !== null) return this.lastPosMs;
+    if (this.parked || this.retryTimer !== undefined || this.floorMs !== null) return this.lastPosMs;
     const now = this.d.adapter.position();
     if (this.state === 'error') return Math.max(this.lastPosMs, now || 0);
     return now > 0 ? now : this.lastPosMs;
@@ -515,7 +590,7 @@ export class PlaybackController implements PlayerPort {
   }
 
   private onTime(posMs: number, durMs: number) {
-    if (this.retryTimer !== undefined) return;
+    if (this.parked || this.retryTimer !== undefined) return;
     if (durMs > 0) this.lastDurMs = durMs;
     const arrived = this.arrived(posMs);
     if (arrived) this.lastPosMs = posMs;
@@ -671,7 +746,9 @@ export class PlaybackController implements PlayerPort {
     const canStart = () => generation === this.openGeneration && (!this.d.core.raw?.confirm_playback || (a.req.access_ticket !== undefined && this.d.core.raw.confirm_playback(a.id, a.req.access_ticket)));
     if (!canStart()) { this.stopAll(true); return; }
     this.errorHandled = false;
+    this.parked = false;
     this.clearStable();
+    if (!reconnect) { this.pausedByUser = false; }
     if (!reconnect) { this.cancelRetry(); this.endOutage(); this.holdAwake(false); this.prematureEndMs = null; }
     const snap = this.d.core.snapshot();
     const ua = a.req.headers['User-Agent'];
@@ -701,7 +778,6 @@ export class PlaybackController implements PlayerPort {
     }
     this.lastSaveMs = this.nowMs();
     this.floorMs = !a.live && a.startMs > 0 ? a.startMs : null;
-    this.belowFloorFromMs = null;
     if (!reconnect && !a.preview) {
       this.d.onBeforeOpen?.(a.id, a.live);
       if (a.live) this.d.onOpenLive?.(a.id);
@@ -910,6 +986,8 @@ export class PlaybackController implements PlayerPort {
     this.cancelRetry();
     this.endOutage();
     this.holdAwake(false);
+    this.parked = false;
+    this.pausedByUser = false;
     this.openGeneration++;
     this.clearStall();
     this.clearFrameReadyTimer();
@@ -1006,6 +1084,7 @@ export class PlaybackController implements PlayerPort {
     const frameUrl = this.d.adapter.captureFrame?.() ?? null;
     this.cancelRetry();
     this.holdAwake(false);
+    this.parked = false;
     this.clearStable();
     this.openGeneration++;
     this.clearStall();
@@ -1174,22 +1253,24 @@ export class PlaybackController implements PlayerPort {
   }
 
   togglePause(): void {
-    if (this.state === 'paused') this.d.adapter.play();
-    else this.d.adapter.pause();
+    if (this.state === 'paused') this.resumePlayback();
+    else this.pausePlayback();
   }
 
   /** Busca pedida pela pessoa: passa a ser o ponto a guardar, mesmo para trás. */
   seekTo(ms: number): void {
-    // à espera de reconexão não há onde buscar
-    if (this.retryTimer !== undefined) return;
+    // até a reabertura tocar não há onde buscar
+    if (this.retryTimer !== undefined || this.reconnecting > 0) return;
     this.floorMs = null;
     this.lastPosMs = Math.max(0, ms);
+    // pausado e desligado: a reabertura parte daqui
+    if (this.parked) { this.saveProgress(false); this.notify(); return; }
     this.d.adapter.seekTo(ms);
   }
 
   seekBy(ms: number): void {
-    const dur = this.d.adapter.duration();
-    const target = this.d.adapter.position() + ms;
+    const dur = this.d.adapter.duration() || this.lastDurMs;
+    const target = this.position() + ms;
     this.seekTo(dur > 0 ? Math.min(dur - 1000, Math.max(0, target)) : Math.max(0, target));
   }
 
