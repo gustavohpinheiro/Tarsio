@@ -867,6 +867,9 @@ const S: Record<string, Row> = {
   'rec.notice_accepted': ['Aceito', 'Accepted', 'Aceptado'],
   'rec.notice_not_accepted': ['Não aceito', 'Not accepted', 'No aceptado'],
   'rec.storage': ['Armazenamento', 'Storage', 'Almacenamiento'],
+  'rec.storage_internal': ['Armazenamento interno', 'Internal storage', 'Almacenamiento interno'],
+  'rec.storage_shared': ['Armazenamento compartilhado', 'Shared storage', 'Almacenamiento compartido'],
+  'rec.storage_card': ['USB / Cartão ({0})', 'USB / Card ({0})', 'USB / Tarjeta ({0})'],
   'rec.storage_free': ['{0} livres', '{0} free', '{0} libres'],
   'rec.storage_none': ['Sem armazenamento disponível', 'No storage available', 'Sin almacenamiento disponible'],
   'rec.limit': ['Limite de espaço para gravações', 'Recording space limit', 'Límite de espacio para grabaciones'],
@@ -1255,6 +1258,14 @@ export function epgErrorText(error: string, raw?: { diagnostic_key?(json: string
 /** Rótulo de uma faixa no menu; o player nativo pode não informar idioma nem nome. */
 export function trackName(track: { lang: string; label: string }, position: number, kindName: string): string {
   return track.lang ? trackLanguage(track.lang) : track.label || `${kindName} ${position + 1}`;
+}
+
+/** Nome de uma raiz de gravação no idioma da tela; o casco manda só um rótulo fixo em português. */
+export function storageName(root: { id: string; label: string }): string {
+  if (root.id === 'internal' || root.id === 'wgt-private') return tr('rec.storage_internal');
+  if (root.id === 'external') return tr('rec.storage_shared');
+  const card = /^usb_(\d+)$/.exec(root.id);
+  return card ? tr('rec.storage_card', card[1]) : root.label;
 }
 
 /** Nome legível dos códigos de áudio e legenda mais comuns. */
