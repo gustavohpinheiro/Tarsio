@@ -66,6 +66,8 @@ class NativePlayer(
         emitEvent(type, body)
     }
     private var player: ExoPlayer? = null
+    /** Sockets do [player] atual; fechados junto com ele, antes de qualquer outra abertura. */
+    private var connections: PlayerConnections? = null
     /** O item atual foi aberto com o processamento de vídeo (filtro de imagem) montado. */
     private var effectsOn = false
     private var generation = 0
@@ -260,7 +262,8 @@ class NativePlayer(
             val ua = o.optString("userAgent", "").ifEmpty { "Tarsio/0.1" }
             val live = o.optBoolean("live", false)
             val bufMs = o.optInt("bufferMs", 0).coerceIn(0, 60_000)
-            val okHttpFactory = OkHttpDataSource.Factory(http).setUserAgent(ua)
+            val own = PlayerConnections(http).also { connections = it }
+            val okHttpFactory = OkHttpDataSource.Factory(own).setUserAgent(ua)
             val factory = DefaultMediaSourceFactory(recorder.wrapDataSourceFactory(okHttpFactory))
             val minBuf = if (live && bufMs > 0) bufMs.coerceAtLeast(1500) else DefaultLoadControl.DEFAULT_MIN_BUFFER_MS
             val load = DefaultLoadControl.Builder()
@@ -501,6 +504,8 @@ class NativePlayer(
             it.removeListener(listener)
             it.release()
         }
+        connections?.close()
+        connections = null
         player = null
         effectsOn = false
         audioProcessor = null
