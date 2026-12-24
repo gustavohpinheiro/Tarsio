@@ -882,6 +882,7 @@ export class App implements Ctx {
     applyStage(this.stage, v.w, v.h);
     // computador: o vídeo em tela cheia acompanha a janela
     if (isDesktopUi() && this.playback && this.core.snapshot().screen === 'player') this.playback.setRect(FULLSCREEN);
+    else this.playback?.refitRect();
   }
   private fitSize: { w: number; h: number } | null = null;
 

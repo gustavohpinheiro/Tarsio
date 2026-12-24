@@ -117,6 +117,7 @@ export class PlaybackController implements PlayerPort {
   currentUrl: string | null = null;
   live = true;
   private lastSaveMs = 0;
+  private lastRect: Rect | null = null;
   private listeners: (() => void)[] = [];
   private subtitleListeners: ((cue: SubtitleCue) => void)[] = [];
   private finishedListeners: ((e: ResumeEntry) => void)[] = [];
@@ -572,7 +573,7 @@ export class PlaybackController implements PlayerPort {
     const held = this.d.beforeStream?.();
     if (held) { await held; if (generation !== this.openGeneration) return; }
     this.d.onVideoVisibilityChanged?.(true);
-    this.d.adapter.setRect(this.d.toScreen(a.rect));
+    this.place(a.rect);
     this.d.adapter.setAspect(this.aspect);
     this.applyVideoFilter();
     if (this.d.audio) this.d.adapter.setAudio?.(this.d.audio());
@@ -639,7 +640,7 @@ export class PlaybackController implements PlayerPort {
     this.openStarted = this.nowMs();
     this.lastOpen = null;
     this.d.onVideoVisibilityChanged?.(true);
-    this.d.adapter.setRect(this.d.toScreen(FULLSCREEN));
+    this.place(FULLSCREEN);
     this.d.adapter.setAspect(this.aspect);
     this.applyVideoFilter();
     if (this.d.audio) this.d.adapter.setAudio?.(this.d.audio());
@@ -694,7 +695,7 @@ export class PlaybackController implements PlayerPort {
         this.d.onBeforeOpen?.(id, true);
         this.d.onOpenLive?.(id);
       }
-      this.d.adapter.setRect(this.d.toScreen(FULLSCREEN));
+      this.place(FULLSCREEN);
       this.notify();
       return;
     }
@@ -821,7 +822,7 @@ export class PlaybackController implements PlayerPort {
     }
     if (this.currentUrl === req.url) {
       if (this.lastOpen) this.lastOpen.preview = true;
-      this.d.adapter.setRect(this.d.toScreen(rect));
+      this.place(rect);
       return;
     }
     this.catchup = false;
@@ -943,6 +944,16 @@ export class PlaybackController implements PlayerPort {
   }
 
   setRect(r: Rect): void {
+    this.place(r);
+  }
+
+  /** O palco mudou de escala (giro, janela): o vídeo nativo não acompanha o CSS, repõe o retângulo. */
+  refitRect(): void {
+    if (this.currentId && this.lastRect) this.d.adapter.setRect(this.d.toScreen(this.lastRect));
+  }
+
+  private place(r: Rect): void {
+    this.lastRect = r;
     this.d.adapter.setRect(this.d.toScreen(r));
   }
 

@@ -319,6 +319,21 @@ it('aplica aspecto persistido antes de abrir e salva alterações via dependênc
   expect(order).toEqual(['aspect:4:3','aspect:4:3','open']); p.setAspect('16:9'); expect(save).toHaveBeenCalledWith('16:9');
 });
 
+it('reposiciona o vídeo nativo quando a escala do palco muda', () => {
+  let scale = 1;
+  const setRect = vi.fn();
+  const adapter = { name:'android', on:vi.fn(), setAspect:vi.fn(), setRect, stop:vi.fn(), open:vi.fn(async () => {}) };
+  const core = { raw: {}, playbackRequest: () => ({url:'http://example.invalid/canal', headers:{}}), snapshot: () => ({session:{channel:{id:'a',name:'A',live:true}},settings:{buffer_ms:1000,audio_passthrough:false}}) };
+  const deps = { adapter, core, onVideoVisibilityChanged:vi.fn(), net:{playbackUrl:(u:string)=>u}, toScreen:(r:{x:number;y:number;w:number;h:number})=>({x:r.x*scale,y:r.y*scale,w:r.w*scale,h:r.h*scale}), nowSec:()=>0, resume:{setLastLive:vi.fn()}, altServers:()=>({servers:{},hosts:{}}) } as unknown as PlaybackDeps;
+  const player = new PlaybackController(deps);
+  player.refitRect();
+  expect(setRect).not.toHaveBeenCalled();
+  player.preview('a', {x:100,y:100,w:400,h:300});
+  scale = 0.5;
+  player.refitRect();
+  expect(setRect).toHaveBeenLastCalledWith({x:50,y:50,w:200,h:150});
+});
+
 it('sinaliza vídeo durante prévia, mini player e tela cheia até parar', () => {
   const visible = vi.fn();
   const adapter = { name:'avplay', on:vi.fn(), setAspect:vi.fn(), setRect:vi.fn(), stop:vi.fn(), open:vi.fn(async () => {}) };
