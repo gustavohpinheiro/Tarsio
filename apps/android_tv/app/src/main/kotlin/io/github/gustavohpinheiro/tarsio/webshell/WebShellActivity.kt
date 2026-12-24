@@ -80,7 +80,8 @@ open class WebShellActivity : ComponentActivity() {
             overScrollMode = View.OVER_SCROLL_NEVER
             isFocusable = true
             isFocusableInTouchMode = true
-            setInitialScale(100)
+            // na TV a página conta em pixels da tela; no celular e no tablet, em pixels da densidade do aparelho
+            if (!DeviceProfile.isTouch(this@WebShellActivity)) setInitialScale(100)
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true

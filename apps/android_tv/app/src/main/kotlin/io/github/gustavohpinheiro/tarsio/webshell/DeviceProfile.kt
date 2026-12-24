@@ -23,7 +23,9 @@ object DeviceProfile {
     @Volatile var flags: String = ""
 
     /** Perfil + sinalizadores, no formato que a página lê (`economy;touch`). `touch` = celular ou tablet, nunca TV. */
-    fun descriptor(context: Context): String = describe(of(context), formOf(context) != DeviceForm.TV, flags)
+    fun descriptor(context: Context): String = describe(of(context), isTouch(context), flags)
+
+    fun isTouch(context: Context): Boolean = formOf(context) != DeviceForm.TV
 
     fun describe(profile: String, touch: Boolean, extra: String): String =
         profile + (if (touch) ";touch" else "") + extra.split(',').filter { it.isNotBlank() }.joinToString("") { ";$it" }
