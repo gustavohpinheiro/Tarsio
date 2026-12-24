@@ -555,6 +555,7 @@ const S: Record<string, Row> = {
   'tmdb.attribution': ['Este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB.', 'This product uses the TMDB API but is not endorsed or certified by TMDB.', 'Este producto usa la API de TMDB, pero no está respaldado ni certificado por TMDB.'],
   'tmdb.link': ['TMDb', 'TMDb', 'TMDb'],
   'tmdb.link_hint': ['https://www.themoviedb.org', 'https://www.themoviedb.org', 'https://www.themoviedb.org'],
+  'thin.ratings_unavailable': ['As notas e a conferência pelas capas ainda não estão disponíveis neste aplicativo.', 'Ratings and the poster check are not available in this app yet.', 'Las notas y la comprobación por carátulas aún no están disponibles en esta aplicación.'],
   'tmdb.unsupported': ['Esta versão do núcleo não tem a conferência pelas capas.', 'This core version has no poster check.', 'Esta versión del núcleo no tiene la comprobación por carátulas.'],
   'imdb.tizen_note': ['Na TV a busca usa fetch direto aos servidores do IMDb (não verificado em todas as TVs).', 'On the TV the fetch goes straight to IMDb servers (not verified on every TV).', 'En la TV la descarga va directa a los servidores de IMDb (no verificado en todas las TV).'],
   'watched.n_of': ['{0}/{1} {1|assistido|assistidos}', '{0}/{1} watched', '{0}/{1} {1|visto|vistos}'],

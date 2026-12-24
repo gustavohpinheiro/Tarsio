@@ -23,6 +23,7 @@ use serde_json::{json, Map, Value};
 use super::*;
 
 mod epg;
+mod library;
 pub(crate) mod versions;
 use iptv_core::model::SourceKind;
 use versions::{decode_source_id, encode_source_id, raw_cat_for_source, web_cat_id};
@@ -138,6 +139,13 @@ const GUARDED_METHODS: &[&str] = &[
     "child_categories",
     "set_category_locked",
     "set_favorites_batch",
+    "favorite_folder_items",
+    "favorite_folder_create",
+    "favorite_folder_rename",
+    "favorite_folder_delete",
+    "favorite_folder_transfer",
+    "favorite_folder_remove",
+    "catchup_url",
     "organize_categories",
     "organize_categories_batch",
     "recording_prefs",
@@ -2539,8 +2547,11 @@ impl Engine {
                 }).to_string())
             }
 
-            m if looks_guarded(m) => return Err(format!("{m}: {NOT_IMPLEMENTED}")),
-            _ => undef(),
+            m => match self.web_library(m, a) {
+                Some(reply) => reply?,
+                None if looks_guarded(m) => return Err(format!("{m}: {NOT_IMPLEMENTED}")),
+                None => undef(),
+            },
         })
     }
 }

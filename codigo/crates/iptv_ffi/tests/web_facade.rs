@@ -3496,3 +3496,45 @@ fn erro_ao_mexer_num_guia_aparece_na_pagina() {
         assert!(reply.starts_with('x'), "{method}: {reply}");
     }
 }
+
+#[test]
+fn pastas_de_favoritos_funcionam_pela_ponte() {
+    let (_dir, e, _source) = engine_with_list();
+    let id = json(&e, "items_page", r#"["live","",0,10]"#)["items"][0]["id"].as_str().unwrap().to_string();
+    let ids = serde_json::json!([id]).to_string();
+    call(&e, "set_favorites_batch", &serde_json::json!([ids, true]).to_string());
+
+    assert_eq!(call(&e, "favorite_folder_create", r#"["f1","Jogos"]"#), "u");
+    assert_eq!(call(&e, "favorite_folder_create", r#"["f2","Filmes"]"#), "u");
+    assert_eq!(call(&e, "favorite_folder_transfer", &serde_json::json!(["", "f1", ids, false]).to_string()), "u");
+    assert_eq!(json(&e, "favorite_folders", "[]")[0], serde_json::json!({"id": "f1", "name": "Jogos", "count": 1}));
+    assert_eq!(json(&e, "favorite_folder_items", r#"["f1"]"#)[0]["id"], id.as_str());
+
+    assert_eq!(call(&e, "favorite_folder_transfer", &serde_json::json!(["f1", "f2", ids, true]).to_string()), "u");
+    assert_eq!(json(&e, "favorite_folder_items", r#"["f1"]"#), serde_json::json!([]));
+    assert_eq!(call(&e, "favorite_folder_remove", &serde_json::json!(["f2", ids]).to_string()), "u");
+    assert_eq!(json(&e, "favorite_folder_items", r#"["f2"]"#), serde_json::json!([]));
+
+    assert_eq!(call(&e, "favorite_folder_rename", r#"["f1","Esportes"]"#), "u");
+    assert_eq!(call(&e, "favorite_folder_delete", r#"["f2"]"#), "u");
+    assert_eq!(json(&e, "favorite_folders", "[]"), serde_json::json!([{"id": "f1", "name": "Esportes", "count": 0}]));
+    // falha lança na página em vez de parecer que deu certo
+    assert!(call(&e, "favorite_folder_delete", r#"["nada"]"#).starts_with('x'));
+    assert!(call(&e, "catchup_url", r#"["nada",0,1,2]"#).starts_with('x'));
+}
+
+#[test]
+fn sugestoes_diagnostico_e_desfazer_respondem_pela_ponte() {
+    let (_dir, e, _source) = engine_with_list();
+    assert_eq!(call(&e, "recommendations_begin", r#"[0,"[]"]"#), "b1");
+    assert_eq!(call(&e, "recommendations_total", "[]"), "n0");
+    assert!(json(&e, "recommendations_finish", "[]").is_array());
+
+    let clean = call(&e, "sanitize_source_error", r#"["falha em http://h.invalid/get.php?username=ana&password=segredo"]"#);
+    assert!(clean.starts_with('s') && !clean.contains("segredo"), "{clean}");
+    assert!(call(&e, "source_health", r#"[false,null,false,24,100]"#).starts_with('s'));
+
+    assert_eq!(call(&e, "take_last_channel", r#"["nada"]"#), "s");
+    assert_eq!(call(&e, "restore_last_channel", r#"["lixo"]"#), "u");
+    assert_eq!(call(&e, "clear_epg", "[]"), "u");
+}

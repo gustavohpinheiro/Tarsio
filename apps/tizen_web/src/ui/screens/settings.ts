@@ -767,6 +767,8 @@ export class SettingsScreen extends MainScreen {
         break;
       }
       case 'imdb': {
+        // o trabalho de notas é do motor da página, que o casco fino não carrega
+        if (isThinShell()) { rows.push({ label: tr('thin.ratings_unavailable'), note: true }); break; }
         const im = this.ctx.imdb;
         const st = im.state;
         const known = im.known();
@@ -819,6 +821,7 @@ export class SettingsScreen extends MainScreen {
         break;
       }
       case 'tmdb': {
+        if (isThinShell()) { rows.push({ label: tr('thin.ratings_unavailable'), note: true }); break; }
         const tm = this.ctx.tmdb;
         const st = tm.state;
         rows.push({ label: tr('tmdb.about'), note: true });
