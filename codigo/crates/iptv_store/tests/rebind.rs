@@ -65,10 +65,16 @@ fn historico_segue_o_endereco_novo_em_todos_os_perfis() {
     assert!(st.recommendation_watched_at(DEFAULT_PROFILE_ID, "l", "vod", "dois-b").unwrap().is_some());
     assert_eq!(st.get_setting("pref:recent_live").unwrap().as_deref(), Some("l|canal-b\noutra|x"));
     assert_eq!(st.get_setting("pref:last_live").unwrap().as_deref(), Some("l|canal-b"));
-    let map: std::collections::BTreeMap<String, String> = serde_json::from_str(&st.take_rebound_ids().unwrap()).unwrap();
+    let json = st.pending_rebound_ids().unwrap();
+    let map: std::collections::BTreeMap<String, String> = serde_json::from_str(&json).unwrap();
     assert_eq!(map["ep1-a"], "ep1-b", "o que só a casca guarda também é trocado");
     assert_eq!(map["um-a"], "um-b");
-    assert_eq!(st.take_rebound_ids().unwrap(), "");
+    // fica na fila até a casca confirmar; receber de novo é o mesmo
+    assert_eq!(st.pending_rebound_ids().unwrap(), json);
+    assert_eq!(st.current_item_id("l", CategoryKind::Vod, "um-a").unwrap(), "um-b");
+    assert_eq!(st.current_item_id("l", CategoryKind::Vod, "um-b").unwrap(), "um-b");
+    st.ack_rebound_ids(&json).unwrap();
+    assert_eq!(st.pending_rebound_ids().unwrap(), "");
 
     // voltando a senha, voltam
     st.refresh_source("l", &catalog("a", false)).unwrap();
@@ -102,6 +108,46 @@ fn posicao_mais_nova_no_id_novo_nao_e_coberta() {
     st.refresh_source("l", &catalog("b", false)).unwrap();
     assert_eq!(position(&st, DEFAULT_PROFILE_ID, CategoryKind::Vod, "um-b"), Some(900));
     assert_eq!(position(&st, DEFAULT_PROFILE_ID, CategoryKind::Vod, "um-a"), None);
+}
+
+/// Lista cujos filmes são `(título, caminho)`; o endereço (e o id) leva a senha.
+fn films(pass: &str, list: &[(&str, u32)]) -> Catalog {
+    let mut cat = catalog(pass, false);
+    let film = cat.vod[0].clone();
+    cat.vod = list.iter().map(|(title, path)| Vod { id: format!("{path}-{pass}"), title: (*title).into(), ..film.clone() }).collect();
+    cat
+}
+
+#[test]
+fn homonimo_que_sai_da_lista_nao_passa_o_historico_ao_outro() {
+    let twins = [("Filme Dois", 2), ("Filme Dois", 3)];
+    // com a senha trocada e um só na lista nova, e também numa lista parcial (mesma senha, um a menos)
+    for pass in ["b", "a"] {
+        let mut st = store();
+        st.refresh_source("l", &films("a", &twins)).unwrap();
+        st.set_progress(DEFAULT_PROFILE_ID, "l", CategoryKind::Vod, "2-a", 100, Some(1000)).unwrap();
+        st.add_favorite(DEFAULT_PROFILE_ID, "l", CategoryKind::Vod, "2-a").unwrap();
+        for _ in 0..2 {
+            let stats = st.refresh_source("l", &films(pass, &twins[1..])).unwrap();
+            assert_eq!(stats.favorites_rebound, 0, "senha {pass}");
+            assert_eq!(position(&st, DEFAULT_PROFILE_ID, CategoryKind::Vod, "2-a"), Some(100), "senha {pass}");
+            assert_eq!(st.favorite_keys(DEFAULT_PROFILE_ID, "l", CategoryKind::Vod).unwrap(), ["2-a"], "senha {pass}");
+        }
+    }
+}
+
+#[test]
+fn episodio_repetido_de_series_homonimas_nao_e_religado() {
+    let mut st = store();
+    let mut twice = catalog("a", false);
+    let mut other = twice.episodes[1].clone();
+    other.id = "outro2-a".into();
+    twice.episodes.push(other);
+    st.refresh_source("l", &twice).unwrap();
+    st.set_progress(DEFAULT_PROFILE_ID, "l", CategoryKind::Series, "ep2-a", 200, Some(1000)).unwrap();
+    st.refresh_source("l", &catalog("b", false)).unwrap();
+    assert_eq!(position(&st, DEFAULT_PROFILE_ID, CategoryKind::Series, "ep2-a"), Some(200));
+    assert_eq!(position(&st, DEFAULT_PROFILE_ID, CategoryKind::Series, "ep2-b"), None);
 }
 
 /// Medição: `cargo test --release -p iptv_store --test rebind -- --ignored --nocapture`.

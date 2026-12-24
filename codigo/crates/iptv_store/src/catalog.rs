@@ -356,9 +356,9 @@ impl Store {
             .ok_or_else(|| StoreError::NotFound(format!("fonte {source_id}")))?;
         let gen = old_gen + 1;
         // ids da Xtream vêm do provedor e não mudam com o endereço
-        let mut history = match source.kind {
+        let history = match source.kind {
             iptv_core::model::SourceKind::Xtream => None,
-            _ => Some(crate::rebind::Rebind::collect(&tx, source_id, old_gen)?),
+            _ => Some(crate::rebind::Rebind::collect(&tx, source_id, old_gen, catalog)?),
         };
         for (profile, kind, id, key) in upgrades {
             tx.execute("UPDATE favorites SET alt_key = ?1 WHERE profile_id = ?2 AND source_id = ?3 AND kind = ?4 AND item_key = ?5", params![key, profile, source_id, kind, id])?;
@@ -560,9 +560,6 @@ impl Store {
         use iptv_core::favorites::{favorite_key, FavoriteKey};
         let mut candidates: HashMap<FavoriteKey, Option<String>> = HashMap::new();
         let mut moved: HashMap<String, String> = HashMap::new();
-        if let Some(history) = history.as_mut() {
-            history.retain_gone(catalog);
-        }
         if has_favorites || history.as_ref().is_some_and(|h| !h.is_empty()) {
             let mut seen = HashSet::new();
             let provider = source.kind == iptv_core::model::SourceKind::Xtream;
@@ -617,6 +614,11 @@ impl Store {
                     )
                     .optional()? } else { None };
                 if let Some(nk) = new_key {
+                    if let Some(history) = history.as_ref() {
+                        if !history.allows(&tx, source_id, &key, &nk)? {
+                            continue;
+                        }
+                    }
                     let changed = tx.execute(
                         "UPDATE OR IGNORE favorites SET item_key = ?1
                          WHERE profile_id = ?2 AND source_id = ?3 AND kind = ?4 AND item_key = ?5",
@@ -640,7 +642,7 @@ impl Store {
         }
 
         if let Some(history) = history {
-            moved.extend(history.resolve(catalog, &candidates));
+            moved.extend(history.resolve(&tx, source_id, catalog, &candidates)?);
             crate::rebind::apply(&tx, source_id, &moved)?;
         }
 

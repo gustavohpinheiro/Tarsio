@@ -247,6 +247,7 @@ impl Store {
             "DELETE FROM settings WHERE key IN (?1, ?2, ?3)",
             [format!("tkey_rev:{id}"), format!("xtream_conn:{id}"), format!("tkey_local_rev:{id}")],
         )?;
+        self.forget_aliases(id)?;
         Ok(self
             .conn
             .execute("DELETE FROM sources WHERE id = ?1", [id])?

@@ -2247,7 +2247,11 @@ impl Engine {
                 self.rt.write(|st| st.set_tracked_ids(&ids)).map_err(|e| e.to_string())?;
                 undef()
             }
-            "take_rebound_ids" => s(self.rt.write(|st| st.take_rebound_ids()).map_err(|e| e.to_string())?),
+            "take_rebound_ids" => s(self.rt.read(|st| st.pending_rebound_ids()).map_err(|e| e.to_string())?),
+            "ack_rebound_ids" => {
+                self.rt.write(|st| st.ack_rebound_ids(&arg_str(a, 0))).map_err(|e| e.to_string())?;
+                undef()
+            }
 
             // ---- EPG
             "now_next" => {
