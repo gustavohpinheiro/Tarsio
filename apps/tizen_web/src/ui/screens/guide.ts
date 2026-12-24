@@ -13,6 +13,8 @@ import { appendCover } from '../cover';
 import { MainScreen } from '../shell';
 import { fmtClock, tr } from '../strings';
 import { isDesktopUi } from '../desktopmode';
+import { isFluidUi, isMobileUi, isTouchUi } from '../touch';
+import { dragScroll } from '../drag';
 import { PageCache, VirtualView } from '../virtual';
 
 const WINDOW_MIN = 180;
@@ -66,8 +68,9 @@ export class GuideScreen extends MainScreen {
   /** Posição da linha de agora dentro da grade; null quando fora da janela. */
   private nowX: number | null = null;
   /** Largura da coluna dos canais e da linha do tempo (no computador, segue a janela). */
-  private readonly channelColumn = isDesktopUi() ? 208 : 260;
+  private readonly channelColumn = isMobileUi() ? 104 : isDesktopUi() ? 208 : 260;
   private slotsW = SLOTS_W;
+  private readonly windowMin = WINDOW_MIN;
 
   private mode: GuideMode = 'schedule';
   private focusArea: 'tabs' | 'mods' | 'body' = 'body';
@@ -138,7 +141,9 @@ export class GuideScreen extends MainScreen {
       },
     });
 
-    if (isDesktopUi() && typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.fitTimeline()).observe(this.view.el);
+    // o dedo arrasta a grade no tempo, de meia em meia hora
+    if (isTouchUi()) dragScroll(this.view.el, 'x', { noFling: true, move: () => {}, end: (total) => this.panTime(total) });
+    if (isFluidUi() && typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.fitTimeline()).observe(this.view.el);
 
     this.scheduleWrap = h('div', { class: 'guide' }, this.head, this.view.el);
     this.topicWrap = h('div', { class: 'guide-topics' }, this.topicEmpty, this.topicView.el);
@@ -318,7 +323,7 @@ export class GuideScreen extends MainScreen {
   }
 
   private get ppm(): number {
-    return this.slotsW / WINDOW_MIN;
+    return this.slotsW / this.windowMin;
   }
 
   private fitTimeline(): void {
@@ -329,9 +334,17 @@ export class GuideScreen extends MainScreen {
     this.view.refreshVisible();
   }
 
+  private panTime(pixels: number): void {
+    const half = Math.round(pixels / this.ppm / 30) || Math.sign(pixels);
+    this.winStart += half * 1800;
+    this.cursor += half * 1800;
+    this.drawHead();
+    this.view.refreshVisible();
+  }
+
   private drawHead(): void {
     clear(this.head);
-    for (let m = 0; m < WINDOW_MIN; m += 30) {
+    for (let m = 0; m < this.windowMin; m += 30) {
       const t = h('div', { class: 'tick', text: fmtClock(this.winStart + m * 60) });
       t.style.left = `${m * this.ppm}px`;
       this.head.appendChild(t);
@@ -341,7 +354,7 @@ export class GuideScreen extends MainScreen {
   }
 
   private programmes(it: Item): ProgramInfo[] {
-    const to = this.winStart + WINDOW_MIN * 60;
+    const to = this.winStart + this.windowMin * 60;
     return this.ctx.core.epgWindow([it.id], this.winStart, to)[it.id] ?? [];
   }
 
@@ -365,7 +378,7 @@ export class GuideScreen extends MainScreen {
       slots.appendChild(s);
     }
     for (const p of list) {
-      const lay = slotLayout(p, this.winStart, this.ppm);
+      const lay = slotLayout(p, this.winStart, this.ppm, this.windowMin);
       if (!lay) continue;
       const selected = activeRow && this.cursor >= p.s && this.cursor < p.e;
       const scheduled = !!this.ctx.recorder?.list().some(
@@ -581,7 +594,7 @@ export class GuideScreen extends MainScreen {
       }
       case 'right': {
         const c = this.current();
-        const winEnd = this.winStart + WINDOW_MIN * 60;
+        const winEnd = this.winStart + this.windowMin * 60;
         if (!c || !c.prog) this.cursor += 1800;
         else this.cursor = c.prog.e;
         if (this.cursor >= winEnd) {

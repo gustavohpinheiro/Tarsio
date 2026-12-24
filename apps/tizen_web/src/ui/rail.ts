@@ -7,6 +7,8 @@
  */
 
 import { isDesktopUi } from './desktopmode';
+import { dragScroll } from './drag';
+import { isFluidUi, isTouchUi } from './touch';
 import { releaseImages } from './img';
 import { profile } from './perfstate';
 
@@ -75,7 +77,7 @@ export class HRail<T> {
     this.el.className = 'hrail';
     this.el.style.height = `${o.cardH + 28}px`;
     this.viewportW = o.viewportW;
-    if (!isDesktopUi()) this.el.style.width = `${o.viewportW}px`;
+    if (!isFluidUi()) this.el.style.width = `${o.viewportW}px`;
     this.track = document.createElement('div');
     this.track.className = 'hrail-track';
     this.el.appendChild(this.track);
@@ -109,7 +111,9 @@ export class HRail<T> {
       },
       { passive: false },
     );
+    if (isTouchUi()) dragScroll(this.el, 'x', { move: (delta) => this.scrollBy(delta) });
     if (isDesktopUi()) this.addArrows();
+    if (isFluidUi()) this.followWidth();
   }
 
   private addArrows(): void {
@@ -125,6 +129,9 @@ export class HRail<T> {
       this.el.appendChild(arrow);
       return arrow;
     });
+  }
+
+  private followWidth(): void {
     if (typeof ResizeObserver === 'undefined') return;
     new ResizeObserver(() => {
       const width = this.el.clientWidth;
@@ -204,11 +211,12 @@ export class HRail<T> {
     this.paintOne(this.focus);
   }
 
-  scrollBy(px: number): void {
+  scrollBy(px: number): boolean {
     const s = Math.max(0, Math.min(this.maxScroll(), this.scrollX + px));
-    if (s === this.scrollX) return;
+    if (s === this.scrollX) return false;
     this.scrollX = s;
     this.draw();
+    return true;
   }
 
   setActive(on: boolean): void {

@@ -21,6 +21,7 @@ import { baseRectOf } from '../layout';
 import { MainScreen } from '../shell';
 import { SearchField } from '../searchfield';
 import { isDesktopUi } from '../desktopmode';
+import { isTouchUi } from '../touch';
 import { PageCache, VirtualView } from '../virtual';
 import { profile } from '../perfstate';
 import { CatalogLoading } from '../catalog-loading';
@@ -185,7 +186,8 @@ export class LiveScreen extends MainScreen {
       this.epgBox,
     );
     this.el.classList.add('screen-live');
-    if (isDesktopUi()) {
+    // ponteiro (mouse ou dedo): tocar na prévia vai para a tela cheia
+    if (isDesktopUi() || isTouchUi()) {
       this.previewBox.addEventListener('click', () => { if (this.focused()) this.playFocused(); });
       if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.fitPreview()).observe(this.previewBox);
     }
@@ -614,7 +616,7 @@ export class LiveScreen extends MainScreen {
    */
   private previewPicked(): boolean {
     const it = this.focused();
-    if (!isDesktopUi() || !it || !this.ctx.snap().settings.preview || !profile().livePreview) return false;
+    if (!(isDesktopUi() || isTouchUi()) || !it || !this.ctx.snap().settings.preview || !profile().livePreview) return false;
     // num duplo clique a prévia ainda nem começou: vale o canal já pedido
     const current = this.ctx.playback.currentId === it.id;
     if (current ? this.ctx.playback.state !== 'error' : this.pickedId === it.id) return false;

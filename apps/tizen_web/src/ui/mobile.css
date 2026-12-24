@@ -1,0 +1,264 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Copyright (C) 2026 gustavohpinheiro */
+
+/*
+ * Celular (e tablet em pé ou janela dividida): o palco é a própria janela, em px CSS reais.
+ * `.mobile-land` = deitado, navegação numa barra lateral de ícones;
+ * Alvos de toque têm pelo menos 44px. Nada aqui vale na TV ou no computador.
+ */
+html.touch .vview, html.touch .vview-inner { touch-action: none; }
+html.touch .hrail { touch-action: pan-y; }
+html.touch .screen-home .rails-view { touch-action: pan-x; }
+html.touch.mobile .screen-home .rails-view { touch-action: auto; }
+html.touch body { -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; }
+
+html.mobile { --side-w: 60px; --nav-h: 58px; }
+html.mobile h1 { font-size: 22px; margin: 0 0 8px; }
+html.mobile h2 { font-size: 17px; margin: 0 0 6px; }
+
+/* ---------- navegação ---------- */
+html.mobile .menu,
+html.mobile .screen.compact-menu .menu,
+html.mobile .screen.compact-menu:not(.menu-open) .menu { width: var(--side-w); padding: 4px; overflow-x: hidden; overflow-y: auto; }
+html.mobile .brand, html.mobile .menu-back { display: none; }
+html.mobile .menu-item,
+html.mobile .screen.compact-menu:not(.menu-open) .menu-item { flex: none; flex-direction: column; justify-content: center; height: 46px; padding: 0 2px; font-size: 9px; border-radius: 8px; line-height: 11px; }
+html.mobile .menu-item svg { font-size: 22px; margin: 0 0 2px; }
+html.mobile .menu-item span,
+html.mobile .screen.compact-menu:not(.menu-open) .menu-item span { display: block; max-width: 52px; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+
+html.mobile .content { padding: 8px 10px; min-height: 0; overflow: hidden; }
+
+/* ---------- listas: a vista ocupa o que sobra da coluna ---------- */
+html.mobile .content { display: flex; flex-direction: column; }
+html.mobile .cols { flex: 1; min-height: 0; height: auto; }
+html.mobile .col { display: flex; flex-direction: column; overflow: hidden; }
+html.mobile .vview.vfit { flex: 1 1 0; min-height: 0; height: auto; }
+html.mobile .content > h1 { flex: none; }
+
+/* ---------- controles ---------- */
+html.mobile .btn { height: 44px; padding: 0 14px; font-size: 14px; margin: 0 8px 8px 0; border-radius: 10px; }
+html.mobile .chip { min-height: 44px; font-size: 14px; }
+html.mobile .row { font-size: 15px; padding: 0 8px; }
+html.mobile .row .sub { font-size: 12px; }
+html.mobile .row .num { width: 34px; flex-basis: 34px; font-size: 13px; }
+html.mobile .row .logo, html.mobile .row .logo-box { width: 34px; height: 34px; flex: none; }
+html.mobile .row .badge { font-size: 12px; }
+html.mobile .col { padding: 6px; }
+html.mobile .col-title { font-size: 13px; padding: 2px 6px 6px; }
+html.mobile .muted { font-size: 13px; }
+html.mobile .center-box { margin: 24px auto 0; max-width: 520px; }
+html.mobile .center-box h1 { font-size: 22px; }
+html.mobile .center-box p { font-size: 14px; }
+html.mobile .disclaimer { font-size: 12px; margin-top: 12px; padding: 8px 12px; }
+
+/* ---------- diálogos e avisos ---------- */
+html.mobile .modal, html.mobile .news-modal { width: min(560px, 94vw); max-height: 92%; overflow: auto; padding: 14px 16px; border-radius: 12px; }
+html.mobile .modal h2 { font-size: 18px; }
+html.mobile .modal .modal-body, html.mobile .note.note-title, html.mobile .news-body { font-size: 14px; }
+html.mobile .modal .hint, html.mobile .modal .warn, html.mobile .note { font-size: 12px; }
+html.mobile .field { margin: 8px 0; }
+html.mobile .field label { font-size: 12px; margin-bottom: 4px; }
+html.mobile .field input, html.mobile .field select, html.mobile .epg-pick-input { height: 44px; font-size: 16px; }
+html.mobile .choose-list { max-height: 60vh; overflow-y: auto; }
+html.mobile .toast { bottom: calc(var(--nav-h) + 12px); font-size: 14px; padding: 10px 14px; max-width: 90%; width: max-content; }
+html.mobile .status-bar { left: 12px; bottom: calc(var(--nav-h) + 6px); font-size: 12px; }
+html.mobile-land .status-bar { left: calc(var(--side-w) + 8px); bottom: 4px; }
+html.mobile .status-bar.active { top: 4px; bottom: auto; left: auto; right: 8px; max-width: 70%; padding: 4px 8px 6px; font-size: 12px; z-index: 25; }
+html.mobile body.background-task-active .screen:not(.screen-live):not(.screen-home) .content { padding-top: 40px; }
+
+/* ---------- primeira abertura ---------- */
+html.mobile .first-run { justify-content: center; overflow-y: auto; padding: 16px 20px; }
+html.mobile .first-mascot { display: none; }
+html.mobile .first-main { width: 100%; max-width: 460px; margin: auto; }
+html.mobile .first-head { margin-bottom: 10px; }
+html.mobile .first-head h1 { font-size: 24px; }
+html.mobile .first-logo { margin-right: 12px; }
+html.mobile .first-logo .brand-mascot { width: 48px; height: 48px; }
+html.mobile .first-main .first-sub { margin: 2px 0 12px; font-size: 15px; }
+html.mobile .first-main .onboarding-steps { font-size: 13px; margin-bottom: 14px; }
+html.mobile .first-actions > .btn, html.mobile .first-actions > .btn.quiet { width: 100%; height: 48px; margin: 0 0 8px; font-size: 15px; }
+html.mobile .first-more { flex-wrap: wrap; margin-top: 0; }
+html.mobile .first-more > .btn { height: 44px; margin: 0 8px 8px 0; padding: 0 14px; font-size: 14px; }
+html.mobile .first-main .disclaimer { width: 100%; margin-top: 8px; font-size: 12px; }
+html.mobile .first-phone { width: 280px; margin: auto 0 auto 20px; padding: 14px 0; }
+html.mobile .first-phone h2 { font-size: 16px; margin-bottom: 8px; }
+html.mobile .first-phone p { font-size: 13px; margin: 8px 10px 0; }
+html.mobile .first-qr { width: 200px; height: 200px; }
+html.mobile .first-done h1 { font-size: 30px; margin-bottom: 16px; }
+html.mobile .first-done .loading-mark .brand-mascot { width: 120px; height: 120px; }
+html.mobile .loading-label { font-size: 14px; }
+html.mobile .loading-mark .brand-mascot { width: 72px; height: 72px; }
+html.mobile .loading-indicator.compact .loading-mark .brand-mascot { width: 24px; height: 24px; }
+html.mobile .loading-indicator.compact .loading-label { font-size: 13px; }
+html.mobile .splash { font-size: 14px; }
+html.mobile .splash svg { font-size: 64px; }
+html.mobile .onboarding-active .center-box p, html.mobile .onboarding-active .onboarding-steps { font-size: 14px; }
+
+/* ---------- capas e busca ---------- */
+html.mobile .poster { margin: 4px; }
+html.mobile .poster .pc-cap, html.mobile .pc-cap { display: block; height: auto; padding: 4px 6px 0; font-size: 12px; line-height: 15px; }
+html.mobile .pc-sub { font-size: 11px; line-height: 14px; padding: 0 6px; }
+html.mobile .poster.pcard .pc-cap, html.mobile .hrail-track .pcard .pc-cap { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; max-height: 34px; overflow: hidden; }
+html.mobile .q-pill { font-size: 9px; padding: 1px 4px; border-radius: 4px; }
+html.mobile .pc-imdb { font-size: 10px; padding: 1px 4px; top: 4px; right: 4px; }
+html.mobile .pc-badge { width: 22px; height: 22px; top: 4px; left: 4px; font-size: 13px; }
+/* sem mouse não há hover: marcar assistido fica no detalhe; remover e detalhes aparecem sempre, do tamanho do dedo */
+html.touch body .card-w { display: none !important; }
+html.mobile body .card-x.card-x, html.mobile body .card-i.card-i { display: flex; width: 44px; height: 44px; border-radius: 22px; top: 4px; right: 4px; font-size: 16px; }
+html.mobile body .card-i.card-i-paired { top: 52px; }
+html.mobile .cover-ph-icon { font-size: 26px; }
+html.mobile .vview-pos, html.mobile .rail-pos { font-size: 12px; }
+html.mobile .search-bar { padding: 0; margin-bottom: 6px; flex-wrap: wrap; }
+html.mobile .search-field, html.mobile .search-bar.big .search-field { height: 44px; padding: 0 14px; border-radius: 22px; max-width: none; }
+html.mobile .sf-icon { font-size: 18px; }
+html.mobile .sf-input { font-size: 16px; }
+html.mobile .sf-clear { font-size: 16px; min-width: 44px; height: 40px; }
+html.mobile .sf-input:not(:placeholder-shown) ~ .sf-clear { display: inline-flex; align-items: center; justify-content: center; }
+html.mobile .search-bar .chip { min-height: 44px; margin: 0 0 0 6px; padding: 0 12px; }
+html.mobile .bar-count { font-size: 11px; }
+html.mobile .empty-inline { font-size: 13px; padding: 12px; }
+html.mobile .empty-state { font-size: 14px; margin-top: 32px; }
+html.mobile .empty-mascot .brand-mascot { width: 96px; height: 96px; }
+html.mobile .empty-state h2 { font-size: 18px; margin-top: 8px; }
+html.mobile .empty-state p { font-size: 13px; }
+html.mobile .hint-line { font-size: 12px; margin: 4px 0 6px; }
+html.mobile .key { height: 44px; font-size: 16px; }
+
+/* ---------- início ---------- */
+html.mobile .hrail-track .rcard.pcard .pc-cap.pc-cap { font-size: 12px; line-height: 15px; padding: 4px 6px 0; }
+html.mobile .hrail-track .rcard.pcard .pc-sub.pc-sub { font-size: 11px; line-height: 14px; padding: 0 6px; }
+html.mobile .screen-home .content { display: block; overflow-y: auto; overflow-x: hidden; }
+html.mobile .home-summary { font-size: 12px; height: auto; margin: 0 0 6px; padding: 0; }
+html.mobile .home-sync { font-size: 11px; }
+html.mobile .hero, html.mobile .home-has-summary .hero { height: 200px; border-radius: 12px; }
+html.mobile .hero-info, html.mobile .home-has-summary .hero-info, html.mobile body.light .hero-info { left: 14px; top: auto; bottom: 12px; width: 66%; }
+html.mobile .hero-title, html.mobile .home-has-summary .hero-title { font-size: 22px; line-height: 26px; max-height: 52px; overflow: hidden; }
+html.mobile .hero-meta { font-size: 12px; min-height: 16px; margin-top: 2px; }
+html.mobile .hero-plot, html.mobile .home-has-summary .hero-plot { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: 12px; max-height: 34px; margin-top: 4px; }
+html.mobile .hero-category { font-size: 11px; }
+html.mobile .hero-actions { margin-top: 8px; }
+html.mobile .hero-action { height: 44px; padding: 0 14px; font-size: 14px; margin-right: 8px; border: 2px solid transparent; }
+html.mobile .rails-view, html.mobile .home-has-summary .rails-view { height: auto; margin-top: 12px; overflow: visible; }
+html.mobile .rails-stack { transition: none; will-change: auto; }
+html.mobile .rail-block { height: auto; margin-bottom: 8px; }
+html.mobile .rail-title { font-size: 15px; height: auto; line-height: 22px; margin: 0; }
+html.mobile .hrail { width: 100%; }
+html.mobile .hrail::after { content: none; }
+html.mobile .hrail-track { left: 0; }
+html.mobile .hrail-bar { display: none !important; }
+html.mobile .skel-card { width: 112px; height: 220px; }
+html.mobile .wishlist-banner { top: 6px; right: 8px; left: 8px; max-width: none; padding: 8px 10px; }
+html.mobile .wishlist-title { font-size: 14px; }
+html.mobile .wishlist-ch, html.mobile .wishlist-dot, html.mobile .wishlist-btn { font-size: 12px; }
+html.mobile .wishlist-btn { min-height: 44px; }
+
+/* ---------- configurações ---------- */
+html.mobile .setting { height: auto; min-height: 46px; padding: 6px 12px; font-size: 14px; margin-bottom: 4px; }
+html.mobile .setting .val { margin-left: 10px; text-align: right; }
+html.mobile .sec-title { font-size: 12px; margin: 12px 0 6px 4px; }
+html.mobile .tmdb-credit-text { font-size: 12px; }
+html.mobile .tmdb-credit-url { font-size: 11px; }
+html.mobile .settings-cols { height: 100%; }
+html.mobile .settings-scroll { width: 100% !important; padding: 0 8px 8px 0; overflow-y: auto !important; touch-action: pan-y; }
+html.mobile .settings-column:first-child { width: 150px !important; flex: none !important; }
+html.mobile .settings-column:last-child { flex: 1 1 0 !important; min-width: 0; }
+html.mobile .settings-column.more .settings-more, html.mobile .settings-track { display: none; }
+html.mobile .pair-qr { width: 200px; height: 200px; }
+
+/* ---------- ao vivo e catálogo, deitado: categorias, lista e prévia lado a lado ---------- */
+html.mobile .screen-movies .content, html.mobile .screen-series .content { padding: 6px; }
+/* a moldura do Ao vivo é a borda do conteúdo (o vídeo nativo fica atrás da página) */
+html.mobile .screen-live .content { padding: 0; border-width: 6px; }
+html.mobile .screen-movies .cols > .col:first-child, html.mobile .screen-series .cols > .col:first-child { width: 148px !important; flex: none; }
+html.mobile .col.col-grid { padding: 4px !important; }
+html.mobile .screen-live .cols > * + *, html.mobile .screen-movies .cols > * + *, html.mobile .screen-series .cols > * + * { margin-left: 0; }
+html.mobile .cols .col-gap { width: 6px; }
+html.mobile .screen-live .col:first-child { width: 132px !important; flex: none; }
+html.mobile .screen-live .col:nth-child(3) { width: auto !important; flex: 1 1 0; }
+html.mobile .screen-live .col-preview { flex: 1 1 0 !important; padding: 0; min-width: 0; overflow-y: auto; }
+html.mobile .screen-live .preview-frame { border-width: 6px 6px 0; }
+html.mobile .preview .ph { font-size: 12px; padding: 8px; }
+html.mobile .epg-card { font-size: 12px; margin-top: 6px; }
+html.mobile .screen-live .epg-card { padding: 4px 8px 8px; }
+html.mobile .epg-card .t { font-size: 15px; }
+html.mobile .epg-card .epg-label, html.mobile .epg-card .epg-time, html.mobile .epg-card .epg-next, html.mobile .epg-card .epg-next-label { font-size: 12px; }
+html.mobile .epg-card .epg-title { font-size: 14px; }
+html.mobile .epg-card .epg-next-label { margin-top: 6px; }
+html.mobile .epg-bind-meta { font-size: 11px; }
+html.mobile .epg-pick-btn { font-size: 13px; min-height: 40px; }
+
+/* ---------- guia ---------- */
+html.mobile .screen-guide .content { display: flex; flex-direction: column; }
+html.mobile .screen-guide .content > h1 { flex: none; }
+html.mobile .guide, html.mobile .guide-topics { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
+html.mobile .guide > .vview, html.mobile .guide-topics > .vview { flex: 1 1 0; }
+html.mobile .guide-head { height: 24px; flex: none; margin-left: 104px; font-size: 11px; }
+html.mobile .guide-row { height: 48px; }
+html.mobile .guide-ch { width: 100px; font-size: 11px; padding: 0 6px; }
+html.mobile .guide-slots { left: 104px; }
+html.mobile .slot { display: flex; flex-direction: column; justify-content: center; font-size: 12px; padding: 0 6px; line-height: 15px; }
+html.mobile .slot .ts { font-size: 10px; }
+html.mobile .guide-tabs, html.mobile .guide-mods { flex: none; margin-bottom: 4px; overflow-x: auto; white-space: nowrap; }
+html.mobile .guide-mods .mod-chip { min-height: 44px; font-size: 13px; }
+html.mobile .topic-top, html.mobile .topic-badge { font-size: 12px; }
+html.mobile .topic-prog { font-size: 14px; margin: 2px 0 4px; }
+
+/* ---------- detalhe ---------- */
+html.mobile .detail-screen .content { padding: 8px 10px; }
+html.mobile .detail .cover { width: 150px; height: 225px; }
+html.mobile .detail > * + * { margin-left: 12px; }
+html.mobile .detail .info { overflow-y: auto; }
+html.mobile .detail .btns .btn { padding: 0 12px; margin: 0 6px 6px 0; font-size: 13px; }
+html.mobile .detail .btns .btn.icon-only { width: 44px; padding: 0; }
+html.mobile .detail .meta { font-size: 12px; }
+html.mobile .watched-tag { font-size: 12px; padding: 2px 8px; }
+html.mobile .detail .plot, html.mobile .detail-noplot { font-size: 13px; max-height: none; margin: 8px 0 12px; }
+html.mobile .detail-badges .q-pill { font-size: 10px; padding: 2px 6px; }
+html.mobile .detail-director, html.mobile .detail-season-plot, html.mobile .imdb-line { font-size: 12px; }
+html.mobile .detail-plot-more, html.mobile .detail-tmdb-pill, html.mobile .imdb-line .muted, html.mobile .detail-tmdb-attr { font-size: 11px; }
+html.mobile .detail-cast-card { width: 84px; }
+html.mobile .detail-cast-avatar, html.mobile .detail-cast-img { width: 56px; height: 56px; }
+html.mobile .detail-cast-name { font-size: 11px; }
+html.mobile .detail-cast-char { font-size: 10px; }
+html.mobile .detail-seasons-col { width: 130px; }
+html.mobile .detail-ep-thumb, html.mobile .detail-ep-thumbbox { width: 80px; height: 45px; }
+html.mobile .detail-ep-plot, html.mobile .detail-ep-rating, html.mobile .season-row .season-sub { font-size: 11px; }
+html.mobile .detail-episode-title { padding: 6px 10px; font-size: 15px; }
+html.mobile .actor-results { padding: 8px 10px !important; display: flex; flex-direction: column; }
+
+/* ---------- reprodutor ---------- */
+html.mobile .osd { padding: 28px 12px 10px; }
+html.mobile .osd .chnum { font-size: 18px; }
+html.mobile .osd .chname { font-size: 16px; }
+html.mobile .osd .top > * + * { margin-left: 8px; }
+html.mobile .osd .prog { font-size: 13px; margin-top: 2px; }
+html.mobile .osd .next { font-size: 12px; margin-top: 2px; }
+html.mobile .osd .bar { height: 10px; margin-top: 8px; }
+html.mobile .osd .times { font-size: 12px; margin-top: 2px; }
+html.mobile .osd .hints { display: none; }
+html.mobile .ctl { margin-top: 6px; flex-wrap: wrap; }
+html.mobile .ctl > * { margin: 0 4px 4px 0; }
+html.mobile .pbtn { height: 44px; min-width: 44px; padding: 0 10px; font-size: 12px; }
+html.mobile .pbtn .pbtn-icon { font-size: 20px; }
+html.mobile .player-clock { font-size: 13px; top: 8px; right: 14px; }
+html.mobile .player-entry { font-size: 32px; top: 36px; right: 14px; }
+html.mobile .player-corner-note { font-size: 13px; left: 12px; bottom: 12px; padding: 6px 10px; }
+html.mobile .player-status { font-size: 15px; padding: 10px 16px; max-width: 86%; text-align: center; }
+html.mobile .menu-overlay { width: min(320px, 80%); padding: 8px 10px; overflow-y: auto; touch-action: pan-y; }
+html.mobile .menu-overlay .opt { height: 44px; font-size: 14px; padding: 0 10px; }
+html.mobile .menu-overlay .grp { font-size: 12px; margin: 10px 0 4px 4px; }
+html.mobile .mini-guide { width: min(320px, 80%); top: 0; left: 0; bottom: 0; padding: 8px; overflow-y: auto; touch-action: pan-y; }
+html.mobile .mini-guide-head { font-size: 14px; margin-bottom: 6px; }
+html.mobile .mini-guide-row { min-height: 44px; padding: 4px 6px; margin-bottom: 2px; }
+html.mobile .mini-guide-row .mg-num { font-size: 12px; width: 32px; margin-right: 6px; }
+html.mobile .mini-guide-row .mg-name { font-size: 13px; }
+html.mobile .mini-guide-row .mg-epg, html.mobile .mini-guide-hint { font-size: 11px; }
+html.mobile .player-pause-card { width: min(380px, 90%); padding: 14px 16px; }
+html.mobile .player-pause-title { font-size: 16px; }
+html.mobile .player-pause-meta, html.mobile .player-pause-btn { font-size: 13px; }
+html.mobile .player-pause-btn { min-height: 44px; }
+html.mobile .player-pause-thumb { width: 56px; height: 80px; margin-right: 12px; }
+html.mobile .subtitle-layer { font-size: 18px !important; }
+html.mobile .next-episode-card, html.mobile .intro-skip-hint { font-size: 13px; }

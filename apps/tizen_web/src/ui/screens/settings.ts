@@ -73,6 +73,7 @@ import { TMDB_SITE } from '../../core/tmdb';
 import { epgErrorText, getLang, setLang, sourceErrorText, storageName, tr, browserDeviceLang, mapLocaleToLang, readTizenLocale, type Lang } from '../strings';
 import { applyTheme, THEME_PREFS, type ThemePref } from '../theme';
 import { isDesktopUi, shellCall } from '../desktopmode';
+import { isFluidUi } from '../touch';
 import { VirtualView } from '../virtual';
 import QRCode from 'qrcode';
 import { isRelayConfigured } from '../../core/relay';
@@ -1304,7 +1305,7 @@ export class SettingsScreen extends MainScreen {
       if (viewport.scrollTop > top) viewport.scrollTop = top;
       return;
     }
-    viewport.scrollTop = scrollPositionForFocus(viewport.scrollTop, viewport.clientHeight - (isDesktopUi() ? 0 : MORE_H), top, target.offsetHeight);
+    viewport.scrollTop = scrollPositionForFocus(viewport.scrollTop, viewport.clientHeight - (isFluidUi() ? 0 : MORE_H), top, target.offsetHeight);
   }
 
   private updateThumb(viewport: HTMLElement, thumb: HTMLElement): void {

@@ -12,7 +12,7 @@ import { h, ICONS } from './dom';
 import { appendCover, type CoverKind } from './cover';
 import { releaseImages } from './img';
 import { ratingText } from '../core/imdb';
-import { isDesktopUi } from './desktopmode';
+import { isFluidUi } from './touch';
 import { DESKTOP_CAPTION_H, DESKTOP_CELL_GAP } from './virtual';
 import { tr } from './strings';
 
@@ -46,7 +46,7 @@ export interface CardOpts {
 
 /** Ajusta a célula de uma grade de capas e devolve o tamanho da imagem. */
 export function sizePosterCell(el: HTMLElement, view: { cellWidth: number; rowHeight: number }): CardOpts {
-  const desktop = isDesktopUi();
+  const desktop = isFluidUi();
   const w = view.cellWidth - (desktop ? DESKTOP_CELL_GAP : 24);
   const h = view.rowHeight - 16;
   el.style.width = `${w}px`;

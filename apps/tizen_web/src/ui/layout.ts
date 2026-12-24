@@ -4,7 +4,7 @@
 /** Escala do palco 1920x1080 para o viewport e conversão de coordenadas para o vídeo nativo. */
 
 import { FULLSCREEN, isNativeVideo, type Rect } from '../player/adapter';
-import { isDesktopUi } from './desktopmode';
+import { applyLayoutKind, isFluidUi, isTouchUi, layoutKind } from './touch';
 
 export const BASE_W = 1920;
 export const BASE_H = 1080;
@@ -59,8 +59,9 @@ export function keepForKeyboard(prev: { w: number; h: number } | null, next: { w
 }
 
 export function applyStage(stage: HTMLElement, vw: number, vh: number): StageMetrics {
-  if (isDesktopUi()) {
-    // computador: o palco é a própria janela, sem escala nem faixas
+  if (isTouchUi()) applyLayoutKind(layoutKind(vw, vh));
+  if (isFluidUi()) {
+    // computador e celular: o palco é a própria janela, sem escala nem faixas
     metrics = { scale: 1, offsetX: 0, offsetY: 0 };
     stage.style.width = `${vw}px`;
     stage.style.height = `${vh}px`;
@@ -68,6 +69,13 @@ export function applyStage(stage: HTMLElement, vw: number, vh: number): StageMet
     FULLSCREEN.w = vw;
     FULLSCREEN.h = vh;
     return metrics;
+  }
+  if (isTouchUi()) {
+    // volta do arranjo de celular (tablet girado, janela dividida)
+    stage.style.width = '';
+    stage.style.height = '';
+    FULLSCREEN.w = BASE_W;
+    FULLSCREEN.h = BASE_H;
   }
   metrics = computeMetrics(vw, vh);
   stage.style.transform = `translate(${metrics.offsetX}px, ${metrics.offsetY}px) scale(${metrics.scale})`;

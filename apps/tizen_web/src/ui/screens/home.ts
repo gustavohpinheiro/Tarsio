@@ -19,7 +19,8 @@ import { appendCover } from '../cover';
 import { releaseImages } from '../img';
 import { loadingIndicator } from '../loading';
 import { DESKTOP_CAPTION_H } from '../virtual';
-import { isDesktopUi } from '../desktopmode';
+import { isFluidUi, isMobileUi, isTouchUi } from '../touch';
+import { dragScroll } from '../drag';
 import { HRail } from '../rail';
 import { profile } from '../perfstate';
 import { MainScreen } from '../shell';
@@ -36,6 +37,8 @@ export const BLOCK_H = 40 + CARD_H + 24 + 4;
 const RAIL_W = 1544;
 const DESKTOP_CARD_W = 160;
 const DESKTOP_GAP = 16;
+const MOBILE_CARD_W = 112;
+const MOBILE_GAP = 8;
 
 const recommendationCache = new WeakMap<object, { signature: string; items: Item[] }>();
 
@@ -273,28 +276,41 @@ export class HomeScreen extends MainScreen {
       'wheel',
       (e) => {
         // no computador a página rola sozinha
-        if (e.defaultPrevented || this.rails.length < 2 || isDesktopUi()) return;
+        if (e.defaultPrevented || this.rails.length < 2 || isFluidUi()) return;
         e.preventDefault();
         this.enterContent();
         this.moveRail((e as WheelEvent).deltaY > 0 ? 1 : -1);
       },
       { passive: false },
     );
+    // tablet deitado (palco escalado): o dedo anda de fileira em fileira
+    if (isTouchUi() && !isFluidUi()) {
+      dragScroll(viewport, 'y', {
+        noFling: true,
+        move: () => {},
+        end: (total) => {
+          this.enterContent();
+          const rows = Math.sign(total) * Math.max(1, Math.round(Math.abs(total) / BLOCK_H));
+          this.moveRail(rows);
+        },
+      });
+    }
     this.content.appendChild(summaryBar);
     this.content.appendChild(this.hero);
     this.content.appendChild(viewport);
 
     const defs = this.railDefs();
-    const desktop = isDesktopUi();
+    const desktop = isFluidUi();
+    const cardW = isMobileUi() ? MOBILE_CARD_W : DESKTOP_CARD_W;
     for (let ri = 0; ri < defs.length; ri++) {
       const d = defs[ri];
       const view = new HRail<RailItem>({
-        cardW: desktop ? DESKTOP_CARD_W : CARD_W,
-        cardH: desktop ? DESKTOP_CARD_W * 1.5 + DESKTOP_CAPTION_H : CARD_H,
-        gap: desktop ? DESKTOP_GAP : GAP,
+        cardW: desktop ? cardW : CARD_W,
+        cardH: desktop ? cardW * 1.5 + DESKTOP_CAPTION_H : CARD_H,
+        gap: desktop ? (isMobileUi() ? MOBILE_GAP : DESKTOP_GAP) : GAP,
         viewportW: RAIL_W,
         render: (el, it) => {
-          fillCard(el, it.card, desktop ? { w: DESKTOP_CARD_W, imgH: DESKTOP_CARD_W * 1.5 } : { w: CARD_W, imgH: IMG_H });
+          fillCard(el, it.card, desktop ? { w: cardW, imgH: cardW * 1.5 } : { w: CARD_W, imgH: IMG_H });
           if (d.id === 'continue' && it.item) {
             el.appendChild(h('span', { class: it.card.toggle ? 'card-i' : 'card-i', text: 'i', attrs: { title: tr('cont.details') } }));
           }
@@ -468,7 +484,7 @@ export class HomeScreen extends MainScreen {
 
   /** Foco visual + deslocamento vertical das faixas + hero. */
   private paint(): void {
-    if (this.stack && !isDesktopUi()) this.stack.style.transform = `translateY(${-Math.min(this.r, Math.max(0, this.rails.length - 1)) * BLOCK_H}px)`;
+    if (this.stack && !isFluidUi()) this.stack.style.transform = `translateY(${-Math.min(this.r, Math.max(0, this.rails.length - 1)) * BLOCK_H}px)`;
     // no computador a página rola: o teclado leva a fileira focada para a vista
     else if (document.documentElement.classList.contains('by-key') && this.heroFocus === null) this.rails[this.r]?.view.el.parentElement?.scrollIntoView({ block: 'nearest' });
     this.rails.forEach((r, i) => {
