@@ -24,6 +24,7 @@ import type { Ctx, Screen } from '../ctx';
 import { h, ICONS, LOGO_SVG } from '../dom';
 import { isDesktopUi, ignoreCarriedClicks } from '../desktopmode';
 import { decoratePlayer } from '../desktop';
+import { imageUrl } from '../img';
 import { loadingIndicator, setLoadingLabel } from '../loading';
 import { fmtClock, fmtDuration, tr, trackName } from '../strings';
 
@@ -579,7 +580,7 @@ export class PlayerScreen implements Screen {
     if (bgSrc) {
       if (this.last.pauseBg !== bgSrc) {
         this.last.pauseBg = bgSrc;
-        this.pauseBg.setAttribute('src', bgSrc);
+        this.pauseBg.setAttribute('src', imageUrl(bgSrc, 1920));
       }
       this.pauseBg.classList.toggle('fallback', !sup.frameUrl);
       this.pauseBg.style.display = '';
@@ -595,7 +596,7 @@ export class PlayerScreen implements Screen {
     if (thumbSrc) {
       if (this.last.pauseThumb !== thumbSrc) {
         this.last.pauseThumb = thumbSrc;
-        this.pauseThumb.setAttribute('src', thumbSrc);
+        this.pauseThumb.setAttribute('src', imageUrl(thumbSrc, 160));
       }
       this.pauseThumb.classList.toggle('live-logo', sup.live);
       this.pauseThumb.style.display = '';
