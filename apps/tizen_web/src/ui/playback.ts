@@ -5,6 +5,7 @@
  * Controle de reprodução: liga o adaptador de player ao núcleo (progresso, prévia, tela cheia) e
  * cuida da segurança dos dados: posição gravada a cada 5 s (síncrono), em pausa/erro/queda/saída,
  * retomada com escolha ("Continuar de 12:34" / "Do início") e reconexão automática com recuo.
+ * Regra de rede: uma conexão só. O reprodutor é fechado por completo antes de cada espera e reabertura.
  */
 
 import { DropGuard, type VideoFilter } from '../core/video-filter';
@@ -83,6 +84,11 @@ export interface PendingResume {
 /** Prazo máximo (ms) para exibir a capa antes de revelar o plano de vídeo AVPlay pausado. */
 export const AVPLAY_FRAME_READY_MS = 1200;
 
+/** Tempo tocando sem falhas para uma queda ser dada por encerrada. */
+export const STABLE_PLAY_MS = 30_000;
+/** Por quanto tempo depois de tocar uma recusa (401/403) ainda pode ser a conexão anterior contada. */
+export const REFUSED_GRACE_MS = 120_000;
+
 /** Estado guardado ao minimizar/ocultar o app durante a reprodução para voltar pausado sem tela preta. */
 export interface SuspendedPlayback {
   id: string;
@@ -129,7 +135,7 @@ export class PlaybackController implements PlayerPort {
   choice: 'resume' | 'start' | null = null;
   pending: PendingResume | null = null;
   suspended: SuspendedPlayback | null = null;
-  /** Reconexão automática em curso (tentativa 1..N). */
+  /** Reconexão automática em curso (número da tentativa, ou 0). */
   reconnecting = 0;
   reconnectTotal = 0;
   openingMs: number | null = null;
@@ -145,10 +151,18 @@ export class PlaybackController implements PlayerPort {
   private lastPosMs = 0;
   private lastDurMs = 0;
   private hasPlayed = false;
-  private attempt = 0;
+  private attempts = 0;
+  private refusals = 0;
+  /** Queda em curso: desde quando, e se começou (ou passou) por um vídeo que tocava. */
+  private outage: { since: number; played: boolean } | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
-  private offlineTimer: ReturnType<typeof setTimeout> | undefined;
-  private offlineHandler: (() => void) | undefined;
+  private onlineHandler: (() => void) | undefined;
+  private stableTimer: ReturnType<typeof setTimeout> | undefined;
+  /** O erro da abertura atual já foi tratado (os adaptadores podem avisar a mesma falha duas vezes). */
+  private errorHandled = false;
+  /** Quando cada item tocou pela última vez nesta execução. */
+  private readonly lastGood = new Map<string, number>();
+  private prematureEndMs: number | null = null;
   private openGeneration = 0;
   private stallTimer: ReturnType<typeof setTimeout> | undefined;
   private frameReadyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -214,8 +228,8 @@ export class PlaybackController implements PlayerPort {
 
   /** Texto amigável do último erro (pt/en/es), explicando limite de conexões quando aplicável. */
   errorMessage(): string {
-    const kind = this.lastErrorKind ?? classifyPlayerError(this.d.core.raw, this.lastError, this.hasPlayed);
-    const key = diagnosticKey(this.d.core.raw, this.lastError, { has_played: this.hasPlayed });
+    const kind = this.lastErrorKind ?? classifyPlayerError(this.d.core.raw, this.lastError, this.playedBefore());
+    const key = diagnosticKey(this.d.core.raw, this.lastError, { has_played: this.playedBefore() });
     const cause = key ?? (kind === 'timeout' ? 'timeout' : kind === 'dns' ? 'dns' : kind === 'unsupported' ? 'unsupported' : kind === 'network' ? 'network' : 'unknown');
     const conn = this.currentId ? this.d.connectionInfoFor?.(this.currentId) : undefined;
     if (conn && conn.max > 0 && conn.active >= conn.max
@@ -228,6 +242,9 @@ export class PlaybackController implements PlayerPort {
   // ------------------------------------------------------------------ eventos do player
 
   private onState(s: PlayerState): void {
+    // à espera da próxima tentativa o reprodutor está fechado: o que ainda chegar é da abertura anterior
+    if (this.retryTimer !== undefined && s !== 'playing') return;
+    if (s === 'ended' && this.endedByDrop()) return;
     const prev = this.state;
     this.adapterState = s;
     if (this.suspended && !this.suspended.reopenReady) {
@@ -238,16 +255,20 @@ export class PlaybackController implements PlayerPort {
     }
     this.state = s;
     this.clearStall();
+    this.clearStable();
     if (s === 'playing') {
-      this.clearOfflineWait();
-      if (this.retryTimer) clearTimeout(this.retryTimer);
-      this.retryTimer = undefined;
+      this.cancelRetry();
+      this.errorHandled = false;
+      if (this.currentId) this.lastGood.set(this.currentId, this.nowMs());
+      if (this.outage) {
+        this.outage.played = true;
+        this.stableTimer = setTimeout(() => this.endOutage(), STABLE_PLAY_MS);
+      }
       this.openingMs = Math.max(0, this.nowMs() - this.openStarted);
       if (this.currentId && this.currentFormat && this.trialFormat && !this.lastOpen?.preview) this.d.onFormatWorking?.(this.currentId, this.currentFormat);
       this.trialFormat = null;
       if (!this.hasPlayed && this.currentId && !this.lastOpen?.preview && this.d.core.raw.cache_record_use?.(this.currentId, this.d.nowSec())) this.d.onProgressSaved();
       this.hasPlayed = true;
-      this.attempt = 0;
       this.reconnecting = 0;
     } else if (s === 'paused' && prev !== 'paused') {
       this.saveProgress(true);
@@ -278,6 +299,7 @@ export class PlaybackController implements PlayerPort {
 
   private onError(message: string): void {
     this.clearStall();
+    this.clearStable();
     if (this.suspended && !this.suspended.reopenReady) {
       this.suspended.reopening = false;
       this.suspended.reopenReady = false;
@@ -288,96 +310,146 @@ export class PlaybackController implements PlayerPort {
       this.notify();
       return;
     }
-    if (this.retryTimer) return;
+    if (this.retryTimer !== undefined || this.errorHandled) return;
+    this.errorHandled = true;
+    const known = this.playedBefore();
     this.lastError = message;
-    this.lastErrorKind = classifyPlayerError(this.d.core.raw, message, this.hasPlayed);
+    this.lastErrorKind = classifyPlayerError(this.d.core.raw, message, known);
     if (this.lastOpen?.preview) { this.state = 'error'; this.notify(); return; }
+    if (this.hasPlayed && this.currentId) this.lastGood.set(this.currentId, this.nowMs());
     if (!this.live || this.catchup) this.saveProgress(true);
-    if (this.hasPlayed && this.offline()) {
-      this.d.adapter.stop?.(true);
-      this.lastErrorKind = 'network';
-      this.waitForOnline();
-      return;
-    }
-    const cause = diagnosticKey(this.d.core.raw, message, { has_played: this.hasPlayed });
-    if ((cause && ['offline', 'auth', 'forbidden', 'removed', 'account_expired', 'account_disabled'].includes(cause))
-        || /invalid_operation/i.test(message)) {
-      this.reconnecting = 0; this.state = 'error'; this.notify(); return;
-    }
-    const alternative = this.d.core.raw.alternate_live_format(this.live, this.currentFormat ?? '', this.formatFallbackTried, !!this.lastOpen, this.hasPlayed, this.lastErrorKind ?? '', !(typeof navigator !== 'undefined' && navigator.onLine === false));
-    if (alternative) {
-      // Sempre fecha a conexão anterior antes de aguardar e reabrir no formato alternativo.
-      this.d.adapter.stop?.(true);
-      this.formatFallbackTried = true;
-      this.trialFormat = alternative as 'ts' | 'hls';
-      this.attempt = 1; this.reconnectTotal++;
-      this.reconnecting = 1; this.state = 'loading'; this.notify();
-      this.retryTimer = setTimeout(() => {
-        this.retryTimer = undefined;
-        if (this.lastOpen) void this.open({ ...this.lastOpen, startMs: 0 }, true);
-      }, this.d.core.raw.playback_retry_delay(0) ?? 0);
-      return;
-    }
-    if (this.tryReconnect()) return;
+    const cause = diagnosticKey(this.d.core.raw, message, { has_played: known }) ?? 'unknown';
+    // o AVPlay recusa a operação quando o estado não permite: só vale insistir no meio de uma queda
+    if (/invalid_operation/i.test(message) && !this.outage) { this.giveUp(); return; }
+    if (this.tryAlternateFormat(cause, known)) return;
+    if (this.scheduleRetry(cause)) return;
+    this.giveUp();
+  }
+
+  /** Este item já tocou (agora, há pouco ou em outra sessão)? Uma falha ambígua é então de rede, não de formato. */
+  private playedBefore(): boolean {
+    if (this.hasPlayed || this.outage?.played) return true;
+    if (!this.currentId) return false;
+    return this.lastGood.has(this.currentId) || (!this.live && (this.d.resume.get?.(this.currentId)?.pos ?? 0) > 0);
+  }
+
+  /** Erro final: nada fica conectado. */
+  private giveUp(): void {
+    this.d.adapter.stop?.(true);
     this.reconnecting = 0;
     this.state = 'error';
     this.notify();
   }
 
-  /** Reabre o stream na última posição, até 3 vezes, com espera crescente. */
-  private tryReconnect(): boolean {
-    const o = this.lastOpen;
-    if (!this.d.core.raw.can_reconnect(!!o, this.hasPlayed, !!this.currentId, this.lastErrorKind ?? '')) return false;
-    if (!o) return false;
-    const delay = this.d.core.raw.playback_retry_delay(this.attempt) ?? null;
-    if (delay === null) return false;
-    // Fecha imediatamente antes da espera progressiva: nunca mantém duas conexões abertas.
-    this.d.adapter.stop?.(true);
-    this.attempt++;
-    this.reconnectTotal++;
-    this.reconnecting = this.attempt;
-    this.state = 'loading';
-    this.notify();
-    if (this.retryTimer) clearTimeout(this.retryTimer);
-    this.retryTimer = setTimeout(() => {
-      this.retryTimer = undefined;
-      if (this.offline()) { this.attempt--; this.reconnectTotal--; this.waitForOnline(); return; }
-      const startMs = !o.live ? Math.max(0, this.lastPosMs - 2000) : 0;
-      void this.open({ ...o, startMs }, true);
-    }, delay);
+  private tryAlternateFormat(cause: string, known: boolean): boolean {
+    if (['auth', 'forbidden', 'removed', 'account_expired', 'account_disabled'].includes(cause)) return false;
+    const alternative = this.d.core.raw.alternate_live_format?.(this.live, this.currentFormat ?? '', this.formatFallbackTried, !!this.lastOpen, known, this.lastErrorKind ?? '', true);
+    if (!alternative) return false;
+    this.formatFallbackTried = true;
+    this.trialFormat = alternative as 'ts' | 'hls';
+    this.outage ??= { since: this.nowMs(), played: this.hasPlayed };
+    this.attempts++;
+    this.waitAndReopen(this.d.core.raw.playback_recovery_delay('network', this.outage.played, 0, 0) ?? 0, true);
     return true;
   }
 
-  private offline(): boolean { return typeof navigator !== 'undefined' && navigator.onLine === false; }
-
-  private clearOfflineWait(): void {
-    if (this.offlineTimer) clearTimeout(this.offlineTimer);
-    this.offlineTimer = undefined;
-    if (this.offlineHandler && typeof window !== 'undefined') window.removeEventListener('online', this.offlineHandler);
-    this.offlineHandler = undefined;
+  /** Agenda a próxima tentativa conforme a política do núcleo; `false` = desistir. */
+  private scheduleRetry(cause: string): boolean {
+    if (!this.lastOpen || !this.currentId) return false;
+    const rules = this.d.core.raw;
+    const kind = this.lastErrorKind ?? '';
+    const errorClass = rules.playback_error_class?.(kind, cause);
+    if (!errorClass || errorClass === 'never') return false;
+    const now = this.nowMs();
+    const outage = this.outage ?? { since: now, played: this.hasPlayed };
+    const refused = errorClass === 'refused';
+    const played = refused
+      ? outage.played || now - (this.lastGood.get(this.currentId) ?? -Infinity) < REFUSED_GRACE_MS
+      : outage.played;
+    const delay = rules.playback_recovery_delay(errorClass, played, refused ? this.refusals : this.attempts, now - outage.since);
+    if (delay === undefined || delay === null) return false;
+    this.outage = outage;
+    if (refused) this.refusals++;
+    else this.attempts++;
+    // o formato alternativo não tocou: as próximas tentativas voltam ao preferido
+    if (this.trialFormat) {
+      this.trialFormat = null;
+      this.currentFormat = this.d.formatFor?.(this.currentId) ?? null;
+    }
+    this.waitAndReopen(delay, false);
+    return true;
   }
 
-  /** Aguardar conectividade não consome uma tentativa de reprodução. */
-  private waitForOnline(): void {
-    if (this.offlineHandler) return;
-    this.state = 'loading'; this.reconnecting = Math.min(this.attempt + 1, this.maxRetries); this.notify();
-    const check = () => {
-      if (!this.offline()) {
-        this.clearOfflineWait();
-        if (!this.tryReconnect()) { this.reconnecting = 0; this.state = 'error'; this.notify(); }
-      } else this.offlineTimer = setTimeout(check, 1000);
+  private waitAndReopen(delay: number, fromStart: boolean): void {
+    // Fecha por completo antes de esperar: nunca mantém duas conexões abertas.
+    this.d.adapter.stop?.(true);
+    this.reconnectTotal++;
+    this.reconnecting = this.attempts + this.refusals;
+    this.state = 'loading';
+    this.notify();
+    const run = () => {
+      this.cancelRetry();
+      const o = this.lastOpen;
+      if (!o) return;
+      if (this.d.castActive?.()) { this.stopAll(); return; }
+      const startMs = o.live || fromStart ? 0 : Math.max(0, this.lastPosMs - 2000);
+      void this.open({ ...o, startMs }, true);
     };
-    this.offlineHandler = check;
-    if (typeof window !== 'undefined') window.addEventListener('online', check);
-    this.offlineTimer = setTimeout(check, 1000);
+    this.retryTimer = setTimeout(run, delay);
+    // a volta da rede só antecipa a tentativa: sem o evento (ou com `onLine` preso) a agenda vale
+    if (typeof window !== 'undefined') {
+      let anticipated = false;
+      this.onlineHandler = () => {
+        if (anticipated || delay <= 1000) return;
+        anticipated = true;
+        clearTimeout(this.retryTimer);
+        this.retryTimer = setTimeout(run, 1000);
+      };
+      window.addEventListener('online', this.onlineHandler);
+    }
   }
 
-  /** Nova tentativa explícita conserva a posição mais recente em VOD. */
+  private cancelRetry(): void {
+    if (this.retryTimer !== undefined) clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    if (this.onlineHandler && typeof window !== 'undefined') window.removeEventListener('online', this.onlineHandler);
+    this.onlineHandler = undefined;
+  }
+
+  private clearStable(): void {
+    if (this.stableTimer) clearTimeout(this.stableTimer);
+    this.stableTimer = undefined;
+  }
+
+  private endOutage(): void {
+    this.clearStable();
+    this.outage = null;
+    this.attempts = 0;
+    this.refusals = 0;
+  }
+
+  /**
+   * Alguns reprodutores dão o fluxo por encerrado quando a conexão cai. Ao vivo não termina; um filme "terminado"
+   * longe do fim também não (a menos que volte a parar no mesmo ponto: aí o arquivo é mais curto que o anunciado).
+   */
+  private endedByDrop(): boolean {
+    if (!this.lastOpen || this.lastOpen.preview || this.catchup || this.suspended) return false;
+    if (!this.live) {
+      const dur = this.d.adapter.duration?.() || this.lastDurMs;
+      const pos = Math.max(this.lastPosMs, this.d.adapter.position?.() || 0);
+      if (!(dur > 0) || dur - pos <= Math.max(30_000, dur * 0.1)) return false;
+      if (this.prematureEndMs !== null && Math.abs(pos - this.prematureEndMs) < 5000) return false;
+      this.prematureEndMs = pos;
+    }
+    this.onError('network: stream ended early');
+    return true;
+  }
+
+  /** Nova tentativa explícita: conexão nova, estado limpo e a posição mais recente em VOD. */
   retry(): void {
     if (!this.lastOpen) return;
-    if (this.retryTimer) clearTimeout(this.retryTimer);
-    this.retryTimer = undefined;
-    this.clearOfflineWait();
+    this.cancelRetry();
+    this.d.adapter.stop?.(true);
     const args = this.lastOpen;
     void this.open({ ...args, startMs: args.live ? 0 : this.lastPosMs });
   }
@@ -385,13 +457,9 @@ export class PlaybackController implements PlayerPort {
   /** Reabre depois de mudar a preferência de formato do canal. */
   reopenFormat(): void {
     if (!this.lastOpen || !this.lastOpen.live) return;
-    if (this.retryTimer) clearTimeout(this.retryTimer);
-    this.retryTimer = undefined; this.clearOfflineWait();
+    this.cancelRetry();
     void this.open({ ...this.lastOpen, startMs: 0 });
   }
-
-  /** Total de tentativas automáticas. */
-  get maxRetries(): number { return this.d.core.raw.playback_retry_count(); }
 
   private onTime(posMs: number, durMs: number) {
     this.lastPosMs = posMs;
@@ -532,7 +600,9 @@ export class PlaybackController implements PlayerPort {
     if (this.accessRevision === undefined) this.accessRevision = this.d.core.raw?.access_revision?.();
     const canStart = () => generation === this.openGeneration && (!this.d.core.raw?.confirm_playback || (a.req.access_ticket !== undefined && this.d.core.raw.confirm_playback(a.id, a.req.access_ticket)));
     if (!canStart()) { this.stopAll(true); return; }
-    if (!reconnect) { if (this.retryTimer) clearTimeout(this.retryTimer); this.retryTimer = undefined; this.clearOfflineWait(); }
+    this.errorHandled = false;
+    this.clearStable();
+    if (!reconnect) { this.cancelRetry(); this.endOutage(); this.prematureEndMs = null; }
     const snap = this.d.core.snapshot();
     const ua = a.req.headers['User-Agent'];
     this.hasCustomHeaders = Object.keys(a.req.headers ?? {}).length > 0;
@@ -551,7 +621,6 @@ export class PlaybackController implements PlayerPort {
       this.lastError = '';
       this.lastErrorKind = null;
       this.hasPlayed = false;
-      this.attempt = 0;
       this.reconnecting = 0;
       this.reconnectTotal = 0;
       this.openingMs = null;
@@ -676,10 +745,11 @@ export class PlaybackController implements PlayerPort {
     this.pendingArgs = null;
     this.suspended = null;
     this.clearFrameReadyTimer();
-    if (this.retryTimer) clearTimeout(this.retryTimer);
-    this.retryTimer = undefined;
+    // entrar de novo durante uma reconexão sempre abre uma conexão nova
+    const recovering = this.retryTimer !== undefined || this.reconnecting > 0;
+    this.cancelRetry();
     if (live && !this.catchup && id) this.d.resume.setLastLive(id, snap.session?.channel.name ?? '');
-    if (this.currentUrl === url && (this.state === 'playing' || this.state === 'buffering' || this.state === 'loading')) {
+    if (!recovering && this.currentUrl === url && (this.state === 'playing' || this.state === 'buffering' || this.state === 'loading')) {
       this.currentId = id;
       this.live = live;
       if (live && this.lastOpen?.preview) {
@@ -748,7 +818,7 @@ export class PlaybackController implements PlayerPort {
   stop(_session: number): void {
     this.saveProgress(true);
     const snap = this.d.core.snapshot();
-    if (snap.screen === 'live' && snap.settings.preview && this.live && !this.catchup && this.lastOpen && this.state !== 'error') {
+    if (snap.screen === 'live' && snap.settings.preview && this.live && !this.catchup && this.lastOpen && this.state !== 'error' && !this.reconnecting) {
       this.lastOpen.preview = true;
       return;
     }
@@ -763,9 +833,8 @@ export class PlaybackController implements PlayerPort {
 
   /** `immediate`: a parada vem de mudança de acesso e o AVPlay para na hora. */
   stopAll(immediate = false): void {
-    if (this.retryTimer) clearTimeout(this.retryTimer);
-    this.retryTimer = undefined;
-    this.clearOfflineWait();
+    this.cancelRetry();
+    this.endOutage();
     this.openGeneration++;
     this.clearStall();
     this.clearFrameReadyTimer();
@@ -860,9 +929,8 @@ export class PlaybackController implements PlayerPort {
       : 0;
     if (!this.live && !this.catchup) this.saveProgress(true, posMs, durMs);
     const frameUrl = this.d.adapter.captureFrame?.() ?? null;
-    if (this.retryTimer) clearTimeout(this.retryTimer);
-    this.retryTimer = undefined;
-    this.clearOfflineWait();
+    this.cancelRetry();
+    this.clearStable();
     this.openGeneration++;
     this.clearStall();
     this.clearFrameReadyTimer();
@@ -1008,8 +1076,7 @@ export class PlaybackController implements PlayerPort {
         if (paused) this.d.adapter.pause();
       });
     } else if (this.lastOpen) {
-      if (this.retryTimer) clearTimeout(this.retryTimer);
-      this.retryTimer = undefined; this.clearOfflineWait();
+      this.cancelRetry();
       void this.open({ ...this.lastOpen, startMs: position, startPaused: paused });
     }
   }

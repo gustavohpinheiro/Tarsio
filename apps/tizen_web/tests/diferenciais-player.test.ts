@@ -126,9 +126,8 @@ describe('2. reconexão silenciosa sem conexão paralela, TS/HLS por canal e buf
     };
     const core = {
       raw: {
-        playback_retry_delay: wasmCore.playback_retry_delay.bind(wasmCore),
-        playback_retry_count: wasmCore.playback_retry_count.bind(wasmCore),
-        can_reconnect: wasmCore.can_reconnect.bind(wasmCore),
+        playback_recovery_delay: wasmCore.playback_recovery_delay.bind(wasmCore),
+        playback_error_class: wasmCore.playback_error_class.bind(wasmCore),
         player_error_kind: wasmCore.player_error_kind.bind(wasmCore),
         retryable_player_error: wasmCore.retryable_player_error.bind(wasmCore),
         alternate_live_format: wasmCore.alternate_live_format.bind(wasmCore),
@@ -418,9 +417,8 @@ describe('5. aviso de limite de conexões e estatísticas da reprodução', () =
           diagnostic_key: wasmCore.diagnostic_key.bind(wasmCore),
           connection_limit_explains: wasmCore.connection_limit_explains.bind(wasmCore),
           alternate_live_format: wasmCore.alternate_live_format.bind(wasmCore),
-          can_reconnect: wasmCore.can_reconnect.bind(wasmCore),
-          playback_retry_delay: wasmCore.playback_retry_delay.bind(wasmCore),
-          playback_retry_count: wasmCore.playback_retry_count.bind(wasmCore),
+          playback_recovery_delay: wasmCore.playback_recovery_delay.bind(wasmCore),
+          playback_error_class: wasmCore.playback_error_class.bind(wasmCore),
           buffer_timeout_seconds: wasmCore.buffer_timeout_seconds.bind(wasmCore),
         },
         snapshot: () => ({ session: { channel: { id: 's1:v1', name: 'Filme', live: false } }, settings: { buffer_ms: 2500, audio_passthrough: false } }),

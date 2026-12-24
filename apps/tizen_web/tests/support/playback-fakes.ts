@@ -98,7 +98,6 @@ export function makeController(adapter: unknown, options: { live?: boolean; item
   const raw = new Proxy({ confirm_playback: () => true, access_revision: () => 1, ...options.raw } as Record<string, unknown>, {
     get(target, key: string) {
       if (key in target) return target[key];
-      if (key === 'can_reconnect') return (open: boolean, played: boolean, id: boolean, kind: string) => open && played && id && wasmCore.retryable_player_error(kind);
       if (['set_progress', 'cache_record_use', 'anonymous', 'xtream_live_format'].includes(key)) return () => undefined;
       const value = wasmCore[key];
       return typeof value === 'function' ? value.bind(wasmCore) : value;

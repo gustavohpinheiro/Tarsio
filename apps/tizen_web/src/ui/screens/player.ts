@@ -398,7 +398,7 @@ export class PlayerScreen implements Screen {
     this.last.errorState = st;
     let msg = '';
     let base = '';
-    if (pb.reconnecting > 0) msg = tr('player.reconnecting', pb.reconnecting, pb.maxRetries);
+    if (pb.reconnecting > 0) msg = tr('player.reconnecting', pb.reconnecting);
     else if (st === 'error') msg = pb.errorMessage();
     else if (st === 'loading' || st === 'buffering') {
       const pct = this.pctThrottle.next(pb.adapter.bufferPercent?.() ?? null, Date.now());

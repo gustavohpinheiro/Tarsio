@@ -386,25 +386,26 @@ describe('reconexão com adaptador falso', () => {
     let calls = 0; const saved = vi.fn();
     const adapter = { name: 'fake', on: (key: string, cb: (...args: any[]) => void) => { events[key] = cb; }, setAspect: vi.fn(), setRect: vi.fn(), position: () => 0, duration: () => 0, stop: vi.fn(),
       open: vi.fn(async () => { calls++; if (calls > 1 && calls <= fails + 1) { events.error('network'); throw new Error('network'); } events.state('playing'); }) };
-    const core = { raw: { playback_retry_delay: videoCore.playback_retry_delay.bind(videoCore), playback_retry_count: videoCore.playback_retry_count.bind(videoCore), can_reconnect: videoCore.can_reconnect.bind(videoCore), player_error_kind: videoCore.player_error_kind.bind(videoCore), retryable_player_error: videoCore.retryable_player_error.bind(videoCore), alternate_live_format: videoCore.alternate_live_format.bind(videoCore), xtream_live_format: (url: string, format: string) => xtream ? url.replace(/\.(ts|m3u8)$/, format === 'hls' ? '.m3u8' : '.ts') : undefined }, snapshot: () => ({ session: { channel: { id: 's:1', name: 'Canal', live: true } }, settings: { buffer_ms: 2500, audio_passthrough: false } }) };
+    const core = { raw: { playback_recovery_delay: videoCore.playback_recovery_delay.bind(videoCore), playback_error_class: videoCore.playback_error_class.bind(videoCore), player_error_kind: videoCore.player_error_kind.bind(videoCore), retryable_player_error: videoCore.retryable_player_error.bind(videoCore), alternate_live_format: videoCore.alternate_live_format.bind(videoCore), xtream_live_format: (url: string, format: string) => xtream ? url.replace(/\.(ts|m3u8)$/, format === 'hls' ? '.m3u8' : '.ts') : undefined }, snapshot: () => ({ session: { channel: { id: 's:1', name: 'Canal', live: true } }, settings: { buffer_ms: 2500, audio_passthrough: false } }) };
     const deps = { adapter, core, net: { playbackUrl: (url: string) => url }, toScreen: (r: unknown) => r, nowSec: () => 0, resume: { setLastLive: vi.fn() }, altServers: () => ({ servers: {}, hosts: {} }), formatFor: () => xtream ? 'ts' : null, onFormatWorking: saved } as unknown as PlaybackDeps;
     const p = new PlaybackController(deps); p.play(1, 'http://example.invalid/live/u/p/1.ts', {});
     return { p, adapter, events, saved };
   }
-  it('faz três tentativas em 1, 3 e 6 segundos e apresenta erro após esgotar', async () => {
+  it('espera 1, 3, 6 e 10 segundos entre as tentativas depois de uma queda', async () => {
     const t = player(3); t.events.error('network');
     await vi.advanceTimersByTimeAsync(999); expect(t.adapter.open).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1); expect(t.adapter.open).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(3000); expect(t.adapter.open).toHaveBeenCalledTimes(3);
     await vi.advanceTimersByTimeAsync(6000); expect(t.adapter.open).toHaveBeenCalledTimes(4);
-    expect(t.p.state).toBe('error'); expect(t.p.reconnecting).toBe(0); t.p.stopAll();
+    await vi.advanceTimersByTimeAsync(10_000); expect(t.adapter.open).toHaveBeenCalledTimes(5);
+    expect(t.p.state).toBe('playing'); t.p.stopAll();
   });
   it('encerra após sucesso na segunda tentativa', async () => {
     const t = player(1); t.events.error('network');
     await vi.advanceTimersByTimeAsync(1000); expect(t.p.reconnecting).toBe(2);
     await vi.advanceTimersByTimeAsync(3000); expect(t.p.state).toBe('playing'); expect(t.p.reconnecting).toBe(0); t.p.stopAll();
   });
-  it.each(['HTTP 401', 'HTTP 403', 'HTTP 404'])('não repete erro permanente %s após reprodução', async message => {
+  it.each(['HTTP 404', 'HTTP 410'])('não repete erro permanente %s após reprodução', async message => {
     const t = player(0); t.events.error(message);
     await vi.advanceTimersByTimeAsync(20000);
     expect(t.adapter.open).toHaveBeenCalledTimes(1);
@@ -434,21 +435,6 @@ describe('reconexão com adaptador falso', () => {
     await vi.advanceTimersByTimeAsync(1000); expect(t.p.currentFormat).toBe('hls');
     t.events.error('network'); await vi.advanceTimersByTimeAsync(1000);
     expect(t.adapter.open).toHaveBeenLastCalledWith(expect.stringMatching(/\.m3u8$/), expect.anything()); t.p.stopAll();
-  });
-  it('aguarda a rede voltar sem gastar tentativas', async () => {
-    const net = { onLine: false }; const handlers: Record<string, () => void> = {};
-    vi.stubGlobal('navigator', net); vi.stubGlobal('window', { addEventListener: (k: string, f: () => void) => { handlers[k] = f; }, removeEventListener: (k: string) => { delete handlers[k]; } });
-    const t = player(0); t.events.error('erro de mídia 4');
-    await vi.advanceTimersByTimeAsync(10000); expect(t.adapter.open).toHaveBeenCalledTimes(1); expect(t.p.reconnectTotal).toBe(0);
-    net.onLine = true; handlers.online(); await vi.advanceTimersByTimeAsync(999); expect(t.adapter.open).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1); expect(t.adapter.open).toHaveBeenCalledTimes(2); expect(t.p.state).toBe('playing'); t.p.stopAll();
-  });
-  it('aguarda se a rede cai durante a espera sem gastar tentativa', async () => {
-    const net = { onLine: true }; const handlers: Record<string, () => void> = {};
-    vi.stubGlobal('navigator', net); vi.stubGlobal('window', { addEventListener: (k: string, f: () => void) => { handlers[k] = f; }, removeEventListener: (k: string) => { delete handlers[k]; } });
-    const t = player(0); t.events.error('network'); net.onLine = false;
-    await vi.advanceTimersByTimeAsync(1000); expect(t.adapter.open).toHaveBeenCalledTimes(1); expect(t.p.reconnectTotal).toBe(0);
-    net.onLine = true; handlers.online(); await vi.advanceTimersByTimeAsync(1000); expect(t.adapter.open).toHaveBeenCalledTimes(2); t.p.stopAll();
   });
   it('troca manual cancela a tentativa agendada', async () => {
     const t = player(0, true); t.events.error('network'); t.p.reopenFormat();

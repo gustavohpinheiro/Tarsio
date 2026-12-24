@@ -65,6 +65,43 @@ pub fn playback_retry_delay(attempt: usize) -> Option<u32> {
 /// Retorna o número máximo de tentativas automáticas de reprodução.
 pub fn playback_retry_count() -> u32 { PLAYBACK_DELAYS.len() as u32 }
 
+/// Espera das primeiras tentativas depois de uma queda; dali em diante, o último valor se repete.
+const RECOVERY_DELAYS: [u32; 6] = [1000, 3000, 6000, 10_000, 15_000, 30_000];
+/// Abertura que ainda não tocou: poucas tentativas.
+const COLD_DELAYS: [u32; 4] = [1000, 3000, 6000, 10_000];
+/// Recusa (401/403) logo depois de ter tocado: o provedor ainda pode contar a conexão que caiu.
+const REFUSED_DELAYS: [u32; 3] = [10_000, 30_000, 60_000];
+/// Tempo total, contado da primeira falha, em que ainda se agenda nova tentativa.
+const RECOVERY_BUDGET_MS: f64 = 600_000.0;
+/// Trava contra relógio parado ou atrasado.
+const RECOVERY_MAX_ATTEMPTS: u32 = 40;
+
+/// Classe de uma falha de reprodução: `"network"` (vale tentar de novo), `"refused"` (o provedor recusou) ou
+/// `"never"` (repetir não muda o resultado). `kind` vem de [`player_error_kind`] e `cause` do diagnóstico.
+pub fn playback_error_class(kind: &str, cause: &str) -> &'static str {
+    match cause {
+        "auth" | "forbidden" => "refused",
+        "account_expired" | "account_disabled" | "removed" | "playlist_invalid" | "unsupported" => "never",
+        "network" | "timeout" | "dns" | "offline" | "provider_down" | "rate_limited" => "network",
+        _ if retryable_player_error(kind) || kind == "dns" => "network",
+        _ => "never",
+    }
+}
+
+/// Espera antes da tentativa automática `attempt` (base 0) de uma falha da classe `class`. `None` = desistir.
+/// `played`: a queda começou depois de o vídeo tocar (para `"refused"`, há pouco). `elapsed_ms`: desde a
+/// primeira falha.
+pub fn playback_recovery_delay(class: &str, played: bool, attempt: u32, elapsed_ms: f64) -> Option<u32> {
+    let delay = match (class, played) {
+        ("refused", true) => *REFUSED_DELAYS.get(attempt as usize)?,
+        ("network", false) => *COLD_DELAYS.get(attempt as usize)?,
+        ("network", true) => RECOVERY_DELAYS[(attempt as usize).min(RECOVERY_DELAYS.len() - 1)],
+        _ => return None,
+    };
+    let within = attempt < RECOVERY_MAX_ATTEMPTS && elapsed_ms.max(0.0) + f64::from(delay) <= RECOVERY_BUDGET_MS;
+    within.then_some(delay)
+}
+
 /// Escolhe formato alternativo apenas quando a abertura ou o decodificador falham.
 pub fn alternate_live_format(live: bool, current: &str, tried: bool, has_open: bool, played: bool, error: &str, online: bool) -> &'static str {
     if !live || current.is_empty() || tried || !has_open || ["dns", "http_client"].contains(&error) || !online || (played && error != "unsupported" && error != "decode") { return ""; }
@@ -120,10 +157,6 @@ pub fn player_error_kind(message: &str, played: bool) -> &'static str {
 
 /// Indica se o código de erro permite reconexão automática.
 pub fn retryable_player_error(kind: &str) -> bool { ["network", "timeout", "aborted", "unknown"].contains(&kind) }
-/// Decide se há contexto e erro adequados para reconectar.
-pub fn can_reconnect(has_open: bool, played: bool, has_id: bool, kind: &str) -> bool {
-    has_open && played && has_id && retryable_player_error(kind)
-}
 /// Conta as conexões além da sessão atual quando ela está incluída.
 pub fn other_connections(active: f64, includes_self: bool) -> f64 { (active - if includes_self { 1.0 } else { 0.0 }).max(0.0) }
 /// Indica se a medição de conexões tem até cinco minutos.
@@ -186,5 +219,50 @@ mod playback_retry_tests {
             (0..4).map(super::playback_retry_delay).collect::<Vec<_>>(),
             vec![Some(1000), Some(3000), Some(6000), None]
         );
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+
+    #[test]
+    fn classifica_quedas_recusas_e_falhas_permanentes() {
+        assert_eq!(playback_error_class("unknown", "unknown"), "network");
+        assert_eq!(playback_error_class("dns", "dns"), "network");
+        assert_eq!(playback_error_class("network", "provider_down"), "network");
+        assert_eq!(playback_error_class("unsupported", "network"), "network");
+        assert_eq!(playback_error_class("http_client", "auth"), "refused");
+        assert_eq!(playback_error_class("http_client", "forbidden"), "refused");
+        for cause in ["account_expired", "account_disabled", "removed", "playlist_invalid", "unsupported"] {
+            assert_eq!(playback_error_class("unknown", cause), "never", "{cause}");
+        }
+        assert_eq!(playback_error_class("http_client", "unknown"), "never");
+        assert_eq!(playback_error_class("decode", "unknown"), "never");
+    }
+
+    #[test]
+    fn depois_de_tocar_insiste_por_cerca_de_dez_minutos() {
+        let mut elapsed = 0.0;
+        let mut delays = Vec::new();
+        while let Some(delay) = playback_recovery_delay("network", true, delays.len() as u32, elapsed) {
+            delays.push(delay);
+            elapsed += f64::from(delay);
+        }
+        assert_eq!(&delays[..7], &[1000, 3000, 6000, 10_000, 15_000, 30_000, 30_000]);
+        // 65 s nas seis primeiras e mais 17 esperas de 30 s: 575 s; a 24ª passaria de 600 s
+        assert_eq!((delays.len(), elapsed), (23, 575_000.0));
+        assert_eq!(playback_recovery_delay("network", true, 40, 0.0), None);
+    }
+
+    #[test]
+    fn sem_ter_tocado_e_recusado_tentam_pouco() {
+        let all = |class: &str, played: bool| {
+            (0..6).map_while(|n| playback_recovery_delay(class, played, n, 0.0)).collect::<Vec<_>>()
+        };
+        assert_eq!(all("network", false), vec![1000, 3000, 6000, 10_000]);
+        assert_eq!(all("refused", true), vec![10_000, 30_000, 60_000]);
+        assert!(all("refused", false).is_empty());
+        assert!(all("never", true).is_empty());
     }
 }

@@ -433,7 +433,8 @@ export interface EngineApi {
   remember_live_format(formats: string, id: string, format: string, account: string): string;
   player_error_kind(message: string, played: boolean): string;
   retryable_player_error(kind: string): boolean;
-  can_reconnect(hasOpen: boolean, played: boolean, hasId: boolean, kind: string): boolean;
+  playback_error_class(kind: string, cause: string): string;
+  playback_recovery_delay(errorClass: string, played: boolean, attempt: number, elapsedMs: number): number | undefined;
   other_connections(active: number, includesSelf: boolean): number;
   fresh_connection_info(checkedAt: number, now: number): boolean;
   connection_warning(shown: boolean, max: number, active: number, checkedAt: number, now: number): boolean;

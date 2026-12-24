@@ -224,10 +224,17 @@ pub fn connection_limit_explains(
 
 /// Chave estável para localização na interface; não expõe endereço nem credenciais.
 pub fn diagnostic_key(e: &DiagnosticEvidence) -> &'static str {
-    let message = e.message.to_ascii_lowercase();
-    if e.offline {
+    let key = evidence_key(e);
+    // "sem conexão" informado pelo aparelho é só uma dica (em algumas TVs o valor fica preso): não
+    // encobre uma causa que o próprio erro já mostra
+    if e.offline && matches!(key, "unknown" | "network" | "timeout" | "dns") {
         return "offline";
     }
+    key
+}
+
+fn evidence_key(e: &DiagnosticEvidence) -> &'static str {
+    let message = e.message.to_ascii_lowercase();
     if let Some(status) = &e.account_status {
         let status = status.to_ascii_lowercase();
         if status == "expired" {
@@ -346,6 +353,17 @@ mod human_diagnostic_tests {
             ..Default::default()
         };
         assert_eq!(diagnostic_key(&e), "forbidden");
+    }
+    #[test]
+    fn sem_conexao_nao_encobre_a_causa_do_erro() {
+        let offline = |message: &str| {
+            diagnostic_key(&DiagnosticEvidence { offline: true, message: message.into(), ..Default::default() })
+        };
+        assert_eq!(offline("HTTP 404"), "removed");
+        assert_eq!(offline("HTTP 403"), "forbidden");
+        assert_eq!(offline("PLAYER_ERROR_NOT_SUPPORTED_FILE"), "unsupported");
+        assert_eq!(offline("PLAYER_ERROR_CONNECTION_FAILED"), "offline");
+        assert_eq!(offline("getaddrinfo ENOTFOUND"), "offline");
     }
     #[test]
     fn classifica_evidencias_sem_inventar_causa() {
