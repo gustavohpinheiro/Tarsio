@@ -165,6 +165,8 @@ export class PlaybackController implements PlayerPort {
   private stableTimer: ReturnType<typeof setTimeout> | undefined;
   /** O erro da abertura atual já foi tratado (os adaptadores podem avisar a mesma falha duas vezes). */
   private errorHandled = false;
+  /** Fechando para reconectar ou desistir: os avisos da parada não são estado novo. */
+  private closing = false;
   /** Quando cada item tocou pela última vez nesta execução. */
   private readonly lastGood = new Map<string, number>();
   private prematureEndMs: number | null = null;
@@ -253,7 +255,9 @@ export class PlaybackController implements PlayerPort {
 
   private onState(s: PlayerState): void {
     // à espera da próxima tentativa o reprodutor está fechado: o que ainda chegar é da abertura anterior
-    if (this.retryTimer !== undefined && s !== 'playing') return;
+    if (this.closing || (this.retryTimer !== undefined && s !== 'playing')) return;
+    // o erro só vira estado depois que `onError` decide: quem observa não vê "erro" no meio de uma reconexão
+    if (s === 'error' && !this.suspended) { this.adapterState = s; this.clearStall(); return; }
     if (s === 'ended' && this.endedByDrop()) return;
     const prev = this.state;
     this.adapterState = s;
@@ -343,9 +347,14 @@ export class PlaybackController implements PlayerPort {
     return this.lastGood.has(this.currentId) || (!this.live && (this.d.resume.get?.(this.currentId)?.pos ?? 0) > 0);
   }
 
+  private closeAdapter(): void {
+    this.closing = true;
+    try { this.d.adapter.stop?.(true); } finally { this.closing = false; }
+  }
+
   /** Erro final: nada fica conectado. */
   private giveUp(): void {
-    this.d.adapter.stop?.(true);
+    this.closeAdapter();
     this.reconnecting = 0;
     this.state = 'error';
     this.notify();
@@ -392,7 +401,7 @@ export class PlaybackController implements PlayerPort {
 
   private waitAndReopen(delay: number, fromStart: boolean): void {
     // Fecha por completo antes de esperar: nunca mantém duas conexões abertas.
-    this.d.adapter.stop?.(true);
+    this.closeAdapter();
     this.reconnectTotal++;
     this.reconnecting = this.attempts + this.refusals;
     this.state = 'loading';
@@ -459,7 +468,7 @@ export class PlaybackController implements PlayerPort {
   retry(): void {
     if (!this.lastOpen) return;
     this.cancelRetry();
-    this.d.adapter.stop?.(true);
+    this.closeAdapter();
     const args = this.lastOpen;
     void this.open({ ...args, startMs: args.live ? 0 : this.lastPosMs });
   }

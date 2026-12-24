@@ -21,6 +21,7 @@
     "test:worker-install": "node tests/worker-clean-install.mjs",
     "test:foco": "node tests/focus-bench.mjs",
     "test:ator-ui": "node tests/actor-ui.mjs",
+    "test:reconexao": "node tests/recovery-browser.mjs",
     "typecheck": "tsc --noEmit",
     "demo": "node demo/servir-demo.mjs",
     "package:tizen": "node tests/worker-url-build.mjs && node scripts/package-tizen.mjs",

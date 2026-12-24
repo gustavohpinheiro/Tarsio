@@ -253,3 +253,23 @@ describe('uma só conexão e estado limpo', () => {
     t.p.stopAll();
   });
 });
+
+describe('o que o resto do app enxerga durante a reconexão', () => {
+  it('nunca vê erro nem ocioso enquanto há nova tentativa agendada', async () => {
+    const server = { error: null as string | null };
+    const a = fakeAdapter(server);
+    // o adaptador real avisa "idle" ao ser parado
+    a.stop.mockImplementation(() => { a.pos = 0; a.events.state('idle'); });
+    const t = makeController(a);
+    t.play(); a.time(600_000);
+    const seen: string[] = [];
+    t.p.onChange(() => seen.push(t.p.state));
+    server.error = 'network'; a.drop();
+    await advance(5000);
+    server.error = null;
+    await advance(10_000);
+    expect(seen.filter((s) => s === 'error' || s === 'idle')).toEqual([]);
+    expect(t.p.state).toBe('playing');
+    t.p.stopAll();
+  });
+});
