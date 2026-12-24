@@ -427,10 +427,13 @@ export class PlaybackController implements PlayerPort {
     const isEp = it.kind === 'episode' || id.startsWith('ep:');
     const meta: ResumeMeta = { id, kind: isEp ? 'episode' : 'vod', name: it.name, img: it.cover || it.logo || null };
     if (isEp) {
-      meta.series = it.series;
+      // o item do episódio traz em `series` o id da série, não o nome
+      const sid = it.series && this.d.core.item(it.series) ? it.series
+        : seriesIdOfEpisode(id, (x) => this.d.core.item(x) !== null) ?? undefined;
+      meta.series = (sid ? this.d.core.item(sid)?.name : undefined) ?? undefined;
       meta.season = it.season;
       meta.number = it.number;
-      meta.seriesId = seriesIdOfEpisode(id, (sid) => this.d.core.item(sid) !== null) ?? undefined;
+      meta.seriesId = sid;
     }
     return meta;
   }
