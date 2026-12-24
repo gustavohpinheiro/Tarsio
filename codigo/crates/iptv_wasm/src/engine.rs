@@ -551,6 +551,16 @@ impl From<Progress> for ProgressWire {
     }
 }
 
+/// Campo auxiliar ilegível (formato antigo, por exemplo) fica vazio: nunca custa os favoritos e o progresso.
+fn or_empty<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
 /// Dados do usuário que a casca persiste (`localStorage`).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -590,14 +600,17 @@ pub struct UserData {
     pub epg_dismissed_auto: Vec<String>,
     pub epg_wishlist_seen: HashMap<String, i64>,
     /// Episódios que mudaram de endereço e esperam a série carregar para serem religados.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "or_empty")]
     pub pending_episodes: Vec<rebind::PendingEpisode>,
     /// Quem é cada item com histórico, anotado antes de a lista ser atualizada.
-    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    #[serde(skip_serializing_if = "HashMap::is_empty", deserialize_with = "or_empty")]
     pub history_keys: HashMap<String, rebind::HistoryKey>,
     /// Ids que as listas trocaram, para traduzir o que a conta ainda traz.
-    #[serde(skip_serializing_if = "iptv_core::aliases::IdAliases::is_empty")]
+    #[serde(skip_serializing_if = "iptv_core::aliases::IdAliases::is_empty", deserialize_with = "or_empty")]
     pub id_aliases: iptv_core::aliases::IdAliases,
+    /// Trocas de id recusadas por dúvida.
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "or_empty")]
+    pub refused_moves: Vec<rebind::RefusedMove>,
     /// Exclusões de listas e perfis feitas aqui ou pedidas pela conta.
     #[serde(skip_serializing_if = "account::DeletionLedger::is_empty")]
     pub account_deletions: account::DeletionLedger,

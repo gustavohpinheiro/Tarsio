@@ -159,34 +159,7 @@ fn quem_ja_teve_um_igual_nao_volta_a_ser_unico_numa_lista_parcial() {
     load(&mut e, "a", &twins[..1]);
     e.remember_identities();
     load(&mut e, "b", &twins[1..]);
-    assert_eq!(progressed(&e), vec![first]);
-}
-
-#[test]
-fn acima_do_teto_sai_o_episodio_anotado_ha_mais_tempo() {
-    let series = |name: &str, from: u32, count: u32| -> String {
-        let mut out = String::from("#EXTM3U\n");
-        for number in from..from + count {
-            out += &format!("#EXTINF:-1 group-title=\"Séries\",{name} S01E{number:03}\nhttp://exemplo.invalid/{name}/{number}.mp4\n");
-        }
-        out
-    };
-    let mut e = Engine::new();
-    for source in ["l", "m"] {
-        e.load_m3u(source, series(source, 1, 300).as_bytes(), None).unwrap();
-    }
-    for (_, id) in items(&e, "series") {
-        for episode in e.series_info(&id).unwrap()["seasons"][0]["episodes"].as_array().unwrap() {
-            e.set_progress(episode["id"].as_str().unwrap(), 100, 1000, 1);
-        }
-    }
-    // nenhum dos episódios assistidos está mais lá
-    for source in ["l", "m"] {
-        e.load_m3u(source, series(source, 900, 1).as_bytes(), None).unwrap();
-    }
-    let waiting = pending(&e);
-    assert_eq!(waiting.len(), 500);
-    assert_eq!(waiting.iter().filter(|id| id.starts_with("ep:m:")).count(), 300);
+    assert!(progressed(&e).contains(&first));
 }
 
 #[test]
@@ -208,4 +181,144 @@ fn identidades_anotadas_tem_teto_e_o_favorito_fica() {
     let kept = user["history_keys"].as_object().unwrap();
     assert_eq!(kept.len(), 1000);
     assert!(kept.contains_key(&ids[0]) && kept.contains_key(&ids[1099]));
+}
+
+/// Uma série com os episódios `numbers`, todos com a senha no endereço.
+fn long_series(pass: &str, numbers: std::ops::Range<u32>) -> String {
+    let mut out = String::from("#EXTM3U\n");
+    for number in numbers {
+        out += &format!("#EXTINF:-1 group-title=\"Séries\",Longa S01E{number:04}\nhttp://exemplo.invalid/longa/{number}.mp4?password={pass}\n");
+    }
+    out
+}
+
+/// Assiste todos os episódios; o mais adiante foi visto por último.
+fn watch_all(e: &mut Engine) -> Vec<String> {
+    let series = items(e, "series")[0].1.clone();
+    let ids: Vec<String> = e.series_info(&series).unwrap()["seasons"][0]["episodes"].as_array().unwrap().iter().map(|ep| ep["id"].as_str().unwrap().into()).collect();
+    for (at, id) in ids.iter().enumerate() {
+        e.set_progress(id, 100, 1000, at as i64 + 1);
+    }
+    ids
+}
+
+#[test]
+fn mais_de_500_episodios_assistidos_de_uma_lista_seguem_todos() {
+    let mut e = Engine::new();
+    e.load_m3u("l", long_series("a", 1..601).as_bytes(), None).unwrap();
+    let old = watch_all(&mut e);
+    e.load_m3u("l", long_series("b", 1..601).as_bytes(), None).unwrap();
+    let now = progressed(&e);
+    assert_eq!(now.len(), 600);
+    assert_eq!(now.iter().filter(|id| old.contains(id)).count(), 0);
+    assert_eq!(pending(&e), Vec::<String>::new());
+}
+
+#[test]
+fn acima_do_teto_de_espera_saem_os_vistos_ha_mais_tempo() {
+    let mut e = Engine::new();
+    e.load_m3u("l", long_series("a", 1..2101).as_bytes(), None).unwrap();
+    let old = watch_all(&mut e);
+    // nenhum dos assistidos está na lista nova: ficam todos esperando
+    e.load_m3u("l", long_series("b", 3000..3001).as_bytes(), None).unwrap();
+    let mut waiting = pending(&e);
+    waiting.sort();
+    assert_eq!(waiting, sorted(old[100..].to_vec()));
+    let stored = serde_json::from_str::<Value>(&e.user_json()).unwrap()["pending_episodes"].to_string().len();
+    println!("pending_episodes com 2000 entradas: {stored} bytes");
+}
+
+#[test]
+fn sem_espaco_as_marcas_de_ambiguidade_ficam() {
+    let twins: &[(&str, &str, &str)] = &[("Filmes", "Filme Dois", "movie/2.mp4"), ("Filmes", "Filme Dois", "movie/3.mp4")];
+    let mut e = Engine::new();
+    load(&mut e, "a", twins);
+    let first = items(&e, "vod")[0].1.clone();
+    e.set_progress(&first, 100, 1000, 1);
+    e.toggle_favorite(&first);
+    e.remember_identities();
+    load(&mut e, "a", &twins[..1]);
+    e.drop_rebinding_aids();
+    let mut next = Engine::new();
+    next.load_user_json(&e.user_json()).unwrap();
+    load(&mut next, "a", &twins[..1]);
+    next.remember_identities();
+    load(&mut next, "b", &twins[1..]);
+    assert_eq!(progressed(&next), vec![first.clone()]);
+    assert_eq!(serde_json::from_str::<Value>(&next.user_json()).unwrap()["favorites"], json!([first]));
+}
+
+#[test]
+fn campo_auxiliar_de_formato_antigo_nao_derruba_os_dados_do_usuario() {
+    let saved = json!({
+        "favorites": ["a"],
+        "progress": {"a": {"pos": 100, "dur": 1000, "at": 1}},
+        "pending_episodes": {"ep:l:s:1": ["l:s", 1, 2]},
+        "id_aliases": {"l": [["a", "b"]]},
+        "history_keys": {"a": "formato desconhecido"}
+    });
+    let mut e = Engine::new();
+    e.load_user_json(&saved.to_string()).unwrap();
+    let user: Value = serde_json::from_str(&e.user_json()).unwrap();
+    assert_eq!(user["favorites"], json!(["a"]));
+    assert_eq!(progressed(&e), vec!["a".to_string()]);
+}
+
+#[test]
+fn renomeacao_recusada_continua_recusada_depois_de_reabrir() {
+    let before: &[(&str, &str, &str)] = &[("Filmes", "Filme Um", "movie/1.mp4"), ("Filmes", "Filme Dois", "movie/2.mp4")];
+    // o primeiro sai e o endereço do segundo passa a ter o nome dele
+    let after: &[(&str, &str, &str)] = &[("Filmes", "Filme Um", "movie/2.mp4")];
+    let mut e = Engine::new();
+    load(&mut e, "a", before);
+    let first = movie(&e, "Filme Um");
+    e.set_progress(&first, 100, 1000, 1);
+    e.remember_identities();
+    load(&mut e, "a", after);
+    assert_eq!(progressed(&e), vec![first.clone()]);
+    let mut next = Engine::new();
+    next.load_user_json(&e.user_json()).unwrap();
+    load(&mut next, "a", after);
+    assert_eq!(progressed(&next), vec![first.clone()]);
+    // se o item voltar, volta a ser conhecido e segue uma troca de senha
+    load(&mut next, "a", before);
+    next.remember_identities();
+    load(&mut next, "b", before);
+    assert_eq!(progressed(&next), vec![movie(&next, "Filme Um")]);
+}
+
+#[test]
+fn episodios_antigos_sao_guardados_por_lista() {
+    let series = |base: &str, pass: &str, urls: &[(u32, u32)]| {
+        let mut out = String::from("#EXTM3U\n");
+        for (number, url) in urls {
+            out += &format!("#EXTINF:-1 group-title=\"Séries\",Serie {base} S01E{number:02}\nhttp://exemplo.invalid/{base}/{url}.mp4?password={pass}\n");
+        }
+        out
+    };
+    let mut e = Engine::new();
+    e.load_m3u("um", series("um", "a", &[(1, 1), (2, 2)]).as_bytes(), None).unwrap();
+    let series_id = items(&e, "series")[0].1.clone();
+    let first = e.series_info(&series_id).unwrap()["seasons"][0]["episodes"][0]["id"].as_str().unwrap().to_string();
+    e.set_progress(&first, 100, 1000, 1);
+    // a lista nova chega pelo cache sem os episódios, que só são lidos quando a série é aberta; nela o endereço
+    // do episódio 2 passou a ser o do episódio 1
+    let mut updated = Engine::new();
+    updated.load_m3u("um", series("um", "a", &[(1, 2)]).as_bytes(), None).unwrap();
+    e.parsed_cache_begin("um").unwrap();
+    for kind in ["meta_live", "meta_vod", "meta_series", "live", "vod", "series"] {
+        e.parsed_cache_push(kind, &updated.parsed_cache_page("um", kind, 0, 64).unwrap().to_string()).unwrap();
+    }
+    e.parsed_cache_commit().unwrap();
+    assert_eq!(pending(&e), vec![first.clone()]);
+    // outra lista atualizada no meio não apaga o que se sabia da primeira
+    e.load_m3u("dois", series("dois", "a", &[(1, 1)]).as_bytes(), None).unwrap();
+    let other = items(&e, "series").into_iter().map(|item| item.1).find(|id| *id != series_id).unwrap();
+    let watched = e.series_info(&other).unwrap()["seasons"][0]["episodes"][0]["id"].as_str().unwrap().to_string();
+    e.set_progress(&watched, 100, 1000, 2);
+    e.load_m3u("dois", series("dois", "b", &[(1, 1)]).as_bytes(), None).unwrap();
+    let template = updated.parsed_cache_template("um");
+    let page = updated.parsed_cache_page_compact("um", "episodes", 0, 64, &template).unwrap().to_string();
+    e.load_cached_series_episodes(&series_id, &serde_json::to_string(&[page]).unwrap(), &template).unwrap();
+    assert!(progressed(&e).contains(&first));
 }

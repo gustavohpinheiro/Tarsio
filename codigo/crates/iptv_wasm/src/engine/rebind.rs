@@ -15,8 +15,11 @@ pub type EpisodeCoords = (String, u32, u32);
 /// `(id antigo, onde procurar)`, na ordem em que foi anotado.
 pub type PendingEpisode = (String, String, u32, u32);
 
-/// Episódios anotados à espera de a série carregar; passando disso saem os mais antigos.
-const MAX_PENDING: usize = 500;
+/// Episódios anotados à espera de a série carregar, o mesmo teto do histórico de episódios (uns 90 bytes cada,
+/// até 180 KB, 360 KB em UTF-16). Passando disso saem os vistos há mais tempo.
+const MAX_PENDING: usize = 2000;
+/// Trocas recusadas que continuam recusadas depois de reabrir; passando disso saem as mais antigas.
+const MAX_REFUSED: usize = 200;
 /// Identidades anotadas: cada uma ocupa uns 200 bytes, então são uns 200 KB (400 KB em UTF-16) dos poucos MB
 /// que a TV dá à página. Saem primeiro as de quem não é favorito e foi visto há mais tempo.
 const MAX_HISTORY_KEYS: usize = 1000;
@@ -37,6 +40,21 @@ impl HistoryKey {
             HistoryKey::Episode { source, .. } | HistoryKey::Ambiguous { source } => source,
         }
     }
+}
+
+/// `(lista, id antigo, id recusado)`.
+pub type RefusedMove = (String, String, String);
+
+/// Quando cada item foi visto pela última vez, em qualquer perfil.
+fn last_seen(user: &UserData) -> HashMap<&String, i64> {
+    let mut seen: HashMap<&String, i64> = HashMap::new();
+    let profiles = std::iter::once([&user.progress, &user.recommendation_history, &user.episode_history])
+        .chain(user.profile_data.values().map(|d| [&d.progress, &d.recommendation_history, &d.episode_history]));
+    for (id, entry) in profiles.flatten().flatten() {
+        let at = seen.entry(id).or_default();
+        *at = (*at).max(entry.at);
+    }
+    seen
 }
 
 fn series_of_episode(id: &str) -> Option<&str> {
@@ -127,17 +145,9 @@ impl Engine {
             return;
         }
         let user = &self.user;
-        let mut seen: HashMap<&String, i64> = HashMap::new();
-        let profiles = std::iter::once((&user.favorites, [&user.progress, &user.recommendation_history, &user.episode_history]))
-            .chain(user.profile_data.values().map(|d| (&d.favorites, [&d.progress, &d.recommendation_history, &d.episode_history])));
-        for (favorites, progress) in profiles {
-            for (id, entry) in progress.into_iter().flatten() {
-                let at = seen.entry(id).or_default();
-                *at = (*at).max(entry.at);
-            }
-            for id in favorites {
-                seen.insert(id, i64::MAX);
-            }
+        let mut seen = last_seen(user);
+        for id in user.favorites.iter().chain(user.profile_data.values().flat_map(|d| d.favorites.iter())) {
+            seen.insert(id, i64::MAX);
         }
         let mut ranked: Vec<(i64, String)> = user.history_keys.keys().map(|id| (seen.get(id).copied().unwrap_or(0), id.clone())).collect();
         ranked.sort();
@@ -146,9 +156,34 @@ impl Engine {
         }
     }
 
-    /// Sem espaço para gravar: o que só serve para religar ids é o primeiro a sair.
+    fn trim_pending(&mut self) {
+        let excess = self.user.pending_episodes.len().saturating_sub(MAX_PENDING);
+        if excess == 0 {
+            return;
+        }
+        let mut pending = std::mem::take(&mut self.user.pending_episodes);
+        let seen = last_seen(&self.user);
+        pending.sort_by_cached_key(|entry| (seen.get(&entry.0).copied().unwrap_or(0), entry.0.clone()));
+        pending.drain(..excess);
+        self.user.pending_episodes = pending;
+    }
+
+    fn refused(&self, old: &str, new: &str) -> bool {
+        self.user.refused_moves.iter().any(|(_, from, to)| from == old && to == new)
+    }
+
+    fn refuse(&mut self, source: &str, old: &str, new: &str) {
+        if !self.refused(old, new) {
+            self.user.refused_moves.push((source.into(), old.into(), new.into()));
+            let excess = self.user.refused_moves.len().saturating_sub(MAX_REFUSED);
+            self.user.refused_moves.drain(..excess);
+        }
+    }
+
+    /// Sem espaço para gravar: o que só serve para religar ids é o primeiro a sair. As marcas de dúvida ficam,
+    /// porque sem elas um favorito pode passar para um item de mesmo nome.
     pub fn drop_rebinding_aids(&mut self) {
-        self.user.history_keys.clear();
+        self.user.history_keys.retain(|_, key| matches!(key, HistoryKey::Ambiguous { .. }));
         self.user.id_aliases = Default::default();
     }
 
@@ -291,29 +326,32 @@ impl Engine {
             .filter_map(|id| match identity(&self.user, id)? { HistoryKey::Item(key) => Some((*id, key)), _ => None })
             .collect();
         let candidates = self.matching(new, source, &wanted.values().cloned().collect(), &providers);
-        let map: HashMap<String, String> = wanted.into_iter()
-            .filter_map(|(id, key)| {
-                let next = candidates.get(&key).cloned().flatten()?;
-                let free = !self.store.by_id.contains_key(&next)
-                    && !matches!(self.user.history_keys.get(&next), Some(HistoryKey::Ambiguous { .. }));
-                free.then(|| (id.clone(), next))
-            })
-            .collect();
+        let mut map: HashMap<String, String> = HashMap::new();
+        for (id, key) in wanted {
+            let Some(next) = candidates.get(&key).cloned().flatten() else { continue };
+            // o destino já era outro item no catálogo antigo: recusado, também depois de reabrir
+            if self.store.by_id.contains_key(&next) {
+                self.refuse(source, id, &next);
+            } else if !self.refused(id, &next) && !matches!(self.user.history_keys.get(&next), Some(HistoryKey::Ambiguous { .. })) {
+                map.insert(id.clone(), next);
+            }
+        }
 
         if !episodes.is_empty() && (!map.is_empty() || self.addresses_changed(source, new, &items, &providers)) {
             self.identify_unknown(source, &episodes, &providers);
-            let mut old_ids = HashSet::new();
+            let mut noted = Vec::new();
             for id in episodes {
-                let Some(HistoryKey::Episode { series, season, number, .. }) = identity(&self.user, id) else { continue };
-                if let Some(old) = self.store.episodes_of(&series) {
-                    old_ids.extend(old.into_iter().map(|e| e.id));
+                if let Some(HistoryKey::Episode { series, season, number, .. }) = identity(&self.user, id) {
+                    noted.push((id.clone(), series, season, number));
                 }
-                self.user.pending_episodes.retain(|pending| &pending.0 != id);
-                self.user.pending_episodes.push((id.clone(), series, season, number));
             }
+            // uma vez por série: copiar os episódios a cada item anotado travaria a TV numa série longa
+            let series: HashSet<&str> = noted.iter().map(|entry| entry.1.as_str()).collect();
+            let old_ids = series.into_iter().filter_map(|sid| self.store.episodes_of(sid)).flat_map(|all| all.into_iter().map(|e| e.id)).collect();
             self.old_episode_ids.insert(source.to_string(), old_ids);
-            let excess = self.user.pending_episodes.len().saturating_sub(MAX_PENDING);
-            self.user.pending_episodes.drain(..excess);
+            let again: HashSet<&str> = noted.iter().map(|entry| entry.0.as_str()).collect();
+            self.user.pending_episodes.retain(|pending| !again.contains(pending.0.as_str()));
+            self.user.pending_episodes.append(&mut noted);
         }
         self.apply_rebound(source, map);
         self.trim_history_keys();
@@ -389,6 +427,7 @@ impl Engine {
         }
         let mut done: HashSet<String> = HashSet::new();
         let mut maps: HashMap<String, HashMap<String, String>> = HashMap::new();
+        let mut refusals = Vec::new();
         for (sid, pending) in waiting {
             let Some(episodes) = self.store.episodes_of(&sid) else { continue };
             let present: HashSet<&str> = episodes.iter().map(|e| e.id.as_str()).collect();
@@ -400,7 +439,11 @@ impl Engine {
                 }
                 let mut matches = episodes.iter().filter(|e| e.season == season && e.number == number);
                 if let (Some(only), None) = (matches.next(), matches.next()) {
-                    if self.old_episode_ids.get(&source).is_some_and(|ids| ids.contains(&only.id)) { continue; }
+                    if self.old_episode_ids.get(&source).is_some_and(|ids| ids.contains(&only.id)) {
+                        refusals.push((source.clone(), old, only.id.clone()));
+                        continue;
+                    }
+                    if self.refused(&old, &only.id) { continue; }
                     done.insert(old.clone());
                     maps.entry(source.clone()).or_default().insert(old, only.id.clone());
                 }
@@ -410,6 +453,11 @@ impl Engine {
         for (source, map) in maps {
             self.apply_rebound(&source, map);
         }
+        for (source, old, new) in refusals {
+            self.refuse(&source, &old, &new);
+        }
+        // o teto vale para o que continua esperando, não para o que já pôde ser religado
+        self.trim_pending();
     }
 
     /// A lista foi excluída: nada dela fica anotado.
@@ -417,6 +465,7 @@ impl Engine {
         let prefix = format!("ep:{source}:");
         self.user.pending_episodes.retain(|pending| !pending.0.starts_with(&prefix));
         self.user.history_keys.retain(|_, key| key.source() != source);
+        self.user.refused_moves.retain(|refused| refused.0 != source);
         self.user.id_aliases.remove_source(source);
     }
 }
