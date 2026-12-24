@@ -146,6 +146,13 @@ export function showSystemKeyboard(win: VoiceHost | undefined = host()): void {
 export function focusForTyping(input: HTMLElement, win: VoiceHost | undefined = host()): void {
   input.focus();
   showSystemKeyboard(win);
+  // O WebView do Android sem toque (TV) devolve o foco ao elemento anterior depois da tecla OK: foca de novo
+  // na volta seguinte do laço de eventos.
+  if (nativeVoice(win)) {
+    setTimeout(() => {
+      if (typeof document === 'undefined' || document.activeElement !== input) input.focus();
+    }, 0);
+  }
 }
 
 /** Zera o estado (testes). */

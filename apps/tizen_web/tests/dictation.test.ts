@@ -123,9 +123,18 @@ describe('teclado do sistema', () => {
     expect(focus).toHaveBeenCalledOnce();
     expect(showKeyboard).toHaveBeenCalledOnce();
   });
+  it('no casco Android foca de novo depois da tecla OK, que devolve o foco ao botão', () => {
+    vi.useFakeTimers();
+    const focus = vi.fn();
+    focusForTyping({ focus } as unknown as HTMLElement, fakeHost().win);
+    vi.runAllTimers();
+    expect(focus).toHaveBeenCalledTimes(2);
+  });
   it('sem casco (Tizen), só o foco abre o IME', () => {
+    vi.useFakeTimers();
     const focus = vi.fn();
     expect(() => focusForTyping({ focus } as unknown as HTMLElement, {})).not.toThrow();
+    vi.runAllTimers();
     expect(focus).toHaveBeenCalledOnce();
   });
 });

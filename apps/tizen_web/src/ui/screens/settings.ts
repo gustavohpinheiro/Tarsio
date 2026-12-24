@@ -70,7 +70,7 @@ import { loadingIndicator, withLoading } from '../loading';
 import { MainScreen } from '../shell';
 import { estimateMb, type ImdbState } from '../../core/imdb';
 import { TMDB_SITE } from '../../core/tmdb';
-import { epgErrorText, getLang, setLang, sourceErrorText, tr, browserDeviceLang, mapLocaleToLang, readTizenLocale, type Lang } from '../strings';
+import { epgErrorText, getLang, setLang, sourceErrorText, storageName, tr, browserDeviceLang, mapLocaleToLang, readTizenLocale, type Lang } from '../strings';
 import { applyTheme, THEME_PREFS, type ThemePref } from '../theme';
 import { isDesktopUi, shellCall } from '../desktopmode';
 import { VirtualView } from '../virtual';
@@ -1012,7 +1012,7 @@ export class SettingsScreen extends MainScreen {
         });
         rows.push({
           label: tr('rec.storage'),
-          value: activeStorage ? `${activeStorage.label} (${tr('rec.storage_free', fmtBytes(activeStorage.freeBytes))})` : tr('rec.storage_none'),
+          value: activeStorage ? `${storageName(activeStorage)} (${tr('rec.storage_free', fmtBytes(activeStorage.freeBytes))})` : tr('rec.storage_none'),
           run: () => {
             void rec.storages().then((roots) => {
               this.recStorages = roots;
@@ -1020,7 +1020,7 @@ export class SettingsScreen extends MainScreen {
               this.ctx.modal.choose(
                 tr('rec.storage'),
                 roots.map((r) => ({
-                  label: `${r.label} (${tr('rec.storage_free', fmtBytes(r.freeBytes))})`,
+                  label: `${storageName(r)} (${tr('rec.storage_free', fmtBytes(r.freeBytes))})`,
                   value: r.id,
                   selected: r.id === (rp.storage_id ?? roots[0].id),
                 })),

@@ -890,6 +890,7 @@ export class App implements Ctx {
     applyStage(this.stage, v.w, v.h);
     // computador: o vídeo em tela cheia acompanha a janela
     if (isDesktopUi() && this.playback && this.core.snapshot().screen === 'player') this.playback.setRect(FULLSCREEN);
+    else this.playback?.refitRect();
   }
   private fitSize: { w: number; h: number } | null = null;
 
@@ -1436,7 +1437,7 @@ export class App implements Ctx {
 
   askRecordingNotice(onAccepted: () => void): void {
     this.modal.confirm(
-      `${tr('rec.notice_title')}\n\n${tr('rec.notice_body')}`,
+      tr('rec.notice_title'),
       () => {
         try {
           this.recorder.acceptNotice();
@@ -1447,6 +1448,8 @@ export class App implements Ctx {
       },
       tr('rec.notice_accept'),
       false,
+      undefined,
+      tr('rec.notice_body'),
     );
   }
 

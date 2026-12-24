@@ -14,6 +14,7 @@ import { defaultBindings, mapKey, remapKey } from '../src/input/keys';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { hasKey } from '../src/ui/strings';
+import { setEconomy } from '../src/ui/perfstate';
 
 const { Engine: VideoEngine } = createRequire(import.meta.url)('./wasm-node/iptv_wasm.js');
 const videoCore = new VideoEngine();
@@ -56,6 +57,20 @@ it.each([false, true])('promove e devolve a prévia AVPlay sem fechar (já tocan
   screen = 'live'; p.stop(1); p.preview('a', { x: 10, y: 20, w: 300, h: 200 });
   expect(api.open).toHaveBeenCalledTimes(1); expect(api.stop).not.toHaveBeenCalled();
   p.stopAll();
+});
+
+it('sem prévia (modo economia), sair da tela cheia para o Ao vivo fecha o vídeo', () => {
+  const api = { open: vi.fn(), close: vi.fn(), stop: vi.fn(), play: vi.fn(), setStreamingProperty: vi.fn(), setBufferingParam: vi.fn(), setListener: vi.fn(), setDisplayRect: vi.fn(), setDisplayMethod: vi.fn(), prepareAsync: vi.fn(), getTotalTrackInfo: () => [] } as unknown as AvPlayApi;
+  const req = { url: 'http://example.invalid/a', headers: {} };
+  const deps = { adapter: new AvPlayAdapter(api, videoCore), core: { raw: {}, playbackRequest: () => req, snapshot: () => ({ screen: 'live', session: { channel: { id: 'a', name: 'A', live: true } }, settings: { preview: true, buffer_ms: 1000 } }) }, net: { playbackUrl: (url: string) => url }, toScreen: (r: unknown) => r, nowSec: () => 0, resume: { setLastLive: vi.fn() }, altServers: () => ({ servers: {}, hosts: {} }) } as unknown as PlaybackDeps;
+  const p = new PlaybackController(deps);
+  setEconomy(true);
+  try {
+    p.play(1, req.url, {}, 'a');
+    p.stop(1);
+    expect(p.currentId).toBeNull();
+    expect(p.isPreview()).toBe(false);
+  } finally { setEconomy(false); }
 });
 
 it('expira prévia sem resposta e tenta novamente em tela cheia', () => {
@@ -302,6 +317,21 @@ it('aplica aspecto persistido antes de abrir e salva alterações via dependênc
   const deps = { adapter, initialAspect:'4:3', onAspectChanged:save, core:{snapshot:()=>({session:{channel:{id:'a',name:'A',live:true}},settings:{buffer_ms:1000,audio_passthrough:false}})}, net:{playbackUrl:(u:string)=>u}, toScreen:(r:unknown)=>r, nowSec:()=>0, resume:{setLastLive:vi.fn()}, altServers:()=>({servers:{},hosts:{}}) } as unknown as PlaybackDeps;
   const p = new PlaybackController(deps); p.play(1,'https://example.invalid/video',{});
   expect(order).toEqual(['aspect:4:3','aspect:4:3','open']); p.setAspect('16:9'); expect(save).toHaveBeenCalledWith('16:9');
+});
+
+it('reposiciona o vídeo nativo quando a escala do palco muda', () => {
+  let scale = 1;
+  const setRect = vi.fn();
+  const adapter = { name:'android', on:vi.fn(), setAspect:vi.fn(), setRect, stop:vi.fn(), open:vi.fn(async () => {}) };
+  const core = { raw: {}, playbackRequest: () => ({url:'http://example.invalid/canal', headers:{}}), snapshot: () => ({session:{channel:{id:'a',name:'A',live:true}},settings:{buffer_ms:1000,audio_passthrough:false}}) };
+  const deps = { adapter, core, onVideoVisibilityChanged:vi.fn(), net:{playbackUrl:(u:string)=>u}, toScreen:(r:{x:number;y:number;w:number;h:number})=>({x:r.x*scale,y:r.y*scale,w:r.w*scale,h:r.h*scale}), nowSec:()=>0, resume:{setLastLive:vi.fn()}, altServers:()=>({servers:{},hosts:{}}) } as unknown as PlaybackDeps;
+  const player = new PlaybackController(deps);
+  player.refitRect();
+  expect(setRect).not.toHaveBeenCalled();
+  player.preview('a', {x:100,y:100,w:400,h:300});
+  scale = 0.5;
+  player.refitRect();
+  expect(setRect).toHaveBeenLastCalledWith({x:50,y:50,w:200,h:150});
 });
 
 it('sinaliza vídeo durante prévia, mini player e tela cheia até parar', () => {
@@ -637,3 +667,5 @@ describe('parada do AVPlay sem travar a interface', () => {
     } finally { delete (globalThis as unknown as { document?: unknown }).document; }
   });
 });
+it('o botão Voltar do player tem só a seta do ícone', () => { expect(readFileSync('src/ui/screens/player.ts', 'utf8')).toContain("mk(tr('common.back'), 'back'"); });
+it('dá nome à faixa sem idioma nem rótulo', async () => { const { trackName, setLang } = await import('../src/ui/strings'); setLang('pt-BR'); expect(trackName({ lang: '', label: '' }, 0, 'Áudio')).toBe('Áudio 1'); expect(trackName({ lang: '', label: 'Comentários' }, 1, 'Áudio')).toBe('Comentários'); expect(trackName({ lang: 'por', label: 'x' }, 0, 'Áudio')).toBe('Português'); });
