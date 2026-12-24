@@ -35,7 +35,7 @@ import okhttp3.OkHttpClient
  *  - Rede sem CORS: `/__proxy?url=` atendido por [NativeProxy] (OkHttp em fluxo).
  *  - Teclas que o WebView não entrega à página (mídia, canal, cores, menu) e o Voltar vão por `window.__tnKey`.
  *
- * Isolado do app Compose: Activity própria, com ícone de lançador separado ("Tarsio Web").
+ * Isolado do app Compose: Activity própria, a única com ícone no lançador.
  */
 open class WebShellActivity : ComponentActivity() {
     private lateinit var root: FrameLayout
