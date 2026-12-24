@@ -4257,6 +4257,10 @@ impl Engine {
                     }
                 })
                 .collect();
+            // a conta ainda pode trazer o id que a lista tinha antes
+            let items: Vec<(String, CategoryKind, String)> = self.rt.read(|st| {
+                items.into_iter().map(|(source, kind, id)| st.current_item_id(&source, kind, &id).map(|id| (source, kind, id))).collect::<std::result::Result<_, _>>()
+            })?;
             self.rt.write(|st| st.replace_profile_favorites(pid, &items))?;
         }
         Ok(())

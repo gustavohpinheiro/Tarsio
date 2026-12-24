@@ -2241,6 +2241,18 @@ impl Engine {
                 undef()
             }
 
+            "set_tracked_ids" => {
+                let tracked: Vec<(String, String, u32, u32)> = serde_json::from_str(&arg_str(a, 0)).map_err(|e| e.to_string())?;
+                let ids: Vec<String> = tracked.into_iter().map(|item| item.0).collect();
+                self.rt.write(|st| st.set_tracked_ids(&ids)).map_err(|e| e.to_string())?;
+                undef()
+            }
+            "take_rebound_ids" => s(self.rt.read(|st| st.pending_rebound_ids()).map_err(|e| e.to_string())?),
+            "ack_rebound_ids" => {
+                self.rt.write(|st| st.ack_rebound_ids(&arg_str(a, 0))).map_err(|e| e.to_string())?;
+                undef()
+            }
+
             // ---- EPG
             "now_next" => {
                 let ids = self.web_open_channel_ids(serde_json::from_str(&arg_str(a, 0)).unwrap_or_default());

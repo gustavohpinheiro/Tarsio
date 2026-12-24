@@ -17,7 +17,7 @@ import { isAndroidShell, isDesktopShell, Net } from '../core/net';
 import { dnsParam } from '../core/dns';
 import { lightModeAfterMigration } from '../core/perf';
 import { isDevBrowser, isTizen } from '../core/platform';
-import { ResumeStore, seriesIdOfEpisode } from '../core/resume';
+import { followNewIds, trackedItems, ResumeStore, seriesIdOfEpisode } from '../core/resume';
 import { buildNextUpPlan, NextUpPrefetcher } from '../core/nextup';
 import { images } from './img';
 import { detectWasmFlavor } from '../core/wasmfeatures';
@@ -27,7 +27,7 @@ import { finishImdbAttempt, ImdbManager } from '../core/imdb';
 import { TmdbManager } from '../core/tmdb';
 import { WishlistBanner } from './wishlist_banner';
 import { PackedBlobStore, tick } from '../core/blobs';
-import { createBlobStore, createKV, loadPrefs, migrateSourceRefresh, effectiveRefreshHours, isReopen, REFRESH_ON_OPEN, Store, type Prefs } from '../core/storage';
+import { createBlobStore, createKV, loadPrefs, migrateSourceRefresh, effectiveRefreshHours, isReopen, REFRESH_ON_OPEN, Store, type Prefs, saveUserData } from '../core/storage';
 import { isThinShell, thinMark, thinSourceAction } from '../core/thin';
 import {
   parseSmartHubActionData,
@@ -42,7 +42,7 @@ import { installSamsungVoice, samsungVoiceApi } from '../input/samsung-voice';
 import { deliverVoiceText, focusedVoiceField, isEditableVoiceField, routeVoiceCommand, type EditableVoiceField } from '../input/voice';
 import { dictate, voiceSupported } from '../input/dictation';
 import { CastClient, castItemEligible, type CastNotice } from '../core/cast';
-import { altUrlForItem } from '../core/altserver';
+import { altUrlForItem, reconcileAlt } from '../core/altserver';
 import { withCastNotice, withVoiceNotice } from './voice-notice';
 import type { Effect, Item, PlayRequest, Snapshot, SourceRecord } from '../types';
 import { AltOfferGate, enabledOnly, isListEnabled, nextVersion } from '../core/source-gate';
@@ -335,7 +335,7 @@ export class App implements Ctx {
       watchdog.stage(label, stage.activity);
     });
     const dev = isDevBrowser();
-    this.resume = new ResumeStore(this.store, () => this.nowSec(), () => this.core.raw.anonymous?.() ?? false);
+    this.resume = new ResumeStore(this.store, () => this.nowSec(), () => this.core.raw.anonymous?.() ?? false, () => this.warnStorage());
     // progresso e "assistido" valem pelo objeto: o que se viu em qualquer fonte do mesmo título conta
     this.resume.setSiblings({
       of: (id) => { const raw = this.core.raw.version_siblings?.(id); return raw ? JSON.parse(raw) as string[] : []; },
@@ -416,6 +416,12 @@ export class App implements Ctx {
       nowSec: () => this.nowSec(),
       onStatus: (e) => this.onStatus(e),
       homeIds: () => this.homeExtraIds(),
+      trackedIds: () => trackedItems(this.store, this.profileIds()),
+      onRebound: (map) => this.followReboundIds(map),
+      saveUser: () => {
+        this.suppressAccountDirty = true;
+        try { this.persistUser(); } finally { this.suppressAccountDirty = false; }
+      },
       onHomeReady: () => { this.refresh(); finishBootOverlay(); },
       onDetailsReady: () => {
         if (this.detailsAwaitingId && this.core.item(this.detailsAwaitingId)?.plot) this.detailsAwaitingId = null;
@@ -735,7 +741,7 @@ export class App implements Ctx {
     const loadCatalog = () => {
     if (thin) {
       // catálogo no SQLite nativo: redesenha a tela montada sem recriar o DOM (sem IndexedDB, wasm ou Workers)
-      (window as unknown as { __tnThinChanged?: () => void }).__tnThinChanged = () => { this.userRev++; this.refresh(); this.epg.maintainNative(); };
+      (window as unknown as { __tnThinChanged?: () => void }).__tnThinChanged = () => { this.userRev++; this.reconcileAltServers(); this.followNativeIds(); this.refresh(); this.epg.maintainNative(); };
       (window as unknown as { __tnThinEpgFailed?: (message: string) => void }).__tnThinEpgFailed = (message) => { this.toast(message); this.refresh(); };
       (window as unknown as { __tnThinAccessChanged?: (profile: string) => void }).__tnThinAccessChanged = (profile) => {
         this.dropHomeLinkForProfile(profile);
@@ -744,6 +750,8 @@ export class App implements Ctx {
         this.refresh();
       };
       (window as unknown as { __tnHomeLink?: () => void }).__tnHomeLink = () => { void this.handleHomeLink(); };
+      this.reconcileAltServers();
+      this.followNativeIds();
       this.syncAltServersToCore(this.prefs().altServers);
       // inicia o CastContext fora do caminho de abrir vídeo (assíncrono no lado nativo)
       if (this.cast.supported()) setTimeout(() => this.cast.getState(), 0);
@@ -1249,6 +1257,7 @@ export class App implements Ctx {
 
   applyEffects(effects: Effect[]): void {
     this.exec.execute(effects);
+    if (isThinShell()) this.reconcileAltServers();
     this.refresh();
   }
 
@@ -1661,6 +1670,12 @@ export class App implements Ctx {
     if (p.altServers) this.syncAltServersToCore(p.altServers, prev.altServers);
   }
 
+  /** Casco fino: as listas mudam no núcleo; a página solta o alternativo que era de outro servidor ou usuário. */
+  private reconcileAltServers(): void {
+    const kept = reconcileAlt(this.prefs(), this.core.snapshot().sources);
+    if (kept) this.savePrefs(kept);
+  }
+
   private syncAltServersToCore(next?: Record<string, string>, prev?: Record<string, string>): void {
     const setAlt = this.core?.raw?.set_alt_server;
     if (!setAlt) return;
@@ -1788,12 +1803,22 @@ export class App implements Ctx {
     if (!this.suppressAccountDirty) markAccountDirty(this.core.raw, this.store, true);
     this.userRev++;
     if (isThinShell()) {
+      this.scheduleTrackedIds();
       this.core.raw.home_refresh?.();
       return;
     }
-    this.store.save('user', JSON.parse(this.core.raw.user_json()) as Record<string, unknown>);
+    if (!saveUserData(this.store, this.core.raw)) this.warnStorage();
     if (this.bootCatalogReady) this.loader?.scheduleHomeWrite();
     this.syncSmartHubPreview();
+  }
+
+  private storageWarned = false;
+
+  /** Uma vez por sessão: repetir a cada gravação cobriria o vídeo de avisos. */
+  private warnStorage(): void {
+    if (this.storageWarned) return;
+    this.storageWarned = true;
+    this.toast(tr('error.storage_full'));
   }
 
   discardHomeLink(): void {
@@ -1975,12 +2000,50 @@ export class App implements Ctx {
     } catch { /* ignorado */ }
   }
 
+  private profileIds(): string[] {
+    try { return (JSON.parse(this.core.raw.profiles()) as { profiles: { id: string }[] }).profiles.map((p) => p.id); } catch { return ['default']; }
+  }
+
+  /** `false` se o que a casca guarda não coube no armazenamento. */
+  private followReboundIds(map: Record<string, string>): boolean {
+    const saved = followNewIds(this.store, this.profileIds(), map, () => {
+      this.core.raw.drop_rebinding_aids?.();
+      if (!isThinShell()) saveUserData(this.store, this.core.raw);
+    });
+    if (!saved) this.warnStorage();
+    this.resume.reload();
+    this.persistUser();
+    this.refresh();
+    return saved;
+  }
+
+  /** Casco fino: o núcleo atualiza sozinho; a página busca os ids trocados e diz quais ainda guarda. */
+  private followNativeIds(): void {
+    const json = this.core.raw.take_rebound_ids?.() || '{}';
+    const map = JSON.parse(json) as Record<string, string>;
+    if (Object.keys(map).length) {
+      // o núcleo só esquece depois de gravado aqui; receber de novo não muda nada
+      if (this.followReboundIds(map)) this.core.raw.ack_rebound_ids?.(json);
+    }
+    this.pushTrackedIds();
+  }
+
+  private trackedIdsTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** Várias gravações seguidas viram um envio só. */
+  private scheduleTrackedIds(): void {
+    if (this.trackedIdsTimer !== undefined) return;
+    this.trackedIdsTimer = setTimeout(() => { this.trackedIdsTimer = undefined; this.pushTrackedIds(); }, 1000);
+  }
+
+  private pushTrackedIds(): void {
+    this.core.raw.set_tracked_ids?.(JSON.stringify(trackedItems(this.store, this.profileIds())));
+  }
+
   private homeExtraIds(): string[] {
     const ids: string[] = [];
-    let profiles: { id: string }[] = [{ id: 'default' }];
-    try { profiles = (JSON.parse(this.core.raw.profiles()) as { profiles: { id: string }[] }).profiles; } catch { /* perfil padrão */ }
-    for (const profile of profiles) {
-      const prefix = profile.id === 'default' ? '' : 'profile:' + profile.id + ':';
+    for (const id of this.profileIds()) {
+      const prefix = id === 'default' ? '' : 'profile:' + id + ':';
       const recent = this.store.load<{ id: string }[]>(prefix + 'recentlive', []);
       if (Array.isArray(recent)) for (const item of recent) if (typeof item.id === 'string') ids.push(item.id);
       const resume = this.store.load<{ entries?: Record<string, { seriesId?: string; at?: number }> }>(prefix + 'resume', {});
