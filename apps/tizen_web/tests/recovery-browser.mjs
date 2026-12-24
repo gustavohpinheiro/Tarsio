@@ -127,6 +127,16 @@ try {
   // o salto esvazia o buffer na hora: sem resposta, só a detecção de travamento (25 s) percebe
   await scenario('servidor pendurado', 'hang', 1000, 30_000, '__t.p.seekBy(120000)');
 
+  // troca com o vídeo tocando: o servidor vê a conexão anterior fechar antes do pedido seguinte
+  for (let n = 1; n <= 6; n++) {
+    const count = requests;
+    await evaluate(`__t.p.choice = 'start'; __t.p.play(${n + 1}, ${JSON.stringify(movie)} + '?channel=${n}', {}, 'v1', 1)`);
+    await waitFor('troca ' + n, playingPast(500), 40_000);
+    if (requests === count) throw Error('a troca não pediu nada');
+  }
+  if (maxActive > 1) throw Error(`troca abriu ${maxActive} conexões\n${log.join('\n')}`);
+  console.log('OK seis trocas seguidas, uma conexão por vez');
+
   // sair durante a espera: nada mais é pedido e o ponto fica
   setMode('503');
   await evaluate('__t.p.seekBy(120000)');
