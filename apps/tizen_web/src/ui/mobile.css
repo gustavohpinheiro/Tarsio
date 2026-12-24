@@ -20,6 +20,8 @@ html.mobile h2 { font-size: 17px; margin: 0 0 6px; }
 html.mobile .menu,
 html.mobile .screen.compact-menu .menu,
 html.mobile .screen.compact-menu:not(.menu-open) .menu { width: var(--side-w); padding: 4px; overflow-x: hidden; overflow-y: auto; }
+/* a barra é mais estreita que a da TV: sem isto sobra uma faixa vazia, por onde o vídeo aparece preto */
+html.mobile .screen.compact-menu .content { margin-left: var(--side-w); }
 html.mobile .brand, html.mobile .menu-back { display: none; }
 html.mobile .menu-item,
 html.mobile .screen.compact-menu:not(.menu-open) .menu-item { flex: none; flex-direction: column; justify-content: center; height: 46px; padding: 0 2px; font-size: 9px; border-radius: 8px; line-height: 11px; }
