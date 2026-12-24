@@ -4,7 +4,12 @@
 package io.github.gustavohpinheiro.tarsio.webshell
 
 import android.app.ActivityManager
+import android.app.UiModeManager
 import android.content.Context
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import io.github.gustavohpinheiro.tarsio.DeviceForm
+import io.github.gustavohpinheiro.tarsio.deviceForm
 
 /** Perfil de memória do aparelho para a página web: `economy` (pouca RAM) ou `normal`. */
 object DeviceProfile {
@@ -17,8 +22,23 @@ object DeviceProfile {
     /** Só debug/medição: sinalizadores extras para a página (ex.: `noproxy`), separados por `;` no perfil. */
     @Volatile var flags: String = ""
 
-    /** Perfil + sinalizadores, no formato que a página lê (`economy;noproxy`). */
-    fun descriptor(context: Context): String = of(context) + flags.split(',').filter { it.isNotBlank() }.joinToString("") { ";$it" }
+    /** Perfil + sinalizadores, no formato que a página lê (`economy;touch`). `touch` = celular ou tablet, nunca TV. */
+    fun descriptor(context: Context): String = describe(of(context), formOf(context) != DeviceForm.TV, flags)
+
+    fun describe(profile: String, touch: Boolean, extra: String): String =
+        profile + (if (touch) ";touch" else "") + extra.split(',').filter { it.isNotBlank() }.joinToString("") { ";$it" }
+
+    private fun formOf(context: Context): DeviceForm {
+        val mode = context.getSystemService(Context.UI_MODE_SERVICE) as UiModeManager
+        val features = context.packageManager
+        return deviceForm(
+            mode.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION,
+            context.resources.configuration.smallestScreenWidthDp,
+            features.hasSystemFeature(PackageManager.FEATURE_LEANBACK),
+            features.hasSystemFeature(PackageManager.FEATURE_TELEVISION),
+            features.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN),
+        )
+    }
 
     fun of(context: Context): String {
         override?.let { return it }
