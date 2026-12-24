@@ -110,7 +110,11 @@ html.mobile .onboarding-active .center-box p, html.mobile .onboarding-active .on
 html.mobile .poster { margin: 4px; }
 html.mobile .poster .pc-cap, html.mobile .pc-cap { display: block; height: auto; padding: 4px 6px 0; font-size: 12px; line-height: 15px; }
 html.mobile .pc-sub { font-size: 11px; line-height: 14px; padding: 0 6px; }
-html.mobile .poster.pcard .pc-cap, html.mobile .hrail-track .pcard .pc-cap { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; max-height: 32px; padding-top: 2px; overflow: hidden; }
+/* a capa cede altura à legenda: com a fonte do sistema maior o nome e o ano continuam inteiros */
+html.mobile .poster.pcard, html.mobile .hrail-track .pcard { display: flex; flex-direction: column; }
+html.mobile .pcard .pc-img { flex: 1 1 0; min-height: 0; height: auto !important; }
+html.mobile .poster.pcard .pc-cap, html.mobile .hrail-track .pcard .pc-cap { flex: none; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; max-height: none; padding-top: 2px; overflow: hidden; }
+html.mobile .pcard .pc-sub { flex: none; }
 html.mobile .poster.pcard .pc-sub, html.mobile .hrail-track .pcard .pc-sub { margin-top: 0; line-height: 14px; }
 html.mobile .q-pill { font-size: 9px; padding: 1px 4px; border-radius: 4px; }
 html.mobile .pc-imdb { font-size: 10px; padding: 1px 4px; top: 4px; right: 4px; }
@@ -288,11 +292,14 @@ html.mobile-portrait .col.col-grid { flex: 1 1 0; min-height: 0; margin-top: 6px
 /* a prévia do Ao vivo vem primeiro */
 html.mobile-portrait .screen-live .col-preview { order: -2; flex: none !important; overflow: visible; }
 html.mobile-portrait .screen-live .cols > .col-gap:nth-of-type(4) { order: -1; }
-html.mobile-portrait .screen-live .epg-card { flex: none; max-height: 110px; overflow: hidden; }
+html.mobile-portrait .screen-live .epg-card { flex: none; overflow: hidden; }
 html.mobile-portrait .screen-live .epg-card .epg-next, html.mobile-portrait .screen-live .epg-card .epg-next-label { display: none; }
 /* campo de busca numa linha, filtros em outra que rola de lado */
 html.mobile-portrait .col .search-bar { flex-wrap: nowrap; overflow-x: auto; flex: none; }
 html.mobile-portrait .col .search-bar .search-field { flex: 1 0 180px; }
+/* a busca geral leva uma linha inteira: ao lado dos botões sobravam poucas letras à vista */
+html.mobile-portrait .search-bar.big .search-field { flex: 1 0 100%; margin-bottom: 6px; }
+html.mobile-portrait .search-bar.big .chip:first-of-type { margin-left: 0; }
 html.mobile-portrait .hero, html.mobile-portrait .home-has-summary .hero { height: 220px; }
 html.mobile-portrait .hero-info, html.mobile-portrait .home-has-summary .hero-info { width: 86%; }
 html.mobile-portrait .guide-tabs, html.mobile-portrait .guide-mods { flex-wrap: nowrap; }
