@@ -91,6 +91,16 @@ def opcoes_comuns() -> list[str]:
     return [*COMMON_OPTIONS, *(f"--enable-decoder={d}" for d in DECODERS)]
 
 
+# O APK não leva a libc++_shared.so (o FFmpeg é a única biblioteca C++ do app): sem a STL estática o
+# Android não carrega a libffmpegJNI.so e o áudio AC-3/E-AC-3/DTS por software para de existir.
+LINK_STL = "-static-libstdc++"
+
+
+def verificar_stl_estatica(so: Path) -> None:
+    if b"libc++_shared.so" in so.read_bytes():
+        raise RuntimeError(f"{so}: depende da libc++_shared.so, que não vai no APK")
+
+
 def chave_config() -> str:
     payload = json.dumps(
         {
@@ -99,6 +109,7 @@ def chave_config() -> str:
             "api": ANDROID_API,
             "abis": list(ABIS),
             "opcoes": opcoes_comuns(),
+            "stl": LINK_STL,
         },
         sort_keys=True,
     ).encode("utf-8")
@@ -505,7 +516,7 @@ make install-libs
             out_so_posix = caminho_posix(out_so, bash)
             libdir_posix = f"{src_posix}/{libdir_rel}"
 
-            link_opts = ["-Wl,-z,max-page-size=16384", "-Wl,--exclude-libs,ALL"]
+            link_opts = [LINK_STL, "-Wl,-z,max-page-size=16384", "-Wl,--exclude-libs,ALL"]
             if spec["bsymbolic"]:
                 link_opts.append("-Wl,-Bsymbolic")
             cmd_jni = f"""set -eu
@@ -523,6 +534,7 @@ make install-libs
             print(f"[ffmpeg-lgpl] Linkando libffmpegJNI.so ({abi})...")
             rodar_bash(bash, extra_paths, src_dir, cmd_jni, tmp_dir=tmp_dir)
             verificar_elf_16kb(out_so, esperado_64bit=bool(spec["is_64"]))
+            verificar_stl_estatica(out_so)
 
         shutil.rmtree(work, ignore_errors=True)
         (staging / "manifest.json").write_text(
