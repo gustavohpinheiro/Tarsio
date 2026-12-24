@@ -109,6 +109,7 @@ export class PlayerScreen implements Screen {
   private sleepDeadline = 0;
   private sleepAtEnd = false;
   private sleepWarned = false;
+  private sleepWaiting = false;
   private sleepWarningOpen = false;
   private btnSkip: HTMLElement;
   private btnRecord: HTMLElement;
@@ -733,7 +734,14 @@ export class PlayerScreen implements Screen {
   private updateConveniences(): void {
     const pb = this.ctx.playback; const id = pb.currentId; const now = Date.now();
     const rules = this.ctx.core.raw;
-    if (rules.sleep_due(this.sleepDeadline, now, this.sleepAtEnd, pb.state === 'ended')) {
+    const sleepDue = rules.sleep_due(this.sleepDeadline, now, this.sleepAtEnd, pb.state === 'ended');
+    // parar o vídeo encerraria a gravação feita por ele: o temporizador espera ela acabar
+    const recording = sleepDue && pb.state !== 'ended' && !!id && !!this.ctx.recorder?.isRecordingChannel(id);
+    if (recording && !this.sleepWaiting) {
+      this.sleepWaiting = true; this.ctx.toast(tr('sleep.after_recording'));
+      if (this.sleepWarningOpen) { this.sleepWarningOpen = false; this.ctx.modal.closeTop(); }
+    }
+    if (sleepDue && !recording) {
       this.sleepDeadline = 0; this.sleepAtEnd = false; this.nextId = null; this.nextCard.style.display = 'none';
       if (this.sleepWarningOpen) { this.sleepWarningOpen = false; this.ctx.modal.closeTop(); }
       if (this.active) { pb.saveProgress(true); this.ctx.dispatch({ type: 'key', key: 'back' }); }
@@ -741,7 +749,7 @@ export class PlayerScreen implements Screen {
       return;
     }
     const duration = pb.adapter.duration(), position = pb.adapter.position();
-    if (rules.sleep_warning(this.sleepDeadline, now, this.sleepAtEnd, duration, position, this.sleepWarned)) {
+    if (!recording && rules.sleep_warning(this.sleepDeadline, now, this.sleepAtEnd, duration, position, this.sleepWarned)) {
       this.sleepWarned = true; this.sleepWarningOpen = true;
       this.ctx.modal.choose(tr('sleep.warning'), [
         { label: tr('sleep.extend'), value: true }, { label: tr('sleep.keep'), value: false },
@@ -779,7 +787,7 @@ export class PlayerScreen implements Screen {
     if (!this.ctx.playback.live) options.push({ label: tr('sleep.end'), value: -1 });
     options.push({ label: tr('sleep.off'), value: 0 });
     this.ctx.modal.choose(tr('sleep.menu'), options, n => {
-      this.sleepAtEnd = n === -1; this.sleepDeadline = this.ctx.core.raw.sleep_deadline(Date.now(), n); this.sleepWarned = false;
+      this.sleepAtEnd = n === -1; this.sleepDeadline = this.ctx.core.raw.sleep_deadline(Date.now(), n); this.sleepWarned = false; this.sleepWaiting = false;
       if (this.sleepAtEnd) this.cancelNext();
     });
   }

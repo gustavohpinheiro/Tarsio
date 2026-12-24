@@ -153,6 +153,7 @@ const S: Record<string, Row> = {
   'player.subtitles': ['Legendas', 'Subtitles', 'Subtítulos'],
   'subtitle.style': ['Estilo da legenda', 'Subtitle style', 'Estilo de subtítulos'],
   'subtitle.tv_limit': ['Na TV, valores negativos são aplicados como zero', 'On TV, negative values are applied as zero', 'En TV, los valores negativos se aplican como cero'],
+  'sleep.after_recording': ['Há uma gravação em andamento: o temporizador para quando ela terminar', 'A recording is in progress: the timer stops after it ends', 'Hay una grabación en curso: el temporizador se detendrá cuando termine'],
   'sleep.stopped': ['Temporizador encerrado', 'Sleep timer finished', 'Temporizador finalizado'],
   'subtitle.delay': ['Atraso da legenda', 'Subtitle delay', 'Retraso de subtítulos'],
   'subtitle.default_delay': ['Atraso padrão', 'Default delay', 'Retraso predeterminado'],
