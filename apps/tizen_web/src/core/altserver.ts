@@ -81,6 +81,13 @@ export function altUrlForItem(url: string, itemId: string, cfg: AltConfig | Reco
   return url;
 }
 
+/** Valor de consulta como o núcleo o lê: `+` é espaço; `%` que não forma byte fica como está. */
+function formDecode(value: string): string {
+  return value.replace(/\+/g, ' ').replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
+    try { return decodeURIComponent(run); } catch { return run; }
+  });
+}
+
 /** Servidor e usuário de uma lista: se mudarem, o alternativo guardado era de outra conta. */
 export function altOwner(source: { url: string; username?: string | null }): string {
   const m = /^([a-z][a-z0-9+.-]*):\/\/(?:([^/?#@]*)@)?([^/?#]*)([^#]*)/i.exec(source.url.trim());
@@ -88,7 +95,7 @@ export function altOwner(source: { url: string; username?: string | null }): str
   const scheme = m[1].toLowerCase();
   const host = m[3].toLowerCase().replace(scheme === 'https' ? /:443$/ : /:80$/, '');
   const inQuery = /[?&](?:username|user)=([^&#]*)/i.exec(m[4]);
-  const user = source.username || (m[2] ?? '').split(':')[0] || (inQuery ? inQuery[1] : '');
+  const user = source.username || (m[2] ?? '').split(':')[0] || (inQuery ? formDecode(inQuery[1]) : '');
   return `${scheme}://${host}\n${user}`;
 }
 

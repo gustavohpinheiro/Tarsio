@@ -41,6 +41,14 @@ describe('lista alterada pela conta ou por importação', () => {
     expect(altOwner(list)).not.toBe(altOwner({ url: 'http://a.invalid/get.php?username=bia&password=1' }));
   });
 
+  it('lê o usuário do endereço como o núcleo: `+`, `%40` e `%` que não forma byte', () => {
+    const of = (user: string) => altOwner({ url: `http://a.invalid/get.php?username=${user}&password=1` });
+    const named = (username: string) => altOwner({ url: 'http://a.invalid/get.php', username });
+    expect(of('ana%40casa.invalid')).toBe(named('ana@casa.invalid'));
+    expect(of('ana+maria')).toBe(named('ana maria'));
+    expect(of('100%zz%2')).toBe(named('100%zz%2'));
+  });
+
   it('no casco fino o dono anotado vale sem a lista anterior', () => {
     const prefs = { altServers: { l: alt }, altOwners: { l: altOwner(source) } };
     expect(reconcileAlt(prefs, [source])).toBeNull();
