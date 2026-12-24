@@ -43,6 +43,7 @@ open class WebShellActivity : ComponentActivity() {
     protected lateinit var web: WebView
     private lateinit var player: NativePlayer
     private lateinit var voice: VoiceController
+    private lateinit var windowBridge: WindowBridge
     private val assets by lazy { WebAssets(applicationContext.assets) }
     private val proxy by lazy {
         val economy = DeviceProfile.of(this) == "economy"
@@ -156,6 +157,9 @@ open class WebShellActivity : ComponentActivity() {
             holdBackground = { holdNativeBackground() },
         )
         web.addJavascriptInterface(player, "TarsioNative")
+        windowBridge = WindowBridge(window, root) { trustedPage }
+        windowBridge.fitInsets()
+        web.addJavascriptInterface(windowBridge, "TarsioWindow")
         // voz (ditado pelo reconhecedor do sistema) e teclado do sistema; a página só recebe o texto
         voice = VoiceController(this, { web }) { id, outcome -> web.evaluateJavascript(VoiceJs.result(id, outcome), null) }
         web.addJavascriptInterface(VoiceBridge({ trustedPage }, voice) { run -> runOnUiThread(run) }, "TarsioVoice")
@@ -222,6 +226,11 @@ open class WebShellActivity : ComponentActivity() {
             return true
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && ::windowBridge.isInitialized) windowBridge.onWindowFocus()
     }
 
     override fun onResume() {

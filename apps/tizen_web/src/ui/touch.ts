@@ -28,6 +28,12 @@ export const isMobileUi = (): boolean => has('mobile');
 /** Vistas que medem o contêiner em vez de usar as medidas fixas do palco. */
 export const isFluidUi = (): boolean => isDesktopUi() || isMobileUi();
 
+/** No player as barras do sistema somem (voltam com o gesto da borda e ao sair). Só celular e tablet. */
+export function setImmersive(on: boolean): void {
+  if (!isTouchUi()) return;
+  (window as unknown as { TarsioWindow?: { immersive(on: boolean): void } }).TarsioWindow?.immersive(on);
+}
+
 export function applyLayoutKind(kind: LayoutKind): void {
   const cl = document.documentElement.classList;
   cl.toggle('mobile', kind !== 'stage');

@@ -51,7 +51,7 @@ import { clear, h } from './dom';
 import { loadingIndicator, LoadingStages, setLoadingLabel, withLoading } from './loading';
 import { applyStage, keepForKeyboard, rectMapperFor, viewportSize } from './layout';
 import { isDesktopUi } from './desktopmode';
-import { isFluidUi, isMobileUi, isTouchUi } from './touch';
+import { isFluidUi, isMobileUi, isTouchUi, setImmersive } from './touch';
 import { FULLSCREEN } from '../player/adapter';
 import { ModalHost } from './modal';
 import { PlaybackController } from './playback';
@@ -862,6 +862,8 @@ export class App implements Ctx {
     // reabrir não destrói nada: botão de ação, com o foco ainda em "Cancelar" para não abrir conexão sem querer
     this.modal.confirm(tr('resume.reopen_live', l.name), () => this.playItem(l.id), tr('resume.open'), false, tr('common.cancel'), undefined, false);
   }
+
+  private immersive = false;
 
   private fitKey = '';
 
@@ -2178,6 +2180,10 @@ export class App implements Ctx {
     const key: string = this.localRecordingOpen ? 'player' : (this.override ?? snap.screen);
     const playing = key === 'player';
     document.body.classList.toggle('has-player', playing);
+    if (playing !== this.immersive) {
+      this.immersive = playing;
+      setImmersive(playing);
+    }
     if (this.lightApplied !== snap.settings.light_mode) {
       this.lightApplied = snap.settings.light_mode;
       setLight(snap.settings.light_mode);

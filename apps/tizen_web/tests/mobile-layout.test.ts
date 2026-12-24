@@ -3,7 +3,7 @@
 
 /** Celular e tablet: escolha do arranjo, e nada disso na TV. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { isFluidUi, isMobileUi, isTouchUi, layoutKind } from '../src/ui/touch';
+import { isFluidUi, isMobileUi, isTouchUi, layoutKind, setImmersive } from '../src/ui/touch';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -22,4 +22,16 @@ describe('arranjo por tamanho de janela', () => {
 it('sem a marca do casco (TV e computador) nada é de toque', () => {
   vi.stubGlobal('document', { documentElement: { classList: { contains: () => false } } });
   expect([isTouchUi(), isMobileUi(), isFluidUi()]).toEqual([false, false, false]);
+});
+
+it('as barras do sistema só são pedidas ao casco no toque', () => {
+  const calls: boolean[] = [];
+  let touch = false;
+  vi.stubGlobal('window', { TarsioWindow: { immersive: (on: boolean) => calls.push(on) } });
+  vi.stubGlobal('document', { documentElement: { classList: { contains: () => touch } } });
+  setImmersive(true);
+  touch = true;
+  setImmersive(true);
+  setImmersive(false);
+  expect(calls).toEqual([true, false]);
 });
