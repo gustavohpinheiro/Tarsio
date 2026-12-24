@@ -12,7 +12,7 @@ html.touch .screen-home .rails-view { touch-action: pan-x; }
 html.touch.mobile .screen-home .rails-view { touch-action: auto; }
 html.touch body { -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; }
 
-html.mobile { --side-w: 60px; --nav-h: 58px; }
+html.mobile { --side-w: 68px; --nav-h: 58px; }
 html.mobile h1 { font-size: 22px; margin: 0 0 8px; }
 html.mobile h2 { font-size: 17px; margin: 0 0 6px; }
 
@@ -24,11 +24,11 @@ html.mobile .screen.compact-menu:not(.menu-open) .menu { width: var(--side-w); p
 html.mobile .screen.compact-menu .content { margin-left: var(--side-w); }
 html.mobile .brand, html.mobile .menu-back { display: none; }
 html.mobile .menu-item,
-html.mobile .screen.compact-menu:not(.menu-open) .menu-item { flex: none; flex-direction: column; justify-content: center; height: 46px; padding: 0 2px; font-size: 9px; border-radius: 8px; line-height: 11px; }
+html.mobile .screen.compact-menu:not(.menu-open) .menu-item { flex: none; flex-direction: column; justify-content: center; height: 46px; padding: 0 2px; font-size: 11px; border-radius: 8px; line-height: 13px; }
 html.mobile .menu-item svg { font-size: 22px; margin: 0 0 2px; }
 html.mobile .menu-item span:not(.anonymous-badge),
-html.mobile .screen.compact-menu:not(.menu-open) .menu-item span:not(.anonymous-badge) { display: block; max-width: 52px; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-html.mobile body.anonymous .anonymous-badge { font-size: 9px; }
+html.mobile .screen.compact-menu:not(.menu-open) .menu-item span:not(.anonymous-badge) { display: block; max-width: 60px; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+html.mobile body.anonymous .anonymous-badge { font-size: 11px; }
 
 html.mobile-portrait .screen { flex-direction: column-reverse; }
 html.mobile-portrait .menu,
@@ -108,7 +108,7 @@ html.mobile .onboarding-active .center-box p, html.mobile .onboarding-active .on
 
 /* ---------- capas e busca ---------- */
 html.mobile .poster { margin: 4px; }
-html.mobile .poster .pc-cap, html.mobile .pc-cap { display: block; height: auto; padding: 4px 6px 0; font-size: 12px; line-height: 15px; }
+html.mobile .poster .pc-cap, html.mobile .pc-cap { display: block; height: auto; padding: 4px 6px 0; font-size: 12px; line-height: 16px; }
 html.mobile .pc-sub { font-size: 11px; line-height: 14px; padding: 0 6px; }
 /* a capa cede altura à legenda: com a fonte do sistema maior o nome e o ano continuam inteiros */
 html.mobile .poster.pcard, html.mobile .hrail-track .pcard { display: flex; flex-direction: column; }
@@ -116,8 +116,8 @@ html.mobile .pcard .pc-img { flex: 1 1 0; min-height: 0; height: auto !important
 html.mobile .poster.pcard .pc-cap, html.mobile .hrail-track .pcard .pc-cap { flex: none; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; max-height: none; padding-top: 2px; overflow: hidden; }
 html.mobile .pcard .pc-sub { flex: none; }
 html.mobile .poster.pcard .pc-sub, html.mobile .hrail-track .pcard .pc-sub { margin-top: 0; line-height: 14px; }
-html.mobile .q-pill { font-size: 9px; padding: 1px 4px; border-radius: 4px; }
-html.mobile .pc-imdb { font-size: 10px; padding: 1px 4px; top: 4px; right: 4px; }
+html.mobile .q-pill { font-size: 11px; padding: 1px 4px; border-radius: 4px; }
+html.mobile .pc-imdb { font-size: 11px; padding: 1px 4px; top: 4px; right: 4px; }
 html.mobile .pc-badge { width: 22px; height: 22px; top: 4px; left: 4px; font-size: 13px; }
 /* sem mouse não há hover: marcar assistido fica no detalhe; remover e detalhes aparecem sempre, do tamanho do dedo */
 html.touch body .card-w { display: none !important; }
@@ -142,7 +142,7 @@ html.mobile .hint-line { font-size: 12px; margin: 4px 0 6px; }
 html.mobile .key { height: 44px; font-size: 16px; }
 
 /* ---------- início ---------- */
-html.mobile .hrail-track .rcard.pcard .pc-cap.pc-cap { font-size: 12px; line-height: 15px; padding: 4px 6px 0; }
+html.mobile .hrail-track .rcard.pcard .pc-cap.pc-cap { font-size: 12px; line-height: 16px; padding: 4px 6px 0; }
 html.mobile .hrail-track .rcard.pcard .pc-sub.pc-sub { font-size: 11px; line-height: 14px; padding: 0 6px; }
 html.mobile .screen-home .content { display: block; overflow-y: auto; overflow-x: hidden; }
 html.mobile .home-summary { font-size: 12px; height: auto; margin: 0 0 6px; padding: 0; }
@@ -196,7 +196,9 @@ html.mobile .screen-live .col-preview { flex: 1 1 0 !important; padding: 0; min-
 html.mobile .screen-live .preview-frame { border-width: 6px 6px 0; }
 html.mobile .preview .ph { font-size: 12px; padding: 8px; }
 html.mobile .epg-card { font-size: 12px; margin-top: 6px; }
-html.mobile .screen-live .epg-card { padding: 4px 8px 8px; }
+/* atrás do Ao vivo fica o vídeo nativo: fresta ou borda translúcida vira traço preto no tema claro */
+html.mobile .screen-live .epg-card { margin-top: 0; padding: 8px; }
+html.mobile body.theme-light .screen-live .col { border-color: var(--bg); }
 html.mobile .epg-card .t { font-size: 15px; }
 html.mobile .epg-card .epg-label, html.mobile .epg-card .epg-time, html.mobile .epg-card .epg-next, html.mobile .epg-card .epg-next-label { font-size: 12px; }
 html.mobile .epg-card .epg-title { font-size: 14px; }
@@ -214,7 +216,7 @@ html.mobile .guide-row { height: 48px; }
 html.mobile .guide-ch { width: 100px; font-size: 11px; padding: 0 6px; }
 html.mobile .guide-slots { left: 104px; }
 html.mobile .slot { display: flex; flex-direction: column; justify-content: center; font-size: 12px; padding: 0 6px; line-height: 15px; }
-html.mobile .slot .ts { font-size: 10px; }
+html.mobile .slot .ts { font-size: 11px; }
 html.mobile .guide-tabs, html.mobile .guide-mods { flex: none; margin-bottom: 4px; overflow-x: auto; white-space: nowrap; }
 html.mobile .guide-mods .mod-chip { min-height: 44px; font-size: 13px; }
 html.mobile .topic-top, html.mobile .topic-badge { font-size: 12px; }
@@ -230,13 +232,13 @@ html.mobile .detail .btns .btn.icon-only { width: 44px; padding: 0; }
 html.mobile .detail .meta { font-size: 12px; }
 html.mobile .watched-tag { font-size: 12px; padding: 2px 8px; }
 html.mobile .detail .plot, html.mobile .detail-noplot { font-size: 13px; max-height: none; margin: 8px 0 12px; }
-html.mobile .detail-badges .q-pill { font-size: 10px; padding: 2px 6px; }
+html.mobile .detail-badges .q-pill { font-size: 11px; padding: 2px 6px; }
 html.mobile .detail-director, html.mobile .detail-season-plot, html.mobile .imdb-line { font-size: 12px; }
 html.mobile .detail-plot-more, html.mobile .detail-tmdb-pill, html.mobile .imdb-line .muted, html.mobile .detail-tmdb-attr { font-size: 11px; }
 html.mobile .detail-cast-card { width: 84px; }
 html.mobile .detail-cast-avatar, html.mobile .detail-cast-img { width: 56px; height: 56px; }
 html.mobile .detail-cast-name { font-size: 11px; }
-html.mobile .detail-cast-char { font-size: 10px; }
+html.mobile .detail-cast-char { font-size: 11px; }
 html.mobile .detail-seasons-col { width: 130px; }
 html.mobile .detail-ep-thumb, html.mobile .detail-ep-thumbbox { width: 80px; height: 45px; }
 html.mobile .detail-ep-plot, html.mobile .detail-ep-rating, html.mobile .season-row .season-sub { font-size: 11px; }
@@ -302,6 +304,13 @@ html.mobile-portrait .search-bar.big .search-field { flex: 1 0 100%; margin-bott
 html.mobile-portrait .search-bar.big .chip:first-of-type { margin-left: 0; }
 html.mobile-portrait .hero, html.mobile-portrait .home-has-summary .hero { height: 220px; }
 html.mobile-portrait .hero-info, html.mobile-portrait .home-has-summary .hero-info { width: 86%; }
+/* em pé o texto passa por cima da arte: ela ocupa o cartão todo e o escurecimento sobe de baixo */
+html.mobile-portrait .hero-bg:not(.logo-art) { width: 100%; }
+html.mobile-portrait .hero-bg:not(.logo-art)::after { background: linear-gradient(to top, var(--panel) 0%, var(--panel) 62%, transparent 92%); }
+/* deitado sobra pouca altura: o destaque menor deixa a primeira fileira à vista */
+html.mobile-land .hero, html.mobile-land .home-has-summary .hero { height: 164px; }
+html.mobile-land .hero-info, html.mobile-land .home-has-summary .hero-info { width: 60%; }
+html.mobile .guide-ch .ell { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 14px; }
 html.mobile-portrait .guide-tabs, html.mobile-portrait .guide-mods { flex-wrap: nowrap; }
 html.mobile-portrait .guide-tabs > *, html.mobile-portrait .guide-mods > * { flex: none; }
 /* ajustes: as seções numa faixa que rola de lado, as opções embaixo */
