@@ -586,8 +586,9 @@ impl Engine {
     }
     /// Indica se o código de erro permite reconexão automática.
     pub fn retryable_player_error(&self, kind: String) -> bool { iptv_core::retry::retryable_player_error(&kind) }
-    /// Decide se há contexto e erro adequados para reconectar.
+    /// Classe da falha para a política de novas tentativas: rede, recusa ou definitiva.
     pub fn playback_error_class(&self, kind: String, cause: String) -> String { iptv_core::retry::playback_error_class(&kind, &cause).to_owned() }
+    /// Espera antes da próxima tentativa automática, ou nenhuma para desistir.
     pub fn playback_recovery_delay(&self, class: String, played: bool, attempt: u32, elapsed_ms: f64) -> Option<u32> { iptv_core::retry::playback_recovery_delay(&class, played, attempt, elapsed_ms) }
     /// Conta as conexões além da sessão atual quando ela está incluída.
     pub fn other_connections(&self, active: f64, includes_self: bool) -> f64 { iptv_core::retry::other_connections(active, includes_self) }

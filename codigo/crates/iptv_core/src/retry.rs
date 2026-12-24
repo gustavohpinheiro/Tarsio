@@ -82,7 +82,7 @@ const RECOVERY_MAX_ATTEMPTS: u32 = 40;
 /// `"never"` (repetir não muda o resultado). `kind` vem de [`player_error_kind`] e `cause` do diagnóstico.
 pub fn playback_error_class(kind: &str, cause: &str) -> &'static str {
     match cause {
-        "auth" | "forbidden" => "refused",
+        "auth" | "forbidden" | "connection_limit" => "refused",
         "account_expired" | "account_disabled" | "removed" | "playlist_invalid" | "unsupported" => "never",
         "network" | "timeout" | "dns" | "offline" | "provider_down" | "rate_limited" => "network",
         _ if retryable_player_error(kind) || kind == "dns" => "network",

@@ -303,6 +303,8 @@ fn evidence_key(e: &DiagnosticEvidence) -> &'static str {
         Some(403) => "forbidden",
         Some(404 | 410) => "removed",
         Some(429) => "rate_limited",
+        // usados por alguns painéis quando a conta está no limite de conexões
+        Some(456 | 458) => "connection_limit",
         Some(500..=599) => "provider_down",
         _ if message.contains("file_not_found") => "removed",
         _ if message.contains("network")
@@ -493,5 +495,19 @@ mod human_diagnostic_tests {
         assert!(!connection_limit_explains("unsupported", 1, 1, 100, 200, false));
         assert!(!connection_limit_explains("auth", 1, 1, 100, 500, false));
         assert!(!connection_limit_explains("auth", 2, 1, 100, 200, false));
+    }
+}
+
+#[cfg(test)]
+mod connection_limit_tests {
+    use super::*;
+    #[test]
+    fn codigos_de_painel_sao_recusa_por_limite() {
+        for message in ["HTTP 456", "ERROR_CODE_IO_BAD_HTTP_STATUS HTTP 458"] {
+            let evidence = DiagnosticEvidence { message: message.into(), has_played: true, ..Default::default() };
+            let cause = diagnostic_key(&evidence);
+            assert_eq!(cause, "connection_limit");
+            assert_eq!(crate::retry::playback_error_class("http_client", cause), "refused");
+        }
     }
 }
