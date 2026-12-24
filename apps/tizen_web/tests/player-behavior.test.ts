@@ -58,15 +58,16 @@ it.each([false, true])('promove e devolve a prévia AVPlay sem fechar (já tocan
   p.stopAll();
 });
 
-it('expira prévia sem resposta e tenta novamente em tela cheia', () => {
+it('expira prévia sem resposta, insiste pouco e tenta novamente em tela cheia', () => {
   vi.useFakeTimers();
   try {
     const api = { open: vi.fn(), close: vi.fn(), stop: vi.fn(), play: vi.fn(), setStreamingProperty: vi.fn(), setBufferingParam: vi.fn(), setListener: vi.fn(), setDisplayRect: vi.fn(), setDisplayMethod: vi.fn(), prepareAsync: vi.fn(), getTotalTrackInfo: () => [] } as unknown as AvPlayApi;
     const req = { url: 'http://example.invalid/a', headers: {} };
-    const deps = { adapter: new AvPlayAdapter(api, videoCore), core: { raw: {}, playbackRequest: () => req, snapshot: () => ({ session: { channel: { id: 'a', name: 'A', live: true } }, settings: { buffer_ms: 1000 } }) }, net: { playbackUrl: (url: string) => url }, toScreen: (r: unknown) => r, nowSec: () => 0, resume: { setLastLive: vi.fn() }, altServers: () => ({ servers: {}, hosts: {} }) } as unknown as PlaybackDeps;
+    const deps = { adapter: new AvPlayAdapter(api, videoCore), core: { raw: { player_error_kind: videoCore.player_error_kind.bind(videoCore), playback_error_class: videoCore.playback_error_class.bind(videoCore), playback_recovery_delay: videoCore.playback_recovery_delay.bind(videoCore) }, playbackRequest: () => req, snapshot: () => ({ session: { channel: { id: 'a', name: 'A', live: true } }, settings: { buffer_ms: 1000 } }) }, net: { playbackUrl: (url: string) => url }, toScreen: (r: unknown) => r, nowSec: () => 0, resume: { setLastLive: vi.fn() }, altServers: () => ({ servers: {}, hosts: {} }) } as unknown as PlaybackDeps;
     const p = new PlaybackController(deps); p.preview('a', { x: 0, y: 0, w: 300, h: 200 });
-    vi.advanceTimersByTime(15_000); expect(p.state).toBe('error');
-    p.play(1, req.url, {}, 'a'); expect(api.open).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(15_000); expect(p.state).toBe('loading');
+    vi.advanceTimersByTime(3000 + 15_000 + 10_000 + 15_000); expect(p.state).toBe('error'); expect(api.open).toHaveBeenCalledTimes(3);
+    p.play(1, req.url, {}, 'a'); expect(api.open).toHaveBeenCalledTimes(4);
     p.stopAll();
   } finally { vi.useRealTimers(); }
 });

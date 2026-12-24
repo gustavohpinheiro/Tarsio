@@ -71,6 +71,8 @@ const RECOVERY_DELAYS: [u32; 6] = [1000, 3000, 6000, 10_000, 15_000, 30_000];
 const COLD_DELAYS: [u32; 4] = [1000, 3000, 6000, 10_000];
 /// Recusa (401/403) logo depois de ter tocado: o provedor ainda pode contar a conexão que caiu.
 const REFUSED_DELAYS: [u32; 3] = [10_000, 30_000, 60_000];
+/// Prévia no Ao vivo: orçamento pequeno (a metade, se nunca tocou).
+const PREVIEW_DELAYS: [u32; 4] = [3000, 10_000, 20_000, 30_000];
 /// Tempo total, contado da primeira falha, em que ainda se agenda nova tentativa.
 const RECOVERY_BUDGET_MS: f64 = 600_000.0;
 /// Trava contra relógio parado ou atrasado.
@@ -89,12 +91,13 @@ pub fn playback_error_class(kind: &str, cause: &str) -> &'static str {
 }
 
 /// Espera antes da tentativa automática `attempt` (base 0) de uma falha da classe `class`. `None` = desistir.
-/// `played`: a queda começou depois de o vídeo tocar (para `"refused"`, há pouco). `elapsed_ms`: desde a
+/// A classe `"preview"` é uma falha de rede na prévia. `played`: a queda começou depois de o vídeo tocar (para `"refused"`, há pouco). `elapsed_ms`: desde a
 /// primeira falha.
 pub fn playback_recovery_delay(class: &str, played: bool, attempt: u32, elapsed_ms: f64) -> Option<u32> {
     let delay = match (class, played) {
         ("refused", true) => *REFUSED_DELAYS.get(attempt as usize)?,
         ("network", false) => *COLD_DELAYS.get(attempt as usize)?,
+        ("preview", _) => *PREVIEW_DELAYS.get(..if played { 4 } else { 2 })?.get(attempt as usize)?,
         ("network", true) => RECOVERY_DELAYS[(attempt as usize).min(RECOVERY_DELAYS.len() - 1)],
         _ => return None,
     };
@@ -263,6 +266,8 @@ mod recovery_tests {
         assert_eq!(all("network", false), vec![1000, 3000, 6000, 10_000]);
         assert_eq!(all("refused", true), vec![10_000, 30_000, 60_000]);
         assert!(all("refused", false).is_empty());
+        assert_eq!(all("preview", true), vec![3000, 10_000, 20_000, 30_000]);
+        assert_eq!(all("preview", false), vec![3000, 10_000]);
         assert!(all("never", true).is_empty());
     }
 }

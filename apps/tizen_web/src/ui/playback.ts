@@ -290,13 +290,8 @@ export class PlaybackController implements PlayerPort {
       this.finishNow();
     } else if (s === 'buffering' || s === 'loading') {
       if (prev === 'playing') this.saveProgress(false); // possível queda de rede: garante a posição
-      // travou: sem avanço por 25 s => tratar como queda
-      this.stallTimer = setTimeout(() => {
-        if (this.lastOpen?.preview) {
-          this.state = 'error';
-          this.notify();
-        } else this.onError('tempo esgotado (travado)');
-      }, this.lastOpen?.preview ? 15_000 : 25_000);
+      // travou: sem avanço por 25 s (15 s na prévia) => tratar como queda
+      this.stallTimer = setTimeout(() => this.onError('tempo esgotado (travado)'), this.lastOpen?.preview ? 15_000 : 25_000);
     }
     this.notify();
   }
@@ -329,13 +324,12 @@ export class PlaybackController implements PlayerPort {
     const known = this.playedBefore();
     this.lastError = message;
     this.lastErrorKind = classifyPlayerError(this.d.core.raw, message, known);
-    if (this.lastOpen?.preview) { this.state = 'error'; this.notify(); return; }
     if (this.hasPlayed && this.currentId) this.lastGood.set(this.currentId, this.nowMs());
     if (!this.live || this.catchup) this.saveProgress(true);
     const cause = diagnosticKey(this.d.core.raw, message, { has_played: known }) ?? 'unknown';
     // o AVPlay recusa a operação quando o estado não permite: só vale insistir no meio de uma queda
     if (/invalid_operation/i.test(message) && !this.outage) { this.giveUp(); return; }
-    if (this.tryAlternateFormat(cause, known)) return;
+    if (!this.lastOpen?.preview && this.tryAlternateFormat(cause, known)) return;
     if (this.scheduleRetry(cause)) return;
     this.giveUp();
   }
@@ -355,6 +349,8 @@ export class PlaybackController implements PlayerPort {
   /** Erro final: nada fica conectado. */
   private giveUp(): void {
     this.closeAdapter();
+    // na prévia, um quadro congelado por baixo do aviso pareceria vídeo parado
+    if (this.lastOpen?.preview) this.d.onVideoVisibilityChanged?.(false);
     this.reconnecting = 0;
     this.state = 'error';
     this.notify();
@@ -378,14 +374,16 @@ export class PlaybackController implements PlayerPort {
     const rules = this.d.core.raw;
     const kind = this.lastErrorKind ?? '';
     const errorClass = rules.playback_error_class?.(kind, cause);
-    if (!errorClass || errorClass === 'never') return false;
+    // a prévia só insiste em falha de rede: nunca bate de novo em quem recusou
+    const preview = !!this.lastOpen.preview;
+    if (!errorClass || errorClass === 'never' || (preview && errorClass !== 'network')) return false;
     const now = this.nowMs();
     const outage = this.outage ?? { since: now, played: this.hasPlayed };
     const refused = errorClass === 'refused';
     const played = refused
       ? outage.played || now - (this.lastGood.get(this.currentId) ?? -Infinity) < REFUSED_GRACE_MS
       : outage.played;
-    const delay = rules.playback_recovery_delay(errorClass, played, refused ? this.refusals : this.attempts, now - outage.since);
+    const delay = rules.playback_recovery_delay(preview ? 'preview' : errorClass, played, refused ? this.refusals : this.attempts, now - outage.since);
     if (delay === undefined || delay === null) return false;
     this.outage = outage;
     if (refused) this.refusals++;
@@ -452,7 +450,7 @@ export class PlaybackController implements PlayerPort {
    * longe do fim também não (a menos que volte a parar no mesmo ponto: aí o arquivo é mais curto que o anunciado).
    */
   private endedByDrop(): boolean {
-    if (!this.lastOpen || this.lastOpen.preview || this.catchup || this.suspended) return false;
+    if (!this.lastOpen || this.catchup || this.suspended) return false;
     if (!this.live) {
       const dur = this.d.adapter.duration?.() || this.lastDurMs;
       const pos = Math.max(this.lastPosMs, this.d.adapter.position?.() || 0);
@@ -942,7 +940,7 @@ export class PlaybackController implements PlayerPort {
     } catch {
       return;
     }
-    if (this.currentUrl === req.url) {
+    if (this.currentUrl === req.url && this.state !== 'error') {
       if (this.lastOpen) this.lastOpen.preview = true;
       this.d.adapter.setRect(this.d.toScreen(rect));
       return;
