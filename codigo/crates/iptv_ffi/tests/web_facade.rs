@@ -87,6 +87,23 @@ fn navegacao_no_formato_que_a_web_espera() {
 }
 
 #[test]
+fn contagem_por_lista_chega_para_a_tela_de_ajustes() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let id = e.add_source_m3u_bytes("Lista".into(), LIST.as_bytes().to_vec()).unwrap();
+
+    let counts = json(&e, "source_counts", &format!(r#"["{id}"]"#));
+    assert_eq!(counts, serde_json::json!({"live": 2, "vod": 2, "series": 1}));
+
+    let other = e.add_source_m3u_bytes("Outra".into(), LIST.as_bytes().to_vec()).unwrap();
+    call(&e, "use_only_source", &format!(r#"["{other}"]"#));
+    assert_eq!(call(&e, "source_enabled", &format!(r#"["{id}"]"#)), "b0");
+    assert_eq!(call(&e, "source_enabled", &format!(r#"["{other}"]"#)), "b1");
+    call(&e, "enable_all_sources", "[]");
+    assert_eq!(call(&e, "source_enabled", &format!(r#"["{id}"]"#)), "b1");
+}
+
+#[test]
 fn metodo_desconhecido_e_neutro_e_tipos_voltam_marcados() {
     let dir = tempfile::tempdir().unwrap();
     let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
