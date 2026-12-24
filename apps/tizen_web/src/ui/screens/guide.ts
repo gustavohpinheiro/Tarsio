@@ -19,6 +19,9 @@ import { PageCache, VirtualView } from '../virtual';
 
 const WINDOW_MIN = 180;
 const SLOTS_W = 1180;
+/** Grade estreita (celular em pé): menos horas, para os títulos caberem. */
+const NARROW_SLOTS_W = 360;
+const NARROW_WINDOW_MIN = 90;
 const PPM = SLOTS_W / WINDOW_MIN;
 
 type GuideMode = 'schedule' | EpgTopicId;
@@ -70,7 +73,7 @@ export class GuideScreen extends MainScreen {
   /** Largura da coluna dos canais e da linha do tempo (no computador, segue a janela). */
   private readonly channelColumn = isMobileUi() ? 104 : isDesktopUi() ? 208 : 260;
   private slotsW = SLOTS_W;
-  private readonly windowMin = WINDOW_MIN;
+  private windowMin = WINDOW_MIN;
 
   private mode: GuideMode = 'schedule';
   private focusArea: 'tabs' | 'mods' | 'body' = 'body';
@@ -330,6 +333,7 @@ export class GuideScreen extends MainScreen {
     const width = this.view.el.clientWidth - this.channelColumn - 10;
     if (width <= 0 || width === this.slotsW) return;
     this.slotsW = width;
+    this.windowMin = isMobileUi() && width < NARROW_SLOTS_W ? NARROW_WINDOW_MIN : WINDOW_MIN;
     this.drawHead();
     this.view.refreshVisible();
   }
