@@ -1446,6 +1446,8 @@ impl Engine {
     pub fn set_tracked_ids(&mut self, json: &str) { self.inner.set_tracked_ids(json); }
     pub fn take_rebound_ids(&mut self) -> String { self.inner.take_rebound_ids() }
     pub fn pending_episode_series(&self) -> String { self.inner.pending_episode_series() }
+    pub fn history_series(&self) -> String { self.inner.history_series() }
+    pub fn remember_identities(&mut self) -> bool { self.inner.remember_identities() }
     pub fn remove_progress(&mut self, id: &str) { self.inner.remove_progress(id); }
     pub fn restore_progress(&mut self, id: &str, pos: f64, dur: f64, at: f64) { self.inner.restore_progress(id, pos as i64, dur as i64, at as i64); }
     pub fn restore_recommendation_history(&mut self, id: &str, pos: f64, dur: f64, at: f64) { self.inner.restore_recommendation_history(id, pos as i64, dur as i64, at as i64); }

@@ -183,8 +183,19 @@ export function trackedItems(store: Store, profiles: string[]): [string, string,
   return Array.from(out.values());
 }
 
+/** Leva um registro por id para os ids novos; lê tudo da cópia de antes, para trocas em cadeia ou cruzadas. */
+function moveKeys<T>(values: Record<string, T>, moves: [string, string][], keep: (kept: T, moved: T) => T): boolean {
+  const before = { ...values };
+  const present = moves.filter(([old]) => Object.prototype.hasOwnProperty.call(before, old));
+  for (const [old] of present) delete values[old];
+  for (const [old, id] of present) values[id] = Object.prototype.hasOwnProperty.call(values, id) ? keep(values[id], before[old]) : before[old];
+  return present.length > 0;
+}
+
 /** Leva o que está guardado dos ids antigos para os novos, sem passar por cima do que for mais recente. */
 export function followNewIds(store: Store, profiles: string[], map: Record<string, string>): void {
+  const moves = Object.entries(map).filter(([old, id]) => old !== id);
+  if (!moves.length) return;
   for (const profile of profiles) {
     const prefix = profilePrefix(profile);
     const move = <T>(key: string, fallback: T, change: (value: T) => boolean) => {
@@ -192,36 +203,19 @@ export function followNewIds(store: Store, profiles: string[], map: Record<strin
       if (value && change(value)) store.save(prefix + key, value);
     };
     move<Data>('resume', { entries: {} }, (data) => {
-      let changed = false;
-      for (const [old, id] of Object.entries(map)) {
-        const entry = data.entries?.[old];
-        if (!entry) continue;
-        const kept = data.entries[id];
-        if (!kept || kept.at < entry.at) data.entries[id] = { ...entry, id };
-        delete data.entries[old];
-        changed = true;
-      }
-      return changed;
+      if (!data.entries || !moveKeys(data.entries, moves, (kept, moved) => (kept.at < moved.at ? moved : kept))) return false;
+      for (const [, id] of moves) if (data.entries[id]) data.entries[id] = { ...data.entries[id], id };
+      return true;
     });
     move<string[]>('watched', [], (ids) => {
-      if (!ids.some((id) => map[id])) return false;
+      if (!ids.some((id) => map[id] !== undefined && map[id] !== id)) return false;
       const next = Array.from(new Set(ids.map((id) => map[id] ?? id)));
       ids.length = 0;
       ids.push(...next);
       return true;
     });
-    for (const key of ['watchedat', 'epcoords']) {
-      move<Record<string, unknown>>(key, {}, (values) => {
-        let changed = false;
-        for (const [old, id] of Object.entries(map)) {
-          if (!(old in values)) continue;
-          if (!(id in values) || (key === 'watchedat' && (values[id] as number) < (values[old] as number))) values[id] = values[old];
-          delete values[old];
-          changed = true;
-        }
-        return changed;
-      });
-    }
+    move<Record<string, number>>('watchedat', {}, (values) => moveKeys(values, moves, (kept, moved) => Math.max(kept, moved)));
+    move<Record<string, unknown>>('epcoords', {}, (values) => moveKeys(values, moves, (kept) => kept));
     move<LastLive[]>('recentlive', [], (items) => {
       if (!items.some((item) => map[item.id])) return false;
       const seen = new Set<string>();

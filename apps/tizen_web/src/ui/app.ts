@@ -418,6 +418,10 @@ export class App implements Ctx {
       homeIds: () => this.homeExtraIds(),
       trackedIds: () => trackedItems(this.store, this.profileIds()),
       onRebound: (map) => this.followReboundIds(map),
+      saveUser: () => {
+        this.suppressAccountDirty = true;
+        try { this.persistUser(); } finally { this.suppressAccountDirty = false; }
+      },
       onHomeReady: () => { this.refresh(); finishBootOverlay(); },
       onDetailsReady: () => {
         if (this.detailsAwaitingId && this.core.item(this.detailsAwaitingId)?.plot) this.detailsAwaitingId = null;
@@ -1799,7 +1803,7 @@ export class App implements Ctx {
     if (!this.suppressAccountDirty) markAccountDirty(this.core.raw, this.store, true);
     this.userRev++;
     if (isThinShell()) {
-      this.pushTrackedIds();
+      this.scheduleTrackedIds();
       this.core.raw.home_refresh?.();
       return;
     }
@@ -2000,9 +2004,22 @@ export class App implements Ctx {
 
   /** Casco fino: o núcleo atualiza sozinho; a página busca os ids trocados e diz quais ainda guarda. */
   private followNativeIds(): void {
-    const map = JSON.parse(this.core.raw.take_rebound_ids?.() || '{}') as Record<string, string>;
-    if (Object.keys(map).length) this.followReboundIds(map);
+    const json = this.core.raw.take_rebound_ids?.() || '{}';
+    const map = JSON.parse(json) as Record<string, string>;
+    if (Object.keys(map).length) {
+      this.followReboundIds(map);
+      // o núcleo só esquece depois de gravado aqui; receber de novo não muda nada
+      this.core.raw.ack_rebound_ids?.(json);
+    }
     this.pushTrackedIds();
+  }
+
+  private trackedIdsTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** Várias gravações seguidas viram um envio só. */
+  private scheduleTrackedIds(): void {
+    if (this.trackedIdsTimer !== undefined) return;
+    this.trackedIdsTimer = setTimeout(() => { this.trackedIdsTimer = undefined; this.pushTrackedIds(); }, 1000);
   }
 
   private pushTrackedIds(): void {

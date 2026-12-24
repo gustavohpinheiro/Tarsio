@@ -66,6 +66,8 @@ export interface LoaderDeps {
   homeIds?: () => string[];
   /** O que a casca guarda por id (`[id, série, temporada, número]`): segue os itens se a lista mudar os ids. */
   trackedIds?: () => [string, string, number, number][];
+  /** As identidades anotadas antes de atualizar precisam ser gravadas. */
+  saveUser?: () => void;
   onRebound?: (map: Record<string, string>) => void;
   onHomeReady?: () => void;
   onDetailsReady?: () => void;
@@ -704,10 +706,10 @@ export class SourceLoader {
         checkRead();
         if ((this.parsedGeneration.get(s.id) ?? 0) !== gen || this.d.sourceExists?.(s.id) === false) throw new Error('geração alterada');
         if (expectedEpoch !== undefined && raw.parsed_cache_epoch?.() !== expectedEpoch) throw new Error('catálogo alterado');
-        timeSync('cache.parsed.commit', () => raw.parsed_cache_commit_indexed!());
+        timeSync('cache.parsed.commit', () => this.publishCatalog(() => raw.parsed_cache_commit_indexed!()));
         recordTiming('cache.index', performance.now() - indexStart);
         try { await this.cleanupRetired(); } catch { /* catálogo já publicado */ }
-      } else raw.parsed_cache_commit();
+      } else this.publishCatalog(() => raw.parsed_cache_commit!());
       const latest = raw.parsed_cache_template && raw.parsed_cache_page_compact && raw.parsed_cache_push_compact ? raw.parsed_cache_page_light && raw.parsed_cache_plot_page && raw.parsed_cache_push_plots ? 7 : 6 : 5;
       if (m.version < latest) this.pendingParsed.add(s.id);
       this.episodeIndexes.delete(s.id);
@@ -939,6 +941,8 @@ export class SourceLoader {
     } finally { this.detailsRequested = false; this.episodesRequested = false; this.d.core.raw.cache_home_clear?.(); release(); this.cacheLoading = null; recordTiming('cache.restore', performance.now() - timingStart); }
     for (const [source, cache] of this.lazyEpisodes) void this.episodeIndex(source, cache).catch(() => undefined);
     this.prefetchHomeEpisodes();
+    // o app pode ter fechado entre a gravação da lista nova e a adoção dela
+    void this.followReboundIds().catch(() => undefined);
   }
 
   async persistPendingParsed(sources: SourceRecord[]): Promise<void> {
@@ -1093,7 +1097,7 @@ export class SourceLoader {
   /** Texto puro em blocos, preservando a geração anterior até a publicação. */
   private async finishCachedM3u(): Promise<string> {
     const raw = this.d.core.raw;
-    if (!raw.load_m3u_prepare || !raw.load_m3u_commit || !raw.parsed_cache_index_begin || !raw.parsed_cache_index_step || !raw.parsed_cache_commit_indexed) return raw.load_m3u_end();
+    if (!raw.load_m3u_prepare || !raw.load_m3u_commit || !raw.parsed_cache_index_begin || !raw.parsed_cache_index_step || !raw.parsed_cache_commit_indexed) return this.publishCatalog(() => raw.load_m3u_end());
     raw.load_m3u_prepare();
     return this.commitPreparedM3u();
   }
@@ -1101,8 +1105,8 @@ export class SourceLoader {
   private async commitPreparedM3u(check: () => void = () => this.checkCancelled(), waitIdle = false): Promise<string> {
     const raw = this.d.core.raw;
     if (!raw.load_m3u_commit) throw new Error('núcleo sem commit M3U');
-    if (!raw.parsed_cache_index_begin || !raw.parsed_cache_index_step || !raw.parsed_cache_commit_indexed) return raw.load_m3u_commit();
-    if (!raw.parsed_cache_index_begin()) return raw.load_m3u_commit();
+    if (!raw.parsed_cache_index_begin || !raw.parsed_cache_index_step || !raw.parsed_cache_commit_indexed) return this.publishCatalog(() => raw.load_m3u_commit!());
+    if (!raw.parsed_cache_index_begin()) return this.publishCatalog(() => raw.load_m3u_commit!());
     let done = false;
     while (!done) {
       if (waitIdle) await this.waitUntilIdle();
@@ -1113,7 +1117,7 @@ export class SourceLoader {
     }
     if (waitIdle) await this.waitUntilIdle();
     check();
-    const result = raw.parsed_cache_commit_indexed();
+    const result = this.publishCatalog(() => raw.parsed_cache_commit_indexed!());
     try { await this.cleanupRetired(waitIdle); await tick(); } catch { /* catálogo já publicado */ }
     return result;
   }
@@ -1499,22 +1503,50 @@ export class SourceLoader {
   /** Baixa/lê a fonte, atualiza o núcleo e (se houver) o EPG. */
   async refresh(source: SourceRecord, manual = true): Promise<{ live: number; vod: number; series: number }> {
     return this.counted(async () => {
-      this.d.core.raw.set_tracked_ids?.(JSON.stringify(this.d.trackedIds?.() ?? []));
-      const result = await this.refreshWithFallback(source, manual);
-      await this.followReboundIds();
-      return result;
+      await this.rememberIdentities();
+      // filmes e canais seguem na publicação, mesmo que o resto da atualização falhe; episódios, depois
+      try { return await this.refreshWithFallback(source, manual); }
+      finally { await this.followReboundIds(); }
     });
   }
 
-  /** Depois da troca do catálogo: carrega só as séries com episódio a religar e entrega os ids trocados à casca. */
-  private async followReboundIds(): Promise<void> {
+  private pushTrackedIds(): void {
+    this.d.core.raw.set_tracked_ids?.(JSON.stringify(this.d.trackedIds?.() ?? []));
+  }
+
+  /** Antes de baixar: anota quem é cada item com histórico, para religar mesmo que o app feche no meio. */
+  private async rememberIdentities(): Promise<void> {
     const raw = this.d.core.raw;
-    for (const series of JSON.parse(raw.pending_episode_series?.() ?? '[]') as string[]) {
-      // fica anotado: é religado quando a série for aberta
+    this.pushTrackedIds();
+    await this.loadSeries(raw.history_series?.() ?? '[]');
+    if (raw.remember_identities?.()) this.d.saveUser?.();
+  }
+
+  private async loadSeries(json: string): Promise<void> {
+    for (const series of JSON.parse(json) as string[]) {
+      // o que não carregar agora é religado quando a série for aberta
       try { await this.ensureSeriesInfo(series, undefined, true); } catch { /* sem os episódios agora */ }
     }
-    const map = JSON.parse(raw.take_rebound_ids?.() || '{}') as Record<string, string>;
+  }
+
+  private deliverRebound(): void {
+    const map = JSON.parse(this.d.core.raw.take_rebound_ids?.() || '{}') as Record<string, string>;
     if (Object.keys(map).length) this.d.onRebound?.(map);
+  }
+
+  /** Publica um catálogo: o que a casca guarda vai junto antes, e os ids trocados voltam em seguida. */
+  private publishCatalog<T>(commit: () => T): T {
+    this.pushTrackedIds();
+    const result = commit();
+    this.deliverRebound();
+    return result;
+  }
+
+  /** Depois da troca do catálogo: carrega só as séries com episódio a religar e entrega os ids trocados. */
+  private async followReboundIds(): Promise<void> {
+    this.deliverRebound();
+    await this.loadSeries(this.d.core.raw.pending_episode_series?.() ?? '[]');
+    this.deliverRebound();
   }
 
   /** Fontes cujo servidor alternativo foi ignorado nesta tentativa (cai para o principal, em sequência). */
@@ -2291,6 +2323,7 @@ export class SourceLoader {
           }
           if (this.lazyEpisodes.get(sourceId) !== cache || (this.parsedGeneration.get(sourceId) ?? 0) !== cache.generation || await this.playlistGeneration(sourceId) !== cache.playlistGeneration) throw new Error('fonte alterada');
           this.d.core.raw.load_cached_series_episodes(seriesId, JSON.stringify(pages), cache.template);
+          this.deliverRebound();
           return;
         } catch (error) {
           if (attempt || this.lazyEpisodes.get(sourceId) !== cache || (error instanceof Error && error.message !== 'página de episódios ausente') || await this.playlistGeneration(sourceId) !== cache.playlistGeneration) throw error;

@@ -45,14 +45,13 @@ afterAll(async () => { server.closeAllConnections(); await new Promise<void>(res
 
 const record = (pass: string): SourceRecord => ({ id: 'l', name: 'Lista', kind: 'm3u_url', url: `${base}/get.php?password=${pass}`, username: null, secret_ref: null, user_agent: null, refresh_hours: 24 });
 
-function device(blobs = new MemoryBlobStore()) {
+function device(blobs = new MemoryBlobStore(), store = new Store(new MemoryKV()), onStatus: () => void = () => {}) {
   const engine = new wasm.Engine();
   const core = new Core(engine, () => '');
-  const store = new Store(new MemoryKV());
   const resume = new ResumeStore(store, () => 5000);
   const profiles = () => (JSON.parse(engine.profiles()) as { profiles: { id: string }[] }).profiles.map(p => p.id);
   const loader = new SourceLoader({ core, net: new Net({ fetchImpl: (url, init) => fetch(url, init as RequestInit) as never }), blobs, store,
-    nowSec: () => 1000, onStatus: () => {}, onEpgUrls: () => {},
+    nowSec: () => 1000, onStatus, onEpgUrls: () => {},
     trackedIds: () => trackedItems(store, profiles()),
     onRebound: map => { followNewIds(store, profiles(), map); resume.reload(); } });
   const refresh = async (pass: string) => {
@@ -172,5 +171,71 @@ describe('lista M3U com a senha trocada', () => {
     await expectFollowed(x, old);
     x.engine.free();
     worker.engine.free();
+  });
+});
+
+describe('atualização interrompida', () => {
+  it('app fechado entre a gravação da lista nova e a adoção: a abertura religa pelo que foi anotado antes', async () => {
+    const x = device();
+    await x.refresh('a');
+    const old = await x.watch();
+    await x.refresh('a'); // anota as identidades antes de baixar
+    const saved = (x.engine as unknown as { user_json(): string }).user_json();
+    const worker = device(x.blobs);
+    await worker.refresh('b'); // grava o cache novo; o app fecha antes de adotá-lo
+    const reopened = device(x.blobs, x.store);
+    (reopened.engine as unknown as { load_user_json(json: string): void }).load_user_json(saved);
+    reopened.core.dispatch({ type: 'sources_loaded', sources: [record('b')] });
+    await reopened.loader.loadAllFromCache([record('b')]);
+    await (reopened.loader as unknown as { followReboundIds(): Promise<void> }).followReboundIds();
+    await expectFollowed(reopened, old);
+    for (const d of [x, worker, reopened]) d.engine.free();
+  });
+
+  it('filmes e canais seguem mesmo que a atualização falhe depois de publicar', async () => {
+    let fail = false;
+    let before = '';
+    const x: ReturnType<typeof device> = device(new MemoryBlobStore(), new Store(new MemoryKV()), () => {
+      if (fail && x.named('vod', 'Filme Um') !== before) throw new Error('falha depois da publicação');
+    });
+    await x.refresh('a');
+    const old = await x.watch();
+    before = old.movie;
+    fail = true;
+    const outcome = await x.refresh('b').then(() => 'ok', () => 'falhou');
+    fail = false;
+    expect(outcome).toBe('falhou');
+    expect(x.resume.get(x.named('vod', 'Filme Um'))?.pos).toBe(100);
+    x.engine.free();
+  });
+});
+
+describe('troca de ids no que a casca guarda', () => {
+  const stored = () => {
+    const store = new Store(new MemoryKV());
+    const entry = (id: string, pos: number, at: number) => ({ id, kind: 'vod', name: id, pos, dur: 1000, at, done: false });
+    store.save('resume', { entries: { a: entry('a', 1, 10), b: entry('b', 2, 20) } });
+    store.save('watched', ['a', 'b']);
+    store.save('watchedat', { a: 10, b: 20 });
+    return store;
+  };
+  const positions = (store: Store) => Object.fromEntries(Object.entries(store.load<{ entries: Record<string, { pos: number }> }>('resume', { entries: {} }).entries).map(([id, e]) => [id, e.pos]));
+
+  it('troca sem mudança não apaga nada', () => {
+    const store = stored();
+    followNewIds(store, ['default'], { a: 'a' });
+    expect(positions(store)).toEqual({ a: 1, b: 2 });
+    expect(store.load('watchedat', {})).toEqual({ a: 10, b: 20 });
+  });
+
+  it('em cadeia e cruzada, cada um leva o que era seu', () => {
+    const chain = stored();
+    followNewIds(chain, ['default'], { a: 'b', b: 'c' });
+    expect(positions(chain)).toEqual({ b: 1, c: 2 });
+    const swap = stored();
+    followNewIds(swap, ['default'], { a: 'b', b: 'a' });
+    expect(positions(swap)).toEqual({ a: 2, b: 1 });
+    expect(swap.load('watchedat', {})).toEqual({ a: 20, b: 10 });
+    expect(swap.load<string[]>('watched', []).sort()).toEqual(['a', 'b']);
   });
 });

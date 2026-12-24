@@ -592,6 +592,12 @@ pub struct UserData {
     /// Episódios que mudaram de endereço e esperam a série carregar para serem religados.
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub pending_episodes: HashMap<String, rebind::EpisodeCoords>,
+    /// Quem é cada item com histórico, anotado antes de a lista ser atualizada.
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub history_keys: HashMap<String, rebind::HistoryKey>,
+    /// Ids que as listas trocaram, para traduzir o que a conta ainda traz.
+    #[serde(skip_serializing_if = "iptv_core::aliases::IdAliases::is_empty")]
+    pub id_aliases: iptv_core::aliases::IdAliases,
     /// Exclusões de listas e perfis feitas aqui ou pedidas pela conta.
     #[serde(skip_serializing_if = "account::DeletionLedger::is_empty")]
     pub account_deletions: account::DeletionLedger,
@@ -698,6 +704,8 @@ pub struct Engine {
     tracked: HashMap<String, Option<rebind::EpisodeCoords>>,
     /// Trocas de id ainda não entregues à casca (`take_rebound_ids`).
     rebound: HashMap<String, String>,
+    /// Episódios do catálogo anterior das séries anotadas: nenhum deles é destino de troca.
+    old_episode_ids: HashSet<String>,
     xtream_partial: Option<String>,
     source_diff: Option<SourceDiffJob>,
     recommendation_ranker: Option<iptv_core::recommendations::Ranker>,
@@ -1146,6 +1154,7 @@ impl Engine {
             xtream_bypass_shrink: false,
             tracked: HashMap::new(),
             rebound: HashMap::new(),
+            old_episode_ids: HashSet::new(),
             xtream_partial: None,
             source_diff: None,
             recommendation_ranker: None,
@@ -2802,6 +2811,7 @@ impl Engine {
     pub fn remove_source_items(&mut self, source_id: &str) {
         if !self.sensitive_allowed() { return; }
         self.store.remove_source(source_id);
+        self.forget_rebinding(source_id);
         self.guide.bindings.retain(|k, _| !k.starts_with(source_id));
         self.metadata_cache
             .remove_prefix(&format!("{source_id}:"));
@@ -3080,90 +3090,6 @@ impl Engine {
             }
         };
         favorite_key(source, kind.category_kind(), provider, name, category)
-    }
-
-    /// Favoritos, progresso e históricos seguem os itens para os ids do catálogo novo (ver `engine/rebind.rs`).
-    fn rebind_user_ids(&mut self, source: &str, new: &mut Store) {
-        use iptv_core::favorites::FavoriteKey;
-        let referenced = self.user_item_ids();
-        if referenced.is_empty() && self.user.favorites.is_empty() && self.user.profile_data.values().all(|p| p.favorites.is_empty()) { return; }
-        let provider_sources: HashSet<String> = self.core.snapshot().sources.iter().filter(|s| s.kind == iptv_core::model::SourceKind::Xtream).map(|s| s.id.clone()).collect();
-        if new.by_id.is_empty() { new.prepare_favorite_identity_index(); }
-        let old = &self.store;
-        let migrate = |favorites: &[String], keys: &mut HashMap<String, FavoriteKey>| {
-            for id in favorites {
-                if !keys.contains_key(id) {
-                    if let Some(key) = Self::favorite_key_for(old, id, &provider_sources).or_else(|| Self::favorite_key_for(new, id, &provider_sources)) {
-                        keys.insert(id.clone(), key);
-                    }
-                }
-            }
-        };
-        migrate(&self.user.favorites, &mut self.user.favorite_keys);
-        for data in self.user.profile_data.values_mut() { migrate(&data.favorites, &mut data.favorite_keys); }
-        // itens do histórico que sumiram desta lista, identificados pelo catálogo que ainda está aqui
-        let gone: Vec<(String, FavoriteKey)> = referenced.iter()
-            .filter(|id| !new.by_id.contains_key(*id))
-            .filter_map(|id| Self::favorite_key_for(old, id, &provider_sources).filter(|k| k.source_id == source).map(|k| (id.clone(), k)))
-            .collect();
-        let provider = provider_sources.contains(source) || new.accounts.contains_key(source);
-        if !provider { self.remember_episodes(source, &referenced); }
-        let missing_favorite = self.user.favorite_keys.iter().chain(self.user.profile_data.values().flat_map(|p| p.favorite_keys.iter()))
-            .any(|(id, key)| key.source_id == source && !new.by_id.contains_key(id));
-        if !missing_favorite && gone.is_empty() { return; }
-        let wanted: HashSet<FavoriteKey> = self.user.favorite_keys.values().chain(self.user.profile_data.values().flat_map(|p| p.favorite_keys.values())).filter(|k| k.source_id == source).cloned()
-            .chain(gone.iter().map(|(_, k)| k.clone())).collect();
-        if wanted.is_empty() { return; }
-        let mut candidates: HashMap<FavoriteKey, Option<String>> = HashMap::new();
-        // nome e id do provedor primeiro: montar a chave inteira de cada um dos itens travaria a TV
-        let (mut names, mut ids) = (HashSet::new(), HashSet::new());
-        for key in &wanted {
-            match &key.identity {
-                iptv_core::favorites::FavoriteIdentity::Provider(id) => ids.insert(id.as_str()),
-                iptv_core::favorites::FavoriteIdentity::NameGroup { name, .. } => names.insert(name.as_str()),
-            };
-        }
-        let mut folded = String::new();
-        // direto nas listas (sem passar pelo índice), que é bem mais rápido com centenas de milhares de itens
-        let live = new.live.iter().map(|c| (&c.id, &c.source_id, c.name.as_str(), c.tvg_id.as_deref()));
-        let vod = new.vod.iter().map(|v| (&v.id, &v.source_id, v.title.as_str(), None));
-        let series = new.series.iter().map(|s| (&s.id, &s.source_id, s.title.as_str(), None));
-        for (id, from, name, tvg) in live.chain(vod).chain(series) {
-            if from != source { continue; }
-            let external = if provider { Some(id.as_str()) } else { tvg };
-            match external.map(str::trim).filter(|p| !p.is_empty()) {
-                Some(external) => if !ids.contains(external) { continue },
-                None => {
-                    iptv_core::epg::fold_into(name, &mut folded);
-                    if !names.contains(folded.as_str()) { continue; }
-                }
-            }
-            if let Some(key) = Self::favorite_key_for(new, id, &provider_sources) {
-                if wanted.contains(&key) {
-                    candidates.entry(key).and_modify(|value| if value.as_ref() != Some(id) { *value = None }).or_insert_with(|| Some(id.clone()));
-                }
-            }
-        }
-        let mut map: HashMap<String, String> = gone.into_iter()
-            .filter_map(|(id, key)| candidates.get(&key).cloned().flatten().map(|next| (id, next)))
-            .collect();
-        let mut apply = |favorites: &mut Vec<String>, keys: &mut HashMap<String, FavoriteKey>, folders: &mut iptv_core::favorites::FavoriteFolders| {
-            for id in favorites.iter_mut() {
-                let Some(key) = keys.get(id) else { continue };
-                if key.source_id != source || new.by_id.contains_key(id) { continue; }
-                if let Some(Some(next)) = candidates.get(key) {
-                    let previous = std::mem::replace(id, next.clone());
-                    folders.rebind(&previous, next);
-                    map.insert(previous.clone(), next.clone());
-                    if let Some(key) = keys.remove(&previous) { keys.insert(next.clone(), key); }
-                }
-            }
-            let mut seen = HashSet::new();
-            favorites.retain(|id| seen.insert(id.clone()));
-        };
-        apply(&mut self.user.favorites, &mut self.user.favorite_keys, &mut self.user.favorite_folders);
-        for data in self.user.profile_data.values_mut() { apply(&mut data.favorites, &mut data.favorite_keys, &mut data.favorite_folders); }
-        self.apply_rebound(map);
     }
 
     /// Resumo compacto de um item (usado em páginas, busca, favoritos e "continuar").
@@ -7806,11 +7732,17 @@ impl Engine {
             if dp.favorites.is_empty() && !dp.favorites_cleared {
                 continue;
             }
+            // a conta ainda pode trazer o id que a lista tinha antes
+            let mut seen = HashSet::new();
             let next_favs: Vec<String> = dp
                 .favorites
                 .iter()
-                .map(|f| f.id.trim().to_string())
-                .filter(|s| !s.is_empty())
+                .map(|f| {
+                    let id = f.id.trim();
+                    let current = if self.store.by_id.contains_key(id) { None } else { self.user.id_aliases.translate(&f.source_id, id) };
+                    current.unwrap_or(id).to_string()
+                })
+                .filter(|s| !s.is_empty() && seen.insert(s.clone()))
                 .collect();
             let mut next_keys = HashMap::new();
             for fav_id in &next_favs {
