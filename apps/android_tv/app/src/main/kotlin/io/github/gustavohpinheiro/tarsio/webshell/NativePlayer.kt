@@ -112,7 +112,9 @@ class NativePlayer(
     }
 
     private fun emitEvent(type: String, body: String) {
-        emit("{\"t\":\"$type\",\"g\":$generation,$body}")
+        val json = "{\"t\":\"$type\",\"g\":$generation,$body}"
+        // o gravador avisa pela thread de carga do ExoPlayer, e a WebView só aceita a principal
+        deliverOnMain(Looper.myLooper() == Looper.getMainLooper(), { main.post(it) }) { emit(json) }
     }
 
     private fun state(v: String) {
