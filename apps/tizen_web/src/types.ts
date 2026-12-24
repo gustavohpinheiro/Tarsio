@@ -800,6 +800,9 @@ export interface EngineApi {
   account_tv_bind_device?(envelopeJson: string, dekB64: string, deviceId: string, deviceName: string, nowSecs: number, pin?: string): string;
   account_tv_seal_drawer?(dekB64: string, drawerId: string, deviceName: string, logicalClock: number, updatedAt: number, playerPrefsJson: string, secretsJson: string, pin?: string): string;
   account_tv_preview_drawer?(dekB64: string, drawerId: string, blobB64: string, pin?: string): string;
+  set_tracked_ids?(json: string): void;
+  take_rebound_ids?(): string;
+  pending_episode_series?(): string;
   account_tv_apply_drawer?(dekB64: string, drawerId: string, blobB64: string, pin?: string, deletions?: string): string;
   account_deletions_published?(): void;
   account_deletions_bind?(owner: string): void;

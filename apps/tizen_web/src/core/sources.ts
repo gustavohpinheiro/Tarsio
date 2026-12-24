@@ -64,6 +64,9 @@ export interface LoaderDeps {
   onBootBytes?: (done: number, total: number) => void;
   /** IDs pessoais mantidos pela casca (retomadas e canais recentes de todos os perfis). */
   homeIds?: () => string[];
+  /** O que a casca guarda por id (`[id, série, temporada, número]`): segue os itens se a lista mudar os ids. */
+  trackedIds?: () => [string, string, number, number][];
+  onRebound?: (map: Record<string, string>) => void;
   onHomeReady?: () => void;
   onDetailsReady?: () => void;
   onEpgUrls?: (urls: string[], sourceId: string) => void;
@@ -1495,7 +1498,23 @@ export class SourceLoader {
 
   /** Baixa/lê a fonte, atualiza o núcleo e (se houver) o EPG. */
   async refresh(source: SourceRecord, manual = true): Promise<{ live: number; vod: number; series: number }> {
-    return this.counted(() => this.refreshWithFallback(source, manual));
+    return this.counted(async () => {
+      this.d.core.raw.set_tracked_ids?.(JSON.stringify(this.d.trackedIds?.() ?? []));
+      const result = await this.refreshWithFallback(source, manual);
+      await this.followReboundIds();
+      return result;
+    });
+  }
+
+  /** Depois da troca do catálogo: carrega só as séries com episódio a religar e entrega os ids trocados à casca. */
+  private async followReboundIds(): Promise<void> {
+    const raw = this.d.core.raw;
+    for (const series of JSON.parse(raw.pending_episode_series?.() ?? '[]') as string[]) {
+      // fica anotado: é religado quando a série for aberta
+      try { await this.ensureSeriesInfo(series, undefined, true); } catch { /* sem os episódios agora */ }
+    }
+    const map = JSON.parse(raw.take_rebound_ids?.() || '{}') as Record<string, string>;
+    if (Object.keys(map).length) this.d.onRebound?.(map);
   }
 
   /** Fontes cujo servidor alternativo foi ignorado nesta tentativa (cai para o principal, em sequência). */

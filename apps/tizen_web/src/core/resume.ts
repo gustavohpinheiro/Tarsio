@@ -160,6 +160,85 @@ interface PeerIndex {
   epStates: Map<string, EpState>;
 }
 
+const profilePrefix = (id: string): string => (id === 'default' ? '' : 'profile:' + id + ':');
+
+/** Ids que a casca guarda, de todos os perfis: `[id, série, temporada, número]` (série vazia fora de episódio). */
+export function trackedItems(store: Store, profiles: string[]): [string, string, number, number][] {
+  const out = new Map<string, [string, string, number, number]>();
+  const add = (id: unknown, series = '', season = 0, number = 0) => {
+    if (typeof id === 'string' && id && (series || !out.has(id))) out.set(id, [id, series, season, number]);
+  };
+  for (const profile of profiles) {
+    const prefix = profilePrefix(profile);
+    for (const [id, e] of Object.entries(store.load<Data>(prefix + 'resume', { entries: {} })?.entries ?? {})) {
+      if (e?.kind === 'episode' && e.seriesId && e.season && e.number) add(id, e.seriesId, e.season, e.number);
+      else add(id);
+    }
+    for (const [id, c] of Object.entries(store.load<Record<string, [string, number, number]>>(prefix + 'epcoords', {}) ?? {})) add(id, c[0], c[1], c[2]);
+    for (const id of store.load<string[]>(prefix + 'watched', []) ?? []) add(id);
+    for (const id of Object.keys(store.load<Record<string, number>>(prefix + 'watchedat', {}) ?? {})) add(id);
+    for (const item of store.load<LastLive[]>(prefix + 'recentlive', []) ?? []) add(item?.id);
+    add(store.load<LastLive | null>(prefix + 'lastlive', null)?.id);
+  }
+  return Array.from(out.values());
+}
+
+/** Leva o que está guardado dos ids antigos para os novos, sem passar por cima do que for mais recente. */
+export function followNewIds(store: Store, profiles: string[], map: Record<string, string>): void {
+  for (const profile of profiles) {
+    const prefix = profilePrefix(profile);
+    const move = <T>(key: string, fallback: T, change: (value: T) => boolean) => {
+      const value = store.load<T>(prefix + key, fallback);
+      if (value && change(value)) store.save(prefix + key, value);
+    };
+    move<Data>('resume', { entries: {} }, (data) => {
+      let changed = false;
+      for (const [old, id] of Object.entries(map)) {
+        const entry = data.entries?.[old];
+        if (!entry) continue;
+        const kept = data.entries[id];
+        if (!kept || kept.at < entry.at) data.entries[id] = { ...entry, id };
+        delete data.entries[old];
+        changed = true;
+      }
+      return changed;
+    });
+    move<string[]>('watched', [], (ids) => {
+      if (!ids.some((id) => map[id])) return false;
+      const next = Array.from(new Set(ids.map((id) => map[id] ?? id)));
+      ids.length = 0;
+      ids.push(...next);
+      return true;
+    });
+    for (const key of ['watchedat', 'epcoords']) {
+      move<Record<string, unknown>>(key, {}, (values) => {
+        let changed = false;
+        for (const [old, id] of Object.entries(map)) {
+          if (!(old in values)) continue;
+          if (!(id in values) || (key === 'watchedat' && (values[id] as number) < (values[old] as number))) values[id] = values[old];
+          delete values[old];
+          changed = true;
+        }
+        return changed;
+      });
+    }
+    move<LastLive[]>('recentlive', [], (items) => {
+      if (!items.some((item) => map[item.id])) return false;
+      const seen = new Set<string>();
+      const next = items.map((item) => (map[item.id] ? { ...item, id: map[item.id] } : item))
+        .filter((item) => !seen.has(item.id) && !!seen.add(item.id));
+      items.length = 0;
+      items.push(...next);
+      return true;
+    });
+    move<LastLive | null>('lastlive', null, (last) => {
+      if (!last || !map[last.id]) return false;
+      last.id = map[last.id];
+      return true;
+    });
+  }
+}
+
 export class ResumeStore {
   private anonymous = false;
   setAnonymous(enabled: boolean): void { this.anonymous = enabled; }
@@ -419,6 +498,11 @@ export class ResumeStore {
   setProfile(id: string): void {
     if (id === this.profile) return;
     this.profile = id;
+    this.reload();
+  }
+
+  /** O que está guardado mudou por fora: as cópias em memória são relidas. */
+  reload(): void {
     this.cache = null;
     this.manual = null;
     this.watchedAt = null;

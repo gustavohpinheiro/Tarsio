@@ -17,7 +17,7 @@ import { isAndroidShell, isDesktopShell, Net } from '../core/net';
 import { dnsParam } from '../core/dns';
 import { lightModeAfterMigration } from '../core/perf';
 import { isDevBrowser, isTizen } from '../core/platform';
-import { ResumeStore, seriesIdOfEpisode } from '../core/resume';
+import { followNewIds, trackedItems, ResumeStore, seriesIdOfEpisode } from '../core/resume';
 import { buildNextUpPlan, NextUpPrefetcher } from '../core/nextup';
 import { images } from './img';
 import { detectWasmFlavor } from '../core/wasmfeatures';
@@ -416,6 +416,8 @@ export class App implements Ctx {
       nowSec: () => this.nowSec(),
       onStatus: (e) => this.onStatus(e),
       homeIds: () => this.homeExtraIds(),
+      trackedIds: () => trackedItems(this.store, this.profileIds()),
+      onRebound: (map) => this.followReboundIds(map),
       onHomeReady: () => { this.refresh(); finishBootOverlay(); },
       onDetailsReady: () => {
         if (this.detailsAwaitingId && this.core.item(this.detailsAwaitingId)?.plot) this.detailsAwaitingId = null;
@@ -735,7 +737,7 @@ export class App implements Ctx {
     const loadCatalog = () => {
     if (thin) {
       // catálogo no SQLite nativo: redesenha a tela montada sem recriar o DOM (sem IndexedDB, wasm ou Workers)
-      (window as unknown as { __tnThinChanged?: () => void }).__tnThinChanged = () => { this.userRev++; this.reconcileAltServers(); this.refresh(); this.epg.maintainNative(); };
+      (window as unknown as { __tnThinChanged?: () => void }).__tnThinChanged = () => { this.userRev++; this.reconcileAltServers(); this.followNativeIds(); this.refresh(); this.epg.maintainNative(); };
       (window as unknown as { __tnThinEpgFailed?: (message: string) => void }).__tnThinEpgFailed = (message) => { this.toast(message); this.refresh(); };
       (window as unknown as { __tnThinAccessChanged?: (profile: string) => void }).__tnThinAccessChanged = (profile) => {
         this.dropHomeLinkForProfile(profile);
@@ -745,6 +747,7 @@ export class App implements Ctx {
       };
       (window as unknown as { __tnHomeLink?: () => void }).__tnHomeLink = () => { void this.handleHomeLink(); };
       this.reconcileAltServers();
+      this.followNativeIds();
       this.syncAltServersToCore(this.prefs().altServers);
       // inicia o CastContext fora do caminho de abrir vídeo (assíncrono no lado nativo)
       if (this.cast.supported()) setTimeout(() => this.cast.getState(), 0);
@@ -1796,6 +1799,7 @@ export class App implements Ctx {
     if (!this.suppressAccountDirty) markAccountDirty(this.core.raw, this.store, true);
     this.userRev++;
     if (isThinShell()) {
+      this.pushTrackedIds();
       this.core.raw.home_refresh?.();
       return;
     }
@@ -1983,12 +1987,32 @@ export class App implements Ctx {
     } catch { /* ignorado */ }
   }
 
+  private profileIds(): string[] {
+    try { return (JSON.parse(this.core.raw.profiles()) as { profiles: { id: string }[] }).profiles.map((p) => p.id); } catch { return ['default']; }
+  }
+
+  private followReboundIds(map: Record<string, string>): void {
+    followNewIds(this.store, this.profileIds(), map);
+    this.resume.reload();
+    this.persistUser();
+    this.refresh();
+  }
+
+  /** Casco fino: o núcleo atualiza sozinho; a página busca os ids trocados e diz quais ainda guarda. */
+  private followNativeIds(): void {
+    const map = JSON.parse(this.core.raw.take_rebound_ids?.() || '{}') as Record<string, string>;
+    if (Object.keys(map).length) this.followReboundIds(map);
+    this.pushTrackedIds();
+  }
+
+  private pushTrackedIds(): void {
+    this.core.raw.set_tracked_ids?.(JSON.stringify(trackedItems(this.store, this.profileIds())));
+  }
+
   private homeExtraIds(): string[] {
     const ids: string[] = [];
-    let profiles: { id: string }[] = [{ id: 'default' }];
-    try { profiles = (JSON.parse(this.core.raw.profiles()) as { profiles: { id: string }[] }).profiles; } catch { /* perfil padrão */ }
-    for (const profile of profiles) {
-      const prefix = profile.id === 'default' ? '' : 'profile:' + profile.id + ':';
+    for (const id of this.profileIds()) {
+      const prefix = id === 'default' ? '' : 'profile:' + id + ':';
       const recent = this.store.load<{ id: string }[]>(prefix + 'recentlive', []);
       if (Array.isArray(recent)) for (const item of recent) if (typeof item.id === 'string') ids.push(item.id);
       const resume = this.store.load<{ entries?: Record<string, { seriesId?: string; at?: number }> }>(prefix + 'resume', {});

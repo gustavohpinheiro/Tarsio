@@ -19,6 +19,7 @@ mod metadata;
 pub mod migrations;
 mod prefix;
 mod ratings;
+mod rebind;
 mod reclass;
 mod recommendations;
 mod recording;

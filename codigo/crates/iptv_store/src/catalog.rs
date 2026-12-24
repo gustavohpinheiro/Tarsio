@@ -355,6 +355,11 @@ impl Store {
             .optional()?
             .ok_or_else(|| StoreError::NotFound(format!("fonte {source_id}")))?;
         let gen = old_gen + 1;
+        // ids da Xtream vêm do provedor e não mudam com o endereço
+        let mut history = match source.kind {
+            iptv_core::model::SourceKind::Xtream => None,
+            _ => Some(crate::rebind::Rebind::collect(&tx, source_id, old_gen)?),
+        };
         for (profile, kind, id, key) in upgrades {
             tx.execute("UPDATE favorites SET alt_key = ?1 WHERE profile_id = ?2 AND source_id = ?3 AND kind = ?4 AND item_key = ?5", params![key, profile, source_id, kind, id])?;
         }
@@ -552,9 +557,13 @@ impl Store {
         // 3) re-vincula somente quando a identidade estável tem um único candidato.
         let mut rebound = 0;
         let has_favorites: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM favorites WHERE source_id = ?1 AND alt_key IS NOT NULL)", [source_id], |r| r.get(0))?;
-        if has_favorites {
-            use iptv_core::favorites::{favorite_key, FavoriteKey};
-            let mut candidates: HashMap<FavoriteKey, Option<String>> = HashMap::new();
+        use iptv_core::favorites::{favorite_key, FavoriteKey};
+        let mut candidates: HashMap<FavoriteKey, Option<String>> = HashMap::new();
+        let mut moved: HashMap<String, String> = HashMap::new();
+        if let Some(history) = history.as_mut() {
+            history.retain_gone(catalog);
+        }
+        if has_favorites || history.as_ref().is_some_and(|h| !h.is_empty()) {
             let mut seen = HashSet::new();
             let provider = source.kind == iptv_core::model::SourceKind::Xtream;
             let names: HashMap<(CategoryKind, &str), &str> = catalog.categories.iter().map(|c| ((c.kind, c.id.as_str()), c.name.as_str())).collect();
@@ -615,6 +624,7 @@ impl Store {
                     )?;
                     rebound += changed;
                     if changed > 0 {
+                        moved.insert(key.clone(), nk.clone());
                         let setting = format!("profile.folders.{profile}");
                         let stored: Option<String> = tx.query_row("SELECT value FROM settings WHERE key = ?1", [&setting], |r| r.get(0)).optional()?;
                         if let Some(stored) = stored {
@@ -627,6 +637,11 @@ impl Store {
                     }
                 }
             }
+        }
+
+        if let Some(history) = history {
+            moved.extend(history.resolve(catalog, &candidates));
+            crate::rebind::apply(&tx, source_id, &moved)?;
         }
 
         // 4) apaga a geração antiga e publica a nova.

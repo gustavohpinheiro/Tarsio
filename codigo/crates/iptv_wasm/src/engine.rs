@@ -4,6 +4,8 @@
 //! Motor da ponte: lógica pura em Rust (sem tipos `wasm_bindgen`), testável nativamente.
 //! A casca TypeScript só chama estes métodos (via `lib.rs`) e desenha o resultado.
 
+mod rebind;
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -587,6 +589,9 @@ pub struct UserData {
     pub epg_wishlist: Vec<String>,
     pub epg_dismissed_auto: Vec<String>,
     pub epg_wishlist_seen: HashMap<String, i64>,
+    /// Episódios que mudaram de endereço e esperam a série carregar para serem religados.
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub pending_episodes: HashMap<String, rebind::EpisodeCoords>,
     /// Exclusões de listas e perfis feitas aqui ou pedidas pela conta.
     #[serde(skip_serializing_if = "account::DeletionLedger::is_empty")]
     pub account_deletions: account::DeletionLedger,
@@ -689,6 +694,10 @@ pub struct Engine {
     loading: Option<M3uLoad>,
     xtream_staging: Option<(String, Box<Engine>, u8, bool)>,
     xtream_bypass_shrink: bool,
+    /// Ids que só a casca guarda (`set_tracked_ids`).
+    tracked: HashMap<String, Option<rebind::EpisodeCoords>>,
+    /// Trocas de id ainda não entregues à casca (`take_rebound_ids`).
+    rebound: HashMap<String, String>,
     xtream_partial: Option<String>,
     source_diff: Option<SourceDiffJob>,
     recommendation_ranker: Option<iptv_core::recommendations::Ranker>,
@@ -1135,6 +1144,8 @@ impl Engine {
             loading: None,
             xtream_staging: None,
             xtream_bypass_shrink: false,
+            tracked: HashMap::new(),
+            rebound: HashMap::new(),
             xtream_partial: None,
             source_diff: None,
             recommendation_ranker: None,
@@ -1837,13 +1848,14 @@ impl Engine {
         }
         let result = json!({"live": st.n_live, "vod": st.n_vod, "series": st.series_slots.len(), "episodes": st.n_eps, "warnings": st.warnings, "epg_urls": st.epg_urls, "provider_epg_url": if st.epg_urls.is_empty() { st.provider_epg_url.as_deref() } else { None }});
         st.staging.refresh_merge_aux(&self.store, &st.source_id);
-        self.rebind_favorites(&st.source_id, &mut st.staging);
+        self.rebind_user_ids(&st.source_id, &mut st.staging);
         let versions = st.version_job.take().map_or([None, None, None], |job| job.ready);
         let old_versions = std::mem::replace(&mut *self.version_indexes.borrow_mut(), versions);
         *self.access_index.borrow_mut() = st.access_job.take().map(|job| job.index)
             .filter(|index| index.revision == self.access_revision);
         let old = std::mem::replace(&mut self.store, st.staging);
         self.retired.push(RetiredGeneration { store: old.retire(), versions: old_versions });
+        self.resolve_episodes(None);
         Ok(result)
     }
 
@@ -2010,7 +2022,7 @@ impl Engine {
             self.loading = Some(st);
             return Err("carga M3U não preparada".into());
         }
-        self.rebind_favorites(&st.source_id, &mut st.staging);
+        self.rebind_user_ids(&st.source_id, &mut st.staging);
         self.store.drop_items(&st.source_id);
         self.store.live.append(&mut st.staging.live);
         self.store.vod.append(&mut st.staging.vod);
@@ -2031,6 +2043,7 @@ impl Engine {
         }
         self.store.reindex();
         self.store.prepare_search();
+        self.resolve_episodes(None);
         Ok(json!({
             "live": st.n_live, "vod": st.n_vod, "series": n_series, "episodes": st.n_eps,
             "warnings": st.warnings, "epg_urls": st.epg_urls,
@@ -2592,7 +2605,7 @@ impl Engine {
             .xtream_staging
             .take()
             .ok_or("staging Xtream não iniciado")?;
-        self.rebind_favorites(&id, &mut stage.store);
+        self.rebind_user_ids(&id, &mut stage.store);
         self.store.drop_items(&id);
         self.store.live.append(&mut stage.store.live);
         self.store.vod.append(&mut stage.store.vod);
@@ -2651,6 +2664,7 @@ impl Engine {
         let count = episodes.len();
         self.store.episodes.insert(series_id.to_string(), episodes.into());
         self.store.epoch += 1;
+        self.resolve_episodes(Some(series_id));
         Ok(count)
     }
 
@@ -3068,9 +3082,11 @@ impl Engine {
         favorite_key(source, kind.category_kind(), provider, name, category)
     }
 
-    fn rebind_favorites(&mut self, source: &str, new: &mut Store) {
+    /// Favoritos, progresso e históricos seguem os itens para os ids do catálogo novo (ver `engine/rebind.rs`).
+    fn rebind_user_ids(&mut self, source: &str, new: &mut Store) {
         use iptv_core::favorites::FavoriteKey;
-        if self.user.favorites.is_empty() && self.user.profile_data.values().all(|p| p.favorites.is_empty()) { return; }
+        let referenced = self.user_item_ids();
+        if referenced.is_empty() && self.user.favorites.is_empty() && self.user.profile_data.values().all(|p| p.favorites.is_empty()) { return; }
         let provider_sources: HashSet<String> = self.core.snapshot().sources.iter().filter(|s| s.kind == iptv_core::model::SourceKind::Xtream).map(|s| s.id.clone()).collect();
         if new.by_id.is_empty() { new.prepare_favorite_identity_index(); }
         let old = &self.store;
@@ -3085,25 +3101,60 @@ impl Engine {
         };
         migrate(&self.user.favorites, &mut self.user.favorite_keys);
         for data in self.user.profile_data.values_mut() { migrate(&data.favorites, &mut data.favorite_keys); }
-        if self.user.favorite_keys.iter().chain(self.user.profile_data.values().flat_map(|p| p.favorite_keys.iter()))
-            .all(|(id, key)| key.source_id != source || new.by_id.contains_key(id)) { return; }
-        let wanted: HashSet<FavoriteKey> = self.user.favorite_keys.values().chain(self.user.profile_data.values().flat_map(|p| p.favorite_keys.values())).filter(|k| k.source_id == source).cloned().collect();
+        // itens do histórico que sumiram desta lista, identificados pelo catálogo que ainda está aqui
+        let gone: Vec<(String, FavoriteKey)> = referenced.iter()
+            .filter(|id| !new.by_id.contains_key(*id))
+            .filter_map(|id| Self::favorite_key_for(old, id, &provider_sources).filter(|k| k.source_id == source).map(|k| (id.clone(), k)))
+            .collect();
+        let provider = provider_sources.contains(source) || new.accounts.contains_key(source);
+        if !provider { self.remember_episodes(source, &referenced); }
+        let missing_favorite = self.user.favorite_keys.iter().chain(self.user.profile_data.values().flat_map(|p| p.favorite_keys.iter()))
+            .any(|(id, key)| key.source_id == source && !new.by_id.contains_key(id));
+        if !missing_favorite && gone.is_empty() { return; }
+        let wanted: HashSet<FavoriteKey> = self.user.favorite_keys.values().chain(self.user.profile_data.values().flat_map(|p| p.favorite_keys.values())).filter(|k| k.source_id == source).cloned()
+            .chain(gone.iter().map(|(_, k)| k.clone())).collect();
         if wanted.is_empty() { return; }
         let mut candidates: HashMap<FavoriteKey, Option<String>> = HashMap::new();
-        for id in new.by_id.keys() {
+        // nome e id do provedor primeiro: montar a chave inteira de cada um dos itens travaria a TV
+        let (mut names, mut ids) = (HashSet::new(), HashSet::new());
+        for key in &wanted {
+            match &key.identity {
+                iptv_core::favorites::FavoriteIdentity::Provider(id) => ids.insert(id.as_str()),
+                iptv_core::favorites::FavoriteIdentity::NameGroup { name, .. } => names.insert(name.as_str()),
+            };
+        }
+        let mut folded = String::new();
+        // direto nas listas (sem passar pelo índice), que é bem mais rápido com centenas de milhares de itens
+        let live = new.live.iter().map(|c| (&c.id, &c.source_id, c.name.as_str(), c.tvg_id.as_deref()));
+        let vod = new.vod.iter().map(|v| (&v.id, &v.source_id, v.title.as_str(), None));
+        let series = new.series.iter().map(|s| (&s.id, &s.source_id, s.title.as_str(), None));
+        for (id, from, name, tvg) in live.chain(vod).chain(series) {
+            if from != source { continue; }
+            let external = if provider { Some(id.as_str()) } else { tvg };
+            match external.map(str::trim).filter(|p| !p.is_empty()) {
+                Some(external) => if !ids.contains(external) { continue },
+                None => {
+                    iptv_core::epg::fold_into(name, &mut folded);
+                    if !names.contains(folded.as_str()) { continue; }
+                }
+            }
             if let Some(key) = Self::favorite_key_for(new, id, &provider_sources) {
                 if wanted.contains(&key) {
-                    candidates.entry(key).and_modify(|value| *value = None).or_insert_with(|| Some(id.clone()));
+                    candidates.entry(key).and_modify(|value| if value.as_ref() != Some(id) { *value = None }).or_insert_with(|| Some(id.clone()));
                 }
             }
         }
-        let apply = |favorites: &mut Vec<String>, keys: &mut HashMap<String, FavoriteKey>, folders: &mut iptv_core::favorites::FavoriteFolders| {
+        let mut map: HashMap<String, String> = gone.into_iter()
+            .filter_map(|(id, key)| candidates.get(&key).cloned().flatten().map(|next| (id, next)))
+            .collect();
+        let mut apply = |favorites: &mut Vec<String>, keys: &mut HashMap<String, FavoriteKey>, folders: &mut iptv_core::favorites::FavoriteFolders| {
             for id in favorites.iter_mut() {
                 let Some(key) = keys.get(id) else { continue };
                 if key.source_id != source || new.by_id.contains_key(id) { continue; }
                 if let Some(Some(next)) = candidates.get(key) {
                     let previous = std::mem::replace(id, next.clone());
                     folders.rebind(&previous, next);
+                    map.insert(previous.clone(), next.clone());
                     if let Some(key) = keys.remove(&previous) { keys.insert(next.clone(), key); }
                 }
             }
@@ -3112,6 +3163,7 @@ impl Engine {
         };
         apply(&mut self.user.favorites, &mut self.user.favorite_keys, &mut self.user.favorite_folders);
         for data in self.user.profile_data.values_mut() { apply(&mut data.favorites, &mut data.favorite_keys, &mut data.favorite_folders); }
+        self.apply_rebound(map);
     }
 
     /// Resumo compacto de um item (usado em páginas, busca, favoritos e "continuar").
