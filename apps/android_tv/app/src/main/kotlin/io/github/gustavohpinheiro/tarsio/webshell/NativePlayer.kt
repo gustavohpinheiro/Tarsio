@@ -125,6 +125,11 @@ class NativePlayer(
     }
 
     private val listener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            // sem isto a tela apaga (ou o protetor de tela entra) no meio do vídeo
+            surface.keepScreenOn = isPlaying
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
             val p = player ?: return
             when (playbackState) {
@@ -503,6 +508,7 @@ class NativePlayer(
             it.removeListener(listener)
             it.release()
         }
+        surface.keepScreenOn = false
         player = null
         effectsOn = false
         audioProcessor = null
