@@ -114,7 +114,9 @@ class NativePlayer(
     }
 
     private fun emitEvent(type: String, body: String) {
-        emit("{\"t\":\"$type\",\"g\":$generation,$body}")
+        val json = "{\"t\":\"$type\",\"g\":$generation,$body}"
+        // o gravador avisa pela thread de carga do ExoPlayer, e a WebView só aceita a principal
+        deliverOnMain(Looper.myLooper() == Looper.getMainLooper(), { main.post(it) }) { emit(json) }
     }
 
     private fun state(v: String) {
@@ -125,6 +127,11 @@ class NativePlayer(
     }
 
     private val listener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            // sem isto a tela apaga (ou o protetor de tela entra) no meio do vídeo
+            surface.keepScreenOn = isPlaying
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
             val p = player ?: return
             when (playbackState) {
@@ -506,6 +513,7 @@ class NativePlayer(
         }
         connections?.close()
         connections = null
+        surface.keepScreenOn = false
         player = null
         effectsOn = false
         audioProcessor = null

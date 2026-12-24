@@ -64,6 +64,11 @@ export interface LoaderDeps {
   onBootBytes?: (done: number, total: number) => void;
   /** IDs pessoais mantidos pela casca (retomadas e canais recentes de todos os perfis). */
   homeIds?: () => string[];
+  /** O que a casca guarda por id (`[id, série, temporada, número]`): segue os itens se a lista mudar os ids. */
+  trackedIds?: () => [string, string, number, number][];
+  /** As identidades anotadas antes de atualizar precisam ser gravadas. */
+  saveUser?: () => void;
+  onRebound?: (map: Record<string, string>) => void;
   onHomeReady?: () => void;
   onDetailsReady?: () => void;
   onEpgUrls?: (urls: string[], sourceId: string) => void;
@@ -115,13 +120,18 @@ function raceAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 /** One list update. Its network phase can be stopped so that a video gets the only connection to the provider. */
 interface ListDownload {
   stop: AbortController;
+  id: string;
+  /** `revisions` of the list when this update began. */
+  revision: number;
+  /** Password read when this update began: a later one belongs to the edited list. */
+  pass?: string;
   /** Nothing else will be requested: whatever is left is local work and is not interrupted. */
   done: boolean;
   worker?: WorkerRpc;
   /** Settles when the Worker that downloads this list has let go. */
   released?: Promise<void>;
 }
-const newDownload = (): ListDownload => ({ stop: new AbortController(), done: false });
+const newDownload = (id: string, revision = 0): ListDownload => ({ stop: new AbortController(), id, revision, done: false });
 /** How long the video waits for a Worker to confirm it stopped downloading before the Worker is terminated. */
 const WORKER_STOP_MS = 1000;
 
@@ -131,6 +141,8 @@ export class SourceLoader {
   /** Versão de cada chave de blob gravada na sessão (a migração não sobrescreve dados novos). */
   private gen = new Map<string, number>();
   private removed = new Map<string, number>();
+  /** How many times each list was edited while being updated. */
+  private revisions = new Map<string, number>();
   private parsedGeneration = new Map<string, number>();
   private pendingParsed = new Set<string>();
   private parsedWrites = new Map<string, Promise<boolean>>();
@@ -190,6 +202,19 @@ export class SourceLoader {
       workers.push(Promise.race([released, deadline]).then(() => clearTimeout(timer)));
     }
     return workers.length ? Promise.all(workers).then(() => undefined) : undefined;
+  }
+
+  /**
+   * The list was edited while it updates: its requests stop now and nothing of it is published any more.
+   * The update ends with `source_changed` (or `maintenance_deferred`).
+   */
+  supersede(sourceId: string): void {
+    this.revisions.set(sourceId, (this.revisions.get(sourceId) ?? 0) + 1);
+    for (const download of this.downloads) if (download.id === sourceId) download.stop.abort();
+  }
+
+  private superseded(download: ListDownload): boolean {
+    return (this.revisions.get(download.id) ?? 0) !== download.revision;
   }
 
   /** Compara em lotes pequenos e cede o navegador antes de continuar. */
@@ -681,10 +706,10 @@ export class SourceLoader {
         checkRead();
         if ((this.parsedGeneration.get(s.id) ?? 0) !== gen || this.d.sourceExists?.(s.id) === false) throw new Error('geração alterada');
         if (expectedEpoch !== undefined && raw.parsed_cache_epoch?.() !== expectedEpoch) throw new Error('catálogo alterado');
-        timeSync('cache.parsed.commit', () => raw.parsed_cache_commit_indexed!());
+        timeSync('cache.parsed.commit', () => this.publishCatalog(() => raw.parsed_cache_commit_indexed!()));
         recordTiming('cache.index', performance.now() - indexStart);
         try { await this.cleanupRetired(); } catch { /* catálogo já publicado */ }
-      } else raw.parsed_cache_commit();
+      } else this.publishCatalog(() => raw.parsed_cache_commit!());
       const latest = raw.parsed_cache_template && raw.parsed_cache_page_compact && raw.parsed_cache_push_compact ? raw.parsed_cache_page_light && raw.parsed_cache_plot_page && raw.parsed_cache_push_plots ? 7 : 6 : 5;
       if (m.version < latest) this.pendingParsed.add(s.id);
       this.episodeIndexes.delete(s.id);
@@ -916,6 +941,8 @@ export class SourceLoader {
     } finally { this.detailsRequested = false; this.episodesRequested = false; this.d.core.raw.cache_home_clear?.(); release(); this.cacheLoading = null; recordTiming('cache.restore', performance.now() - timingStart); }
     for (const [source, cache] of this.lazyEpisodes) void this.episodeIndex(source, cache).catch(() => undefined);
     this.prefetchHomeEpisodes();
+    // o app pode ter fechado entre a gravação da lista nova e a adoção dela
+    void this.followReboundIds().catch(() => undefined);
   }
 
   async persistPendingParsed(sources: SourceRecord[]): Promise<void> {
@@ -1070,7 +1097,7 @@ export class SourceLoader {
   /** Texto puro em blocos, preservando a geração anterior até a publicação. */
   private async finishCachedM3u(): Promise<string> {
     const raw = this.d.core.raw;
-    if (!raw.load_m3u_prepare || !raw.load_m3u_commit || !raw.parsed_cache_index_begin || !raw.parsed_cache_index_step || !raw.parsed_cache_commit_indexed) return raw.load_m3u_end();
+    if (!raw.load_m3u_prepare || !raw.load_m3u_commit || !raw.parsed_cache_index_begin || !raw.parsed_cache_index_step || !raw.parsed_cache_commit_indexed) return this.publishCatalog(() => raw.load_m3u_end());
     raw.load_m3u_prepare();
     return this.commitPreparedM3u();
   }
@@ -1078,8 +1105,8 @@ export class SourceLoader {
   private async commitPreparedM3u(check: () => void = () => this.checkCancelled(), waitIdle = false): Promise<string> {
     const raw = this.d.core.raw;
     if (!raw.load_m3u_commit) throw new Error('núcleo sem commit M3U');
-    if (!raw.parsed_cache_index_begin || !raw.parsed_cache_index_step || !raw.parsed_cache_commit_indexed) return raw.load_m3u_commit();
-    if (!raw.parsed_cache_index_begin()) return raw.load_m3u_commit();
+    if (!raw.parsed_cache_index_begin || !raw.parsed_cache_index_step || !raw.parsed_cache_commit_indexed) return this.publishCatalog(() => raw.load_m3u_commit!());
+    if (!raw.parsed_cache_index_begin()) return this.publishCatalog(() => raw.load_m3u_commit!());
     let done = false;
     while (!done) {
       if (waitIdle) await this.waitUntilIdle();
@@ -1090,7 +1117,7 @@ export class SourceLoader {
     }
     if (waitIdle) await this.waitUntilIdle();
     check();
-    const result = raw.parsed_cache_commit_indexed();
+    const result = this.publishCatalog(() => raw.parsed_cache_commit_indexed!());
     try { await this.cleanupRetired(waitIdle); await tick(); } catch { /* catálogo já publicado */ }
     return result;
   }
@@ -1188,8 +1215,11 @@ export class SourceLoader {
     return /^https?:\/\//i.test(s.url) ? applyAltServer(s.url, this.alt(s)) : null;
   }
 
-  private account(s: SourceRecord): { base: string; user: string; pass: string } {
-    const pass = s.secret_ref ? (this.secrets()[s.secret_ref] ?? '') : '';
+  private passwordOf(s: SourceRecord): string {
+    return s.secret_ref ? (this.secrets()[s.secret_ref] ?? '') : '';
+  }
+
+  private account(s: SourceRecord, pass = this.passwordOf(s)): { base: string; user: string; pass: string } {
     return { base: applyAltServer(s.url.replace(/\/+$/, ''), this.alt(s)), user: s.username ?? '', pass };
   }
 
@@ -1211,7 +1241,7 @@ export class SourceLoader {
     finally { download.worker = undefined; download.released = undefined; this.backgroundPreparing.delete(source.id); release(); }
   }
 
-  private async prepareInWorker(source: SourceRecord, manual: boolean, checkCurrent: () => void, download: ListDownload = newDownload()): Promise<{ live: number; vod: number; series: number } | null> {
+  private async prepareInWorker(source: SourceRecord, manual: boolean, checkCurrent: () => void, download: ListDownload = newDownload(source.id)): Promise<{ live: number; vod: number; series: number } | null> {
     await this.waitUntilIdle(undefined, download);
     const pendingWrite = this.pendingParsed.delete(source.id);
     await this.parsedWrites.get(source.id);
@@ -1380,7 +1410,7 @@ export class SourceLoader {
     } catch (error) {
       cancel.abort();
       if (earlyAdoption) await earlyAdoption;
-      if (earlyPublished && this.d.sourceExists?.(source.id) !== false) {
+      if (earlyPublished && this.d.sourceExists?.(source.id) !== false && !this.superseded(download)) {
         this.earlyRecoveryNeeded.add(source.id);
         const recovery = this.retryEarlyCatalog(source);
         void recovery.then(() => resolveEpisodes?.(), retryError => rejectEpisodes?.(retryError));
@@ -1472,30 +1502,86 @@ export class SourceLoader {
 
   /** Baixa/lê a fonte, atualiza o núcleo e (se houver) o EPG. */
   async refresh(source: SourceRecord, manual = true): Promise<{ live: number; vod: number; series: number }> {
-    return this.counted(() => this.refreshWithFallback(source, manual));
+    return this.counted(async () => {
+      // Antes de qualquer espera: uma edição daqui em diante interrompe esta tentativa, e a senha é a do registro.
+      const download = newDownload(source.id, this.revisions.get(source.id) ?? 0);
+      download.pass = this.passwordOf(source);
+      // A file chosen by the user is read from storage: there is no connection to stop.
+      download.done = source.kind === 'm3u_file';
+      this.downloads.add(download);
+      try {
+        await this.rememberIdentities(download);
+        return await this.refreshWithFallback(source, manual, download);
+      } catch (e) {
+        if (this.superseded(download)) throw new Error('source_changed');
+        throw e;
+      } finally {
+        this.downloads.delete(download);
+        // filmes e canais seguem mesmo que o resto da atualização falhe; episódios, depois, sem segurar quem chamou
+        this.deliverRebound();
+        void this.followReboundIds().catch(() => undefined);
+      }
+    });
+  }
+
+  private pushTrackedIds(): void {
+    this.d.core.raw.set_tracked_ids?.(JSON.stringify(this.d.trackedIds?.() ?? []));
+  }
+
+  /** Antes de baixar: anota quem é cada item com histórico, para religar mesmo que o app feche no meio. */
+  private async rememberIdentities(download: ListDownload): Promise<void> {
+    const raw = this.d.core.raw;
+    this.pushTrackedIds();
+    await this.loadSeries(raw.history_series?.() ?? '[]', download);
+    if (this.superseded(download)) throw new Error('source_changed');
+    if (raw.remember_identities?.()) this.d.saveUser?.();
+  }
+
+  /** Episódios guardados neste aparelho (M3U não consulta o provedor), e só com a TV sem vídeo nem gravação. */
+  private async loadSeries(json: string, download?: ListDownload): Promise<void> {
+    for (const series of JSON.parse(json) as string[]) {
+      await this.waitUntilIdle(undefined, download);
+      // o que não carregar agora é religado quando a série for aberta
+      try { await this.ensureSeriesInfo(series, undefined, true); } catch { /* sem os episódios agora */ }
+    }
+  }
+
+  private deliverRebound(): void {
+    const map = JSON.parse(this.d.core.raw.take_rebound_ids?.() || '{}') as Record<string, string>;
+    if (Object.keys(map).length) this.d.onRebound?.(map);
+  }
+
+  /** Publica um catálogo: o que a casca guarda vai junto antes, e os ids trocados voltam em seguida. */
+  private publishCatalog<T>(commit: () => T): T {
+    this.pushTrackedIds();
+    const result = commit();
+    this.deliverRebound();
+    return result;
+  }
+
+  /** Depois da troca do catálogo: carrega só as séries com episódio a religar e entrega os ids trocados. */
+  private async followReboundIds(): Promise<void> {
+    this.deliverRebound();
+    await this.loadSeries(this.d.core.raw.pending_episode_series?.() ?? '[]');
+    this.deliverRebound();
   }
 
   /** Fontes cujo servidor alternativo foi ignorado nesta tentativa (cai para o principal, em sequência). */
   private altBypass = new Set<string>();
 
   /** Tenta o alternativo; se falhar (e não foi cancelamento/remoção), tenta o principal depois, nunca em paralelo. */
-  private async refreshWithFallback(source: SourceRecord, manual: boolean): Promise<{ live: number; vod: number; series: number }> {
-    const download = newDownload();
-    // A file chosen by the user is read from storage: there is no connection to stop.
-    download.done = source.kind === 'm3u_file';
-    this.downloads.add(download);
-    try {
+  private async refreshWithFallback(source: SourceRecord, manual: boolean, download: ListDownload): Promise<{ live: number; vod: number; series: number }> {
+    try { return await this.refreshCatalog(source, manual, download); }
+    catch (e) {
+      if (this.superseded(download)) throw new Error('source_changed');
+      const stop = this.d.isCancelled?.() || (e instanceof Error && (e.message === 'source_removed' || e.message === 'maintenance_deferred' || e.name === 'AbortError'));
+      if (stop || !this.alt(source) || this.altBypass.has(source.id)) throw e;
+      this.altBypass.add(source.id);
+      // The first server may have delivered its whole answer: this attempt connects again.
+      download.done = false;
       try { return await this.refreshCatalog(source, manual, download); }
-      catch (e) {
-        const stop = this.d.isCancelled?.() || (e instanceof Error && (e.message === 'source_removed' || e.message === 'maintenance_deferred' || e.name === 'AbortError'));
-        if (stop || !this.alt(source) || this.altBypass.has(source.id)) throw e;
-        this.altBypass.add(source.id);
-        // The first server may have delivered its whole answer: this attempt connects again.
-        download.done = false;
-        try { return await this.refreshCatalog(source, manual, download); }
-        finally { this.altBypass.delete(source.id); }
-      }
-    } finally { this.downloads.delete(download); }
+      finally { this.altBypass.delete(source.id); }
+    }
   }
 
   private async refreshCatalog(source: SourceRecord, manual: boolean, download: ListDownload): Promise<{ live: number; vod: number; series: number }> {
@@ -1505,6 +1591,7 @@ export class SourceLoader {
     const checkCurrent = () => {
       this.checkCancelled();
       if ((this.removed.get(source.id) ?? 0) !== generation || this.d.sourceExists?.(source.id) === false) throw new Error('source_removed');
+      if (this.superseded(download)) throw new Error('source_changed');
     };
     checkCurrent();
     this.records.set(source.id, source);
@@ -1737,6 +1824,11 @@ export class SourceLoader {
       }
       for (const key of pendingNews) void this.d.blobs.delete(key);
       this.d.core.raw.abort_source_staging?.();
+      // Edited meanwhile: not a failure either, the new record is fetched next.
+      if (this.superseded(download)) {
+        this.status({ phase: 'idle', sourceId: id, message: source.name });
+        throw new Error('source_changed');
+      }
       // Stopped for a video: nothing failed, the whole update runs again later.
       const interrupted = !(e instanceof Error && e.message === 'source_removed')
         && ((download.stop.signal.aborted && !download.done) || (e instanceof Error && e.message === 'maintenance_deferred'));
@@ -1773,12 +1865,12 @@ export class SourceLoader {
     return count;
   }
 
-  private async refreshXtream(s: SourceRecord, ua?: string, manual = true, checkCurrent: () => void = () => undefined, download: ListDownload = newDownload()) {
+  private async refreshXtream(s: SourceRecord, ua?: string, manual = true, checkCurrent: () => void = () => undefined, download: ListDownload = newDownload(s.id)) {
     const idle = () => this.waitUntilIdle(undefined, download);
     const signal = this.d.cancelSignal?.() ?? download.stop.signal;
+    const acc = this.account(s, download.pass);
     await idle();
     checkCurrent();
-    const acc = this.account(s);
     const url = (action: string | null, extra: Record<string, string> = {}) =>
       this.d.core.xtreamUrl(acc.base, acc.user, acc.pass, action, extra);
     this.status({ phase: 'download', sourceId: s.id, message: s.name });
@@ -2241,6 +2333,7 @@ export class SourceLoader {
           }
           if (this.lazyEpisodes.get(sourceId) !== cache || (this.parsedGeneration.get(sourceId) ?? 0) !== cache.generation || await this.playlistGeneration(sourceId) !== cache.playlistGeneration) throw new Error('fonte alterada');
           this.d.core.raw.load_cached_series_episodes(seriesId, JSON.stringify(pages), cache.template);
+          this.deliverRebound();
           return;
         } catch (error) {
           if (attempt || this.lazyEpisodes.get(sourceId) !== cache || (error instanceof Error && error.message !== 'página de episódios ausente') || await this.playlistGeneration(sourceId) !== cache.playlistGeneration) throw error;

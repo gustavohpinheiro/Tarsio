@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 gustavohpinheiro
 
+import { setImageUrlRewriter } from '../src/ui/img';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
 import { DEFAULT_PREFS, MemoryKV, Store, importPlayerPrefs, loadPrefs, shouldShowPlayerClock, type Prefs } from '../src/core/storage';
@@ -262,6 +263,8 @@ describe('voltar de minimizado: último quadro e cartão de pausa', () => {
     expect(pb.suspended?.frameReady).toBe(false);
 
     // 3. Tela mostra capa até haver indício de quadro (time após seek), e só então revela plano transparente
+    // o casco fino troca http(s) pela rota nativa: a capa da pausa também passa por ela
+    setImageUrlRewriter((u) => (u.startsWith('http:') ? '/__proxy?url=' + u : u));
     const modal = new ModalHost(new FakeElement() as unknown as HTMLElement);
     const screen = new PlayerScreen({
       playback: pb, modal, dispatch: vi.fn(), prefs: () => ({ ...DEFAULT_PREFS }),
@@ -274,7 +277,8 @@ describe('voltar de minimizado: último quadro e cartão de pausa', () => {
     const thumb = (screen.el as unknown as FakeElement).querySelector('.player-pause-thumb')!;
     expect(card.style.display).toBe('flex');
     expect(card.classList.contains('has-video-plane')).toBe(false);
-    expect(bg.attributes.src).toBe('http://example.invalid/poster.jpg');
+    expect(bg.attributes.src).toBe('/__proxy?url=http://example.invalid/poster.jpg');
+    setImageUrlRewriter(null);
     expect((screen.el as unknown as FakeElement).querySelector('.player-pause-title')!.textContent).toBe('Filme Teste');
     expect((screen.el as unknown as FakeElement).querySelector('.player-pause-meta')!.textContent).toContain('2:05');
 

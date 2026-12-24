@@ -87,6 +87,9 @@ const GUARDED_METHODS: &[&str] = &[
     "remove_profile",
     "set_profile_avatar",
     "set_anonymous",
+    "set_source_enabled",
+    "use_only_source",
+    "enable_all_sources",
     "verify_current_profile_access",
     "verify_main_profile_pin",
     "cloud_backup_generate",
@@ -1568,8 +1571,23 @@ impl Engine {
             "stamp_undated_votes" => b(false),
             "has_pin" => b(self.rt.read(|st| st.has_pin()).map_err(|e| e.to_string())?),
             "source_enabled" => b(self.source_enabled(arg_str(a, 0)).map_err(|e| e.to_string())?),
+            // Ajustes › Listas lê isto como JSON: sem resposta a seção inteira não abre
+            "source_counts" => {
+                let c = self.source_stats(arg_str(a, 0)).map_err(|e| e.to_string())?;
+                s(json!({"live": c.channels, "vod": c.movies, "series": c.series}).to_string())
+            }
             "set_source_enabled" => {
                 self.set_source_enabled(arg_str(a, 0), arg_bool(a, 1)).map_err(|e| e.to_string())?;
+                self.forget_web_caches();
+                undef()
+            }
+            "use_only_source" => {
+                self.use_only_source(arg_str(a, 0)).map_err(|e| e.to_string())?;
+                self.forget_web_caches();
+                undef()
+            }
+            "enable_all_sources" => {
+                self.enable_all_sources().map_err(|e| e.to_string())?;
                 self.forget_web_caches();
                 undef()
             }
@@ -2238,6 +2256,18 @@ impl Engine {
                 let val = arg_str(a, 1);
                 let opt = (!val.trim().is_empty()).then_some(val);
                 self.set_alt_server(src, opt).map_err(|e| e.to_string())?;
+                undef()
+            }
+
+            "set_tracked_ids" => {
+                let tracked: Vec<(String, String, u32, u32)> = serde_json::from_str(&arg_str(a, 0)).map_err(|e| e.to_string())?;
+                let ids: Vec<String> = tracked.into_iter().map(|item| item.0).collect();
+                self.rt.write(|st| st.set_tracked_ids(&ids)).map_err(|e| e.to_string())?;
+                undef()
+            }
+            "take_rebound_ids" => s(self.rt.read(|st| st.pending_rebound_ids()).map_err(|e| e.to_string())?),
+            "ack_rebound_ids" => {
+                self.rt.write(|st| st.ack_rebound_ids(&arg_str(a, 0))).map_err(|e| e.to_string())?;
                 undef()
             }
 

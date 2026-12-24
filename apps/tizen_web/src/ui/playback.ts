@@ -29,6 +29,7 @@ import {
 import { FULLSCREEN, type AspectMode, type PlayerAdapter, type PlayerState, type Rect, type TrackInfo } from '../player/adapter';
 import type { Item, PlayRequest } from '../types';
 import { tr } from './strings';
+import { profile } from './perfstate';
 
 export interface PlaybackDeps {
   core: Core;
@@ -127,6 +128,7 @@ export class PlaybackController implements PlayerPort {
   currentUrl: string | null = null;
   live = true;
   private lastSaveMs = 0;
+  private lastRect: Rect | null = null;
   private listeners: (() => void)[] = [];
   private subtitleListeners: ((cue: SubtitleCue) => void)[] = [];
   private finishedListeners: ((e: ResumeEntry) => void)[] = [];
@@ -536,10 +538,13 @@ export class PlaybackController implements PlayerPort {
     const isEp = it.kind === 'episode' || id.startsWith('ep:');
     const meta: ResumeMeta = { id, kind: isEp ? 'episode' : 'vod', name: it.name, img: it.cover || it.logo || null };
     if (isEp) {
-      meta.series = it.series;
+      // o item do episódio traz em `series` o id da série, não o nome
+      const sid = it.series && this.d.core.item(it.series) ? it.series
+        : seriesIdOfEpisode(id, (x) => this.d.core.item(x) !== null) ?? undefined;
+      meta.series = (sid ? this.d.core.item(sid)?.name : undefined) ?? undefined;
       meta.season = it.season;
       meta.number = it.number;
-      meta.seriesId = seriesIdOfEpisode(id, (sid) => this.d.core.item(sid) !== null) ?? undefined;
+      meta.seriesId = sid;
     }
     return meta;
   }
@@ -693,7 +698,7 @@ export class PlaybackController implements PlayerPort {
     const held = this.d.beforeStream?.();
     if (held) { await held; if (generation !== this.openGeneration) return; }
     this.d.onVideoVisibilityChanged?.(true);
-    this.d.adapter.setRect(this.d.toScreen(a.rect));
+    this.place(a.rect);
     this.d.adapter.setAspect(this.aspect);
     this.applyVideoFilter();
     if (this.d.audio) this.d.adapter.setAudio?.(this.d.audio());
@@ -761,7 +766,7 @@ export class PlaybackController implements PlayerPort {
     this.lastOpen = null;
     this.errorHandled = false;
     this.d.onVideoVisibilityChanged?.(true);
-    this.d.adapter.setRect(this.d.toScreen(FULLSCREEN));
+    this.place(FULLSCREEN);
     this.d.adapter.setAspect(this.aspect);
     this.applyVideoFilter();
     if (this.d.audio) this.d.adapter.setAudio?.(this.d.audio());
@@ -817,7 +822,7 @@ export class PlaybackController implements PlayerPort {
         this.d.onBeforeOpen?.(id, true);
         this.d.onOpenLive?.(id);
       }
-      this.d.adapter.setRect(this.d.toScreen(FULLSCREEN));
+      this.place(FULLSCREEN);
       this.notify();
       return;
     }
@@ -875,7 +880,8 @@ export class PlaybackController implements PlayerPort {
   stop(_session: number): void {
     this.saveProgress(true);
     const snap = this.d.core.snapshot();
-    if (snap.screen === 'live' && snap.settings.preview && this.live && !this.catchup && this.lastOpen && this.state !== 'error' && !this.reconnecting) {
+    // sem caixa de prévia (modo economia) o vídeo ficaria atrás do Ao vivo, segurando a conexão
+    if (snap.screen === 'live' && snap.settings.preview && profile().livePreview && this.live && !this.catchup && this.lastOpen && this.state !== 'error' && !this.reconnecting) {
       this.lastOpen.preview = true;
       return;
     }
@@ -942,7 +948,7 @@ export class PlaybackController implements PlayerPort {
     }
     if (this.currentUrl === req.url && this.state !== 'error') {
       if (this.lastOpen) this.lastOpen.preview = true;
-      this.d.adapter.setRect(this.d.toScreen(rect));
+      this.place(rect);
       return;
     }
     this.catchup = false;
@@ -1063,6 +1069,16 @@ export class PlaybackController implements PlayerPort {
   }
 
   setRect(r: Rect): void {
+    this.place(r);
+  }
+
+  /** O palco mudou de escala (giro, janela): o vídeo nativo não acompanha o CSS, repõe o retângulo. */
+  refitRect(): void {
+    if (this.currentId && this.lastRect) this.d.adapter.setRect(this.d.toScreen(this.lastRect));
+  }
+
+  private place(r: Rect): void {
+    this.lastRect = r;
     this.d.adapter.setRect(this.d.toScreen(r));
   }
 

@@ -489,7 +489,16 @@ impl Runtime {
                 }
             }
         }
+        if let Action::AddSource(source) = &action { self.forget_stale_alt_server(source); }
         self.inner.dispatch(action);
+    }
+
+    /// Antes de usar a fonte alterada: o alternativo do servidor ou usuário anterior não pode receber a senha nova.
+    fn forget_stale_alt_server(&self, source: &Source) {
+        let owner = |s: &Source| iptv_core::altserver::owner(&s.url, s.username.as_deref());
+        if self.snapshot().sources.iter().any(|old| old.id == source.id && owner(old) != owner(source)) {
+            let _ = self.set_alt_server(&source.id, None);
+        }
     }
 
     /// Valida a troca de perfil (existência e PIN) sem invalidar tickets; devolve o perfil atual.

@@ -3,6 +3,7 @@
 
 /** Executor de efeitos: realiza no mundo real o que o núcleo Rust pediu e devolve o resultado como ação. */
 
+import { reconcileAlt, type AltPrefs } from './altserver';
 import type { Core } from './engine';
 import type { SourceLoader } from './sources';
 import type { Store } from './storage';
@@ -19,7 +20,7 @@ export interface PlayerPort {
 export interface ExecutorDeps {
   core: Core;
   store: Store;
-  loader: Pick<SourceLoader, 'refresh' | 'forget'>;
+  loader: Pick<SourceLoader, 'refresh' | 'forget'> & Partial<Pick<SourceLoader, 'supersede'>>;
   player: PlayerPort;
   /** Chamado após qualquer mudança que a UI deva redesenhar. */
   onChange: () => void;
@@ -33,8 +34,8 @@ export interface ExecutorDeps {
 }
 
 export class EffectExecutor {
-  /** Fontes em atualização (evita duplicar pedidos). */
-  private inflight = new Set<string>();
+  /** Fontes em atualização (evita duplicar pedidos). `signature` só existe depois que o pedido começa. */
+  private inflight = new Map<string, { source: SourceRecord; manual: boolean; signature?: string; again?: boolean }>();
   private readonly announced = new Set<string>();
   private serial: Promise<void> = Promise.resolve();
 
@@ -51,6 +52,7 @@ export class EffectExecutor {
         this.d.store.save('settings', e.settings);
         break;
       case 'persist_sources':
+        this.forgetStaleAlt(e.sources);
         this.d.store.save('sources', e.sources);
         break;
       case 'persist_profile':
@@ -82,6 +84,19 @@ export class EffectExecutor {
     }
   }
 
+  /** Antes de a lista nova ser usada: o alternativo do servidor ou usuário anterior sai das preferências. */
+  private forgetStaleAlt(sources: SourceRecord[]): void {
+    const prefs = this.d.store.load<Record<string, unknown> & AltPrefs>('prefs', {});
+    const kept = reconcileAlt(prefs, sources, this.d.store.load<SourceRecord[]>('sources', []));
+    if (kept) this.d.store.save('prefs', { ...prefs, ...kept });
+  }
+
+  /** O que, se mudar, invalida um pedido em curso. */
+  private signature(s: SourceRecord): string {
+    const pass = s.secret_ref ? (this.d.store.load<Record<string, string>>('secrets', {})[s.secret_ref] ?? '') : '';
+    return JSON.stringify([s.kind, s.url, s.username, s.secret_ref, s.user_agent, pass]);
+  }
+
   private recordFor(id: string, sources: { id: string }[]): SourceRecord | null {
     const saved = this.d.store.load<SourceRecord[]>('sources', []);
     const rec = saved.find((s) => s.id === id);
@@ -92,16 +107,31 @@ export class EffectExecutor {
 
   /** Atualiza uma fonte; falhas viram aviso do núcleo (`source_fetch_failed`). */
   fetchSource(source: SourceRecord, manual = true): Promise<void> {
-    if (this.inflight.has(source.id)) return Promise.resolve();
+    const running = this.inflight.get(source.id);
+    if (running) {
+      if (running.signature !== undefined && running.signature !== this.signature(source)) {
+        // a lista mudou com o pedido em curso: ele para e a nova é buscada em seguida, uma vez
+        running.again = true;
+        this.d.loader.supersede?.(source.id);
+      }
+      // o pedido ainda na fila já sai com o registro mais novo
+      running.source = source;
+      running.manual = manual;
+      return Promise.resolve();
+    }
     // lista desligada não atualiza nem fala com o provedor (o catálogo guardado fica intacto)
     if (!isListEnabled(this.d.core.raw, source.id)) return Promise.resolve();
-    this.inflight.add(source.id);
+    const job: { source: SourceRecord; manual: boolean; signature?: string; again?: boolean } = { source, manual };
+    this.inflight.set(source.id, job);
     this.d.onSourceTask?.(source, 'queued');
     const run = async () => {
       try {
         while (this.d.core.snapshot().screen === 'player') {
           await new Promise<void>((resolve) => setTimeout(resolve, 1000));
         }
+        source = job.source;
+        manual = job.manual;
+        job.signature = this.signature(source);
         this.d.onSourceTask?.(source, 'running');
         const attempts = this.d.store.load<Record<string, { last: number; failures: number }>>('source_attempts', {});
         attempts[source.id] = { last: Date.now(), failures: (attempts[source.id]?.failures ?? 0) + 1 };
@@ -112,6 +142,11 @@ export class EffectExecutor {
         success[source.id] = { last: success[source.id]?.last ?? Date.now(), failures: 0 };
         this.d.store.save('source_attempts', success);
       } catch (err) {
+        if (job.again) {
+          const attempts = this.d.store.load<Record<string, { last: number; failures: number }>>('source_attempts', {});
+          delete attempts[source.id]; this.d.store.save('source_attempts', attempts);
+          return;
+        }
         if (err instanceof Error && err.message === 'maintenance_deferred') {
           const attempts = this.d.store.load<Record<string, { last: number; failures: number }>>('source_attempts', {});
           delete attempts[source.id]; this.d.store.save('source_attempts', attempts);
@@ -133,6 +168,7 @@ export class EffectExecutor {
         this.inflight.delete(source.id);
         this.d.onSourceTask?.(source, 'done');
         this.d.onChange();
+        if (job.again) void this.fetchSource(job.source, job.manual);
       }
     };
     this.serial = this.serial.then(run, run);

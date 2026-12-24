@@ -642,7 +642,6 @@ const S: Record<string, Row> = {
   'player.rew': ['−10 s', '−10 s', '−10 s'],
   'player.fwd': ['+10 s', '+10 s', '+10 s'],
   'player.options': ['Faixas', 'Tracks', 'Pistas'],
-  'player.back': ['← Voltar', '← Back', '← Volver'],
   'diagnosis.unknown': ['Não foi possível acessar a lista. Confira os dados e tente novamente; se persistir, consulte o provedor.', 'Could not access the playlist. Check its details and retry; if it continues, contact the provider.', 'No se pudo acceder a la lista. Comprueba los datos e inténtalo de nuevo; si persiste, consulta al proveedor.'],
   'diagnosis.offline': ['Este aparelho está sem conexão. Verifique a rede e tente de novo.', 'This device is offline. Check its network and try again.', 'Este dispositivo está sin conexión. Comprueba la red y vuelve a intentarlo.'],
   'diagnosis.dns': ['Não foi possível localizar o servidor. Confira o endereço e o DNS da rede.', 'The server address could not be resolved. Check the address and network DNS.', 'No se pudo encontrar el servidor. Comprueba la dirección y el DNS de la red.'],
@@ -869,6 +868,9 @@ const S: Record<string, Row> = {
   'rec.notice_accepted': ['Aceito', 'Accepted', 'Aceptado'],
   'rec.notice_not_accepted': ['Não aceito', 'Not accepted', 'No aceptado'],
   'rec.storage': ['Armazenamento', 'Storage', 'Almacenamiento'],
+  'rec.storage_internal': ['Armazenamento interno', 'Internal storage', 'Almacenamiento interno'],
+  'rec.storage_shared': ['Armazenamento compartilhado', 'Shared storage', 'Almacenamiento compartido'],
+  'rec.storage_card': ['USB / Cartão ({0})', 'USB / Card ({0})', 'USB / Tarjeta ({0})'],
   'rec.storage_free': ['{0} livres', '{0} free', '{0} libres'],
   'rec.storage_none': ['Sem armazenamento disponível', 'No storage available', 'Sin almacenamiento disponible'],
   'rec.limit': ['Limite de espaço para gravações', 'Recording space limit', 'Límite de espacio para grabaciones'],
@@ -983,6 +985,8 @@ const S: Record<string, Row> = {
   'account.arriving': ['Conteúdo preparado para esta TV. Listas que vão chegar: {0}. Perfis: {1}.', 'Content prepared for this TV. Playlists arriving: {0}. Profiles: {1}.', 'Contenido preparado para esta TV. Listas que llegarán: {0}. Perfiles: {1}.'],
   'account.register_new': ['Cadastrar como novo aparelho', 'Register as a new device', 'Registrar como aparato nuevo'],
   'set.url_hidden_lost': ['O endereço guardado tem senha ou token que não aparecem aqui. Salvar o endereço digitado os apaga. Salvar assim mesmo?', 'The stored address has a password or token that is not shown here. Saving the typed address removes them. Save anyway?', 'La dirección guardada tiene una contraseña o un token que no se muestran aquí. Guardar la dirección escrita los borra. ¿Guardar de todos modos?'],
+  'set.alt_removed': ['Lista salva. O servidor alternativo era do endereço ou usuário anterior e foi removido.', 'Playlist saved. The alternative server belonged to the previous address or user and was removed.', 'Lista guardada. El servidor alternativo era de la dirección o del usuario anterior y se eliminó.'],
+  'error.storage_full': ['Sem espaço neste aparelho para guardar seus dados.', 'No space left on this device to save your data.', 'No queda espacio en este dispositivo para guardar tus datos.'],
   'account.not_saved': ['A conta foi criada, mas a sessão não foi guardada neste aparelho. Anote o código e entre com a mesma senha.', 'The account was created, but the session was not saved on this device. Write down the code and sign in with the same password.', 'La cuenta se creó, pero la sesión no se guardó en este aparato. Anota el código e inicia sesión con la misma contraseña.'],
   'account.del_intro': ['Serão apagados desta TV: {0}.', 'Will be deleted from this TV: {0}.', 'Se eliminarán de esta TV: {0}.'],
   'account.del_source': ['lista {0}', 'playlist {0}', 'lista {0}'],
@@ -1254,6 +1258,18 @@ export function epgErrorText(error: string, raw?: { diagnostic_key?(json: string
   return `${tr('diagnosis.' + key)} [${key}]`;
 }
 
+/** Rótulo de uma faixa no menu; o player nativo pode não informar idioma nem nome. */
+export function trackName(track: { lang: string; label: string }, position: number, kindName: string): string {
+  return track.lang ? trackLanguage(track.lang) : track.label || `${kindName} ${position + 1}`;
+}
+
+/** Nome de uma raiz de gravação no idioma da tela; o casco manda só um rótulo fixo em português. */
+export function storageName(root: { id: string; label: string }): string {
+  if (root.id === 'internal' || root.id === 'wgt-private') return tr('rec.storage_internal');
+  if (root.id === 'external') return tr('rec.storage_shared');
+  const card = /^usb_(\d+)$/.exec(root.id);
+  return card ? tr('rec.storage_card', card[1]) : root.label;
+}
 
 /** Nome legível dos códigos de áudio e legenda mais comuns. */
 export function trackLanguage(code: string): string {

@@ -146,7 +146,8 @@ export function cardOfResume(e: ResumeEntry): CardData {
 /** Resolve o item único do núcleo correspondente a uma entrada de "Continuar assistindo". */
 export function resolveContinueItem(core: Core, e: ResumeEntry): Item | null {
   if (e.kind === 'vod') return core.item(e.id);
-  const sid = e.seriesId ?? seriesOfEpisodeId(e.id);
+  // entradas antigas guardaram o id da série no campo do nome (`series`)
+  const sid = e.seriesId ?? seriesOfEpisodeId(e.id) ?? e.series;
   return sid ? core.item(sid) : null;
 }
 

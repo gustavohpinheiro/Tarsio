@@ -80,3 +80,50 @@ export function altUrlForItem(url: string, itemId: string, cfg: AltConfig | Reco
   }
   return url;
 }
+
+/** Valor de consulta como o núcleo o lê: `+` é espaço; `%` que não forma byte fica como está. */
+function formDecode(value: string): string {
+  return value.replace(/\+/g, ' ').replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
+    try { return decodeURIComponent(run); } catch { return run; }
+  });
+}
+
+/** Servidor e usuário de uma lista: se mudarem, o alternativo guardado era de outra conta. */
+export function altOwner(source: { url: string; username?: string | null }): string {
+  const m = /^([a-z][a-z0-9+.-]*):\/\/(?:([^/?#@]*)@)?([^/?#]*)([^#]*)/i.exec(source.url.trim());
+  if (!m) return source.url;
+  const scheme = m[1].toLowerCase();
+  const host = m[3].toLowerCase().replace(scheme === 'https' ? /:443$/ : /:80$/, '');
+  const inQuery = /[?&](?:username|user)=([^&#]*)/i.exec(m[4]);
+  const user = source.username || (m[2] ?? '').split(':')[0] || (inQuery ? formDecode(inQuery[1]) : '');
+  return `${scheme}://${host}\n${user}`;
+}
+
+export interface AltPrefs {
+  altServers?: Record<string, string>;
+  altOwners?: Record<string, string>;
+}
+
+/**
+ * Apaga o alternativo das listas cujo servidor ou usuário mudou (senão ele receberia a senha nova).
+ * `previous` diz de quem era um alternativo guardado antes de haver dono anotado. `null` = nada a gravar.
+ */
+export function reconcileAlt(prefs: AltPrefs, sources: { id: string; url: string; username?: string | null }[],
+  previous: { id: string; url: string; username?: string | null }[] = []): Required<AltPrefs> | null {
+  const altServers = { ...(prefs.altServers ?? {}) };
+  const altOwners = { ...(prefs.altOwners ?? {}) };
+  let changed = false;
+  for (const source of sources) {
+    if (!altServers[source.id]) continue;
+    const before = previous.find((s) => s.id === source.id);
+    const owner = altOwners[source.id] ?? (before ? altOwner(before) : undefined);
+    const now = altOwner(source);
+    if (owner !== undefined && owner !== now) {
+      delete altServers[source.id];
+      delete altOwners[source.id];
+    } else if (altOwners[source.id] === now) continue;
+    else altOwners[source.id] = now;
+    changed = true;
+  }
+  return changed ? { altServers, altOwners } : null;
+}

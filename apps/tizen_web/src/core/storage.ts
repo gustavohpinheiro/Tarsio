@@ -37,6 +37,14 @@ interface Envelope<T> {
 /** Migrações por versão de origem; cada uma devolve os dados na versão seguinte. */
 export type Migration = (data: unknown) => unknown;
 
+/** Grava os dados do usuário; `false` se não couberam nem sem o que só serve para religar ids. */
+export function saveUserData(store: Store, raw: { user_json(): string; drop_rebinding_aids?(): void }): boolean {
+  const save = () => store.save('user', JSON.parse(raw.user_json()) as Record<string, unknown>);
+  if (save()) return true;
+  raw.drop_rebinding_aids?.();
+  return save();
+}
+
 export class Store {
   private revisions = new Map<string, number>();
 
@@ -185,6 +193,8 @@ export interface Prefs {
   dnsCustom: string;
   /** Servidor alternativo por fonte (id da fonte -> host[:porta] ou URL base). */
   altServers: Record<string, string>;
+  /** Servidor e usuário da lista quando o alternativo foi gravado. */
+  altOwners: Record<string, string>;
   /** Hosts dos streams de cada fonte M3U (para achar a fonte do item pelo host). */
   srcHosts: Record<string, string[]>;
   /** O Modo leve automático já foi avaliado neste aparelho. */
@@ -216,6 +226,7 @@ export const DEFAULT_PREFS: Prefs = {
   dnsMode: 'system',
   dnsCustom: '',
   altServers: {},
+  altOwners: {},
   srcHosts: {},
   lightChecked: false,
   reopenLastLive: true,
