@@ -45,9 +45,8 @@ interface MpegtsLike {
 }
 
 /** Lê só o início do stream (até 1 KB) e identifica o tipo. `null` se não der (CORS, rede). */
-async function sniffUrl(url: string): Promise<'hls' | 'ts' | 'file' | null> {
+async function sniffUrl(url: string, ctl: AbortController | null): Promise<'hls' | 'ts' | 'file' | null> {
   if (typeof fetch === 'undefined') return null;
-  const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const t = setTimeout(() => ctl?.abort(), 6000);
   try {
     const r = await fetch(url, { headers: { range: 'bytes=0-1023' }, signal: ctl?.signal });
@@ -180,7 +179,12 @@ export class Html5Adapter implements PlayerAdapter {
     }
   }
 
+  /** A sondagem do tipo também é uma conexão: não pode correr ao lado da seguinte. */
+  private sniffAbort: AbortController | null = null;
+
   private teardown() {
+    this.sniffAbort?.abort();
+    this.sniffAbort = null;
     this.hls?.destroy();
     this.hls = null;
     this.ts?.destroy();
@@ -236,7 +240,11 @@ export class Html5Adapter implements PlayerAdapter {
     if (type === 'unknown') {
       // sem extensão: olha o conteúdo (HLS -> MPEG-TS -> nativo)
       type = o.live ? 'ts' : 'file';
-      const sniffed = this.sniffed.get(url) ?? await sniffUrl(url);
+      let sniffed = this.sniffed.get(url) ?? null;
+      if (!sniffed) {
+        this.sniffAbort = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        sniffed = await sniffUrl(url, this.sniffAbort);
+      }
       if (sniffed) this.sniffed.set(url, sniffed);
       if (gen !== this.gen) return;
       if (sniffed) type = sniffed;

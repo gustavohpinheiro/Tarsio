@@ -47,4 +47,18 @@ describe('html5 na reconexão', () => {
     await a.open('http://127.0.0.1/stream', { live: true, bufferMs: 1000 });
     expect(fetch).toHaveBeenCalledTimes(1);
   });
+
+  it.each(['stop', 'open'])('aborta a sondagem em %s, para não correr ao lado de outra conexão', async (action) => {
+    const signals: AbortSignal[] = [];
+    vi.stubGlobal('fetch', vi.fn((_: string, init: RequestInit) => new Promise((_ok, fail) => {
+      signals.push(init.signal as AbortSignal);
+      init.signal?.addEventListener('abort', () => fail(new Error('abortado')));
+    })));
+    const a = adapter();
+    void a.open('http://127.0.0.1/stream', { live: true, bufferMs: 1000 });
+    if (action === 'stop') a.stop();
+    else await a.open('http://127.0.0.1/a.ts', { live: true, bufferMs: 1000 });
+    expect(signals).toHaveLength(1);
+    expect(signals[0].aborted).toBe(true);
+  });
 });
