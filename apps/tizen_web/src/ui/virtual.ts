@@ -342,7 +342,7 @@ export class VirtualView<T> {
     if (!width || !height) return;
     let changed = false;
     if ((this.o.cols ?? 1) > 1) {
-      const fit = fitGrid(width - 8, this.o.desktop?.cellMinW ?? 170);
+      const fit = fitGrid(width - 14, this.o.desktop?.cellMinW ?? 170);
       if (fit.cols !== this.cols || fit.cellW !== this.cellW) {
         ({ cols: this.cols, cellW: this.cellW, rowH: this.rowH } = fit);
         changed = true;

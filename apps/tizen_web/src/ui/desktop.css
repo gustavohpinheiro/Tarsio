@@ -135,7 +135,10 @@ html.desktop .poster.pcard .pc-sub, html.desktop .hrail-track .pcard .pc-sub { m
 html.desktop .q-pill { font-size: 10px; padding: 1px 5px; border-radius: 4px; }
 html.desktop .pc-imdb { font-size: 11px; padding: 1px 6px; top: 6px; right: 6px; }
 html.desktop .pc-badge { width: 24px; height: 24px; top: 6px; left: 6px; font-size: 14px; }
-html.desktop .card-w, html.desktop .card-x, html.desktop .card-i { width: 28px; height: 28px; top: 34px; right: 6px; font-size: 14px; }
+html.desktop .card-w, html.desktop .card-x, html.desktop .card-i { width: 28px; height: 28px; top: 6px; right: 6px; font-size: 14px; }
+html.desktop .pcard:has(.pc-imdb) .card-w,
+html.desktop .pcard:has(.pc-imdb) .card-x,
+html.desktop .pcard:has(.pc-imdb) .card-i { top: 34px; }
 html.desktop .card-x.card-x-paired, html.desktop .card-i { right: 38px; }
 html.desktop .card-i.card-i-paired { right: 70px; }
 html.desktop .cover-ph-icon { font-size: 28px; }
@@ -240,20 +243,25 @@ html.desktop .epg-pick-btn { font-size: 13px; }
 /* ---------- guia ---------- */
 html.desktop .guide, html.desktop .guide-topics { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 html.desktop .guide > .vview, html.desktop .guide-topics > .vview { flex: 1 1 0; }
+html.desktop .guide-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; flex: none; }
+html.desktop .guide-top > .guide-tabs { margin-bottom: 0; }
+html.desktop .guide-nav { display: flex; align-items: center; flex: none; margin-left: 12px; }
+html.desktop .guide-nav > * + * { margin-left: 6px; }
+html.desktop .guide-nav .chip { height: 30px; font-size: 13px; padding: 0 12px; cursor: pointer; }
 html.desktop .guide-head { height: 28px; flex: none; margin-left: 208px; font-size: 12px; }
-html.desktop .guide-row { height: 44px; }
+html.desktop .guide-row { height: 48px; }
 html.desktop .guide-ch { width: 200px; font-size: 13px; padding: 0 10px; }
 html.desktop .guide-ch > * + * { margin-left: 8px; }
 html.desktop .guide-slots { left: 208px; }
 html.desktop .slot { display: flex; flex-direction: column; justify-content: center; font-size: 13px; padding: 0 8px; line-height: 17px; cursor: pointer; }
 html.desktop:not(.by-key) body .guide-row.focus { background: transparent; }
 /* a linha do agora é posicionada a partir da grade; o cabeçalho começa depois da coluna dos canais */
-html.desktop .now-line { pointer-events: none; }
+html.desktop .now-line { pointer-events: none; bottom: 4px; opacity: 0.75; }
 html.desktop .guide { overflow: hidden; }
 html.desktop .slot .ts { font-size: 11px; }
 html.desktop .guide-tabs, html.desktop .guide-mods { margin-bottom: 4px; }
 html.desktop .guide-mods .mod-chip { height: 30px; font-size: 13px; }
-html.desktop .content > .muted { font-size: 13px !important; }
+html.desktop .content > .muted, html.desktop .guide-topics > .muted { font-size: 13px !important; }
 html.desktop .topic-top, html.desktop .topic-badge { font-size: 12px; }
 html.desktop .topic-prog { font-size: 14px; margin: 2px 0 4px; }
 html.desktop .screen-guide .content > h1 { flex: none; }
@@ -262,8 +270,10 @@ html.desktop .screen-guide .content > h1 { flex: none; }
 html.desktop .settings-cols { height: auto; }
 html.desktop .settings-column:first-child { width: 232px !important; flex: none !important; }
 html.desktop .settings-column:first-child .settings-scroll { width: 100% !important; }
+html.desktop .settings-column:first-child .setting.current { background: var(--raised); color: var(--text); font-weight: 600; }
 html.desktop .settings-column:last-child { flex: 0 1 760px !important; }
 html.desktop .settings-scroll { padding: 8px 12px 8px 8px; }
+html.desktop .settings-hint { margin: 12px 8px 4px; font-size: 12px; line-height: 1.45; }
 html.desktop .setting { height: auto; min-height: 40px; padding: 4px 12px; font-size: 14px; margin-bottom: 4px; border-radius: 6px; box-shadow: none; }
 html.desktop .setting.setting-tmdb { min-height: 48px; padding: 8px 12px; }
 html.desktop .tmdb-credit-text { font-size: 12px; }
@@ -299,7 +309,7 @@ html.desktop .backup-code { font-size: 18px; }
 html.desktop .account-lgpd, html.desktop .account-diff { font-size: 13px; }
 html.desktop .toast { bottom: 24px; font-size: 14px; padding: 10px 16px; max-width: 80vw; }
 html.desktop .status-bar { left: calc(var(--side-w) + 16px); bottom: 8px; font-size: 12px; }
-html.desktop .status-bar.active { top: 4px; bottom: auto; left: calc(var(--side-w) + 24px); right: 160px; padding: 4px 8px 6px; font-size: 12px; z-index: 1001; }
+html.desktop .status-bar.active { top: auto; bottom: 16px; left: auto; right: 20px; max-width: 420px; padding: 6px 12px 8px; font-size: 12px; border: 1px solid var(--line); border-radius: 8px; z-index: 150; pointer-events: none; }
 html.desktop body.background-task-active .content { padding-top: calc(var(--title-h) + 8px); }
 /* The home page scrolls: it starts below the title bar, so artwork never passes behind the window buttons and the
    strip keeps the colour of the screen in every theme. After the rule above, which has the same weight. */
@@ -309,8 +319,11 @@ html.desktop .wishlist-title { font-size: 14px; }
 html.desktop .wishlist-ch, html.desktop .wishlist-dot, html.desktop .wishlist-btn { font-size: 12px; }
 
 /* ---------- detalhe ---------- */
-html.desktop .detail-screen { padding-top: var(--title-h); }
-html.desktop .detail-screen .content { padding-top: 8px; }
+html.desktop .detail-screen { padding-top: 0; }
+html.desktop .detail-scroll { padding: calc(var(--title-h) + 12px) 32px 24px !important; overflow-y: auto; }
+html.desktop .detail { max-width: 1280px; margin: 0 auto; height: auto; min-height: 0; }
+html.desktop .detail-series > .detail-series-wrap { padding-bottom: 24px; }
+html.desktop .season-row { height: 52px !important; padding: 0 12px; }
 html.desktop .detail .btn.focusable { margin-bottom: 8px; }
 html.desktop .detail > * + * { margin-left: 24px; }
 html.desktop .detail .cover { width: clamp(200px, 22vw, 320px); height: clamp(300px, 33vw, 480px); }
@@ -330,8 +343,8 @@ html.desktop .detail-cast-name { font-size: 12px; }
 html.desktop .detail-cast-char { font-size: 11px; }
 html.desktop .detail-cast-list { padding: 8px 0; }
 html.desktop .detail-seasons-col { width: 220px; }
-/* a lista de episódios não tem de onde herdar a altura: sem isto ela fica com zero */
-html.desktop .detail-episodes-col .vview.vfit { height: calc(100vh - 140px); min-height: 240px; }
+/* a altura acompanha a quantidade de episódios até o limite da janela */
+html.desktop .detail-episodes-col .vview.vfit { min-height: 160px; max-height: calc(100vh - 200px); }
 html.desktop .detail-series-wrap > * + * { margin-left: 16px; }
 html.desktop .detail-ep-thumb, html.desktop .detail-ep-thumbbox { width: 120px; height: 68px; }
 html.desktop .detail-ep-plot, html.desktop .detail-ep-rating, html.desktop .season-row .season-sub { font-size: 12px; }
@@ -425,6 +438,12 @@ html.desktop .next-episode-card, html.desktop .intro-skip-hint { font-size: 14px
   html.desktop .content { padding-left: 16px; padding-right: 16px; }
   html.desktop .settings-column:first-child { width: 188px !important; }
   html.desktop .detail .cover { width: 200px; height: 300px; }
+  html.desktop .search-bar { flex-wrap: wrap; }
+  html.desktop .search-bar .search-field { flex: 1 1 220px; }
+  html.desktop .search-bar > .chip { margin-top: 4px; }
+  html.desktop .guide-top { flex-wrap: wrap; }
+  html.desktop body.anonymous .menu-profile { position: relative; }
+  html.desktop body.anonymous .menu-profile::after { content: ''; position: absolute; right: 10px; bottom: 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); border: 2px solid var(--bg); }
 }
 @media (max-width: 960px) {
   html.desktop .first-mascot { display: none; }

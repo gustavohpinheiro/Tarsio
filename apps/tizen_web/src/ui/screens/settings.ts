@@ -1270,8 +1270,9 @@ export class SettingsScreen extends MainScreen {
     }
     this.secEls.forEach((el, i) => {
       el.style.display = this.sectionHidden(i) ? 'none' : '';
+      el.classList.toggle('current', i === this.secIdx);
       el.classList.toggle('focus', this.zone === 'content' && this.area === 'sections' && i === this.secIdx);
-      el.style.color = i === this.secIdx ? 'var(--accent)' : '';
+      el.style.color = !isDesktopUi() && i === this.secIdx ? 'var(--accent)' : '';
     });
     const newsAt = SECTIONS.findIndex(s => s.id === 'news');
     const dot = this.ctx.announcements?.unseen('info').length ? ' •' : '';
@@ -1281,7 +1282,7 @@ export class SettingsScreen extends MainScreen {
     const box = h('div');
     this.rows.forEach((r, i) => box.appendChild(this.rowEl(r, i)));
     const cur = this.rows[this.rowIdx];
-    if (this.area === 'rows' && cur?.hint) box.appendChild(h('div', { class: 'muted', style: { margin: '12px 8px', fontSize: '22px' }, text: cur.hint }));
+    if (this.area === 'rows' && cur?.hint) box.appendChild(h('div', { class: 'muted settings-hint', text: cur.hint }));
     this.panel.appendChild(box);
     this.panel.scrollTop = previousScroll;
     const target = this.area === 'sections' ? this.secEls[this.secIdx] : box.children[this.rowIdx] as HTMLElement;
@@ -2565,7 +2566,7 @@ export class SettingsScreen extends MainScreen {
       value: () => {
         this.ctx.modal.form(
           tr('account.device_name'),
-          [{ key: 'name', label: tr('account.device_name'), value: 'TV' }],
+          [{ key: 'name', label: tr('account.device_name'), value: isDesktopUi() ? (getLang() === 'en' ? 'Computer' : getLang() === 'es' ? 'Equipo' : 'Computador') : 'TV' }],
           tr('common.ok'),
           (v) => {
             const name = v.name.trim();
@@ -2861,7 +2862,7 @@ export class SettingsScreen extends MainScreen {
   private openRegisterNewDevice(relayUrl: string, pin: string): void {
     this.ctx.modal.form(
       tr('account.register_new'),
-      [{ key: 'name', label: tr('account.device_name'), value: 'TV' }],
+      [{ key: 'name', label: tr('account.device_name'), value: isDesktopUi() ? (getLang() === 'en' ? 'Computer' : getLang() === 'es' ? 'Equipo' : 'Computador') : 'TV' }],
       tr('common.ok'),
       (v) => {
         const name = v.name.trim();
@@ -2925,7 +2926,7 @@ export class SettingsScreen extends MainScreen {
             return;
           }
           try {
-            const devName = req.deviceName || 'TV';
+            const devName = req.deviceName || (isDesktopUi() ? (getLang() === 'en' ? 'Computer' : getLang() === 'es' ? 'Equipo' : 'Computador') : 'TV');
             const created = await withLoading(tr('account.loading_create'), async () => {
               const prefsJson = JSON.stringify(exportPlayerPrefs(this.ctx.prefs()));
               return await createTvAccount(

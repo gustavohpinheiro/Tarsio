@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { FULLSCREEN } from '../src/player/adapter';
 import { DESKTOP_STRINGS, isTabStop, releaseAfterUse } from '../src/ui/desktop';
 import { ignoreCarriedClicks, isDesktopUi, shellCall } from '../src/ui/desktopmode';
+import { GuideScreen } from '../src/ui/screens/guide';
 import { LiveScreen } from '../src/ui/screens/live';
 import { applyStage } from '../src/ui/layout';
 import { ModalHost } from '../src/ui/modal';
@@ -201,6 +202,34 @@ describe('interface de computador', () => {
     clickHandlers[clickHandlers.length - 1]({ target: bg });
     expect(cancel).toHaveBeenCalledTimes(1);
     expect(host.open).toBe(false);
+  });
+
+  it('o guia no computador permite avançar, voltar e centralizar a janela de horário', () => {
+    const drawHead = vi.fn();
+    const refreshVisible = vi.fn();
+    const screen = {
+      winStart: 3600,
+      cursor: 4000,
+      ctx: { nowSec: () => 5400 },
+      drawHead,
+      view: { refreshVisible },
+    };
+    const shift = (GuideScreen.prototype as unknown as { shiftWindow(d: number | null): void }).shiftWindow;
+    shift.call(screen, 3600);
+    expect(screen.winStart).toBe(7200);
+    expect(screen.cursor).toBe(9000);
+    shift.call(screen, null);
+    expect(screen.winStart).toBe(3600);
+    expect(screen.cursor).toBe(5400);
+    expect(drawHead).toHaveBeenCalledTimes(2);
+    expect(refreshVisible).toHaveBeenCalledTimes(2);
+  });
+
+  it('os textos de computador não expõem avisos de TV nem sufixo (dev)', () => {
+    overrideStrings(DESKTOP_STRINGS);
+    setLang('pt-BR');
+    expect(tr('set.add_m3u_file')).not.toContain('(dev)');
+    expect(tr('set.dns_tv_help1')).not.toContain('Samsung');
   });
 });
 
