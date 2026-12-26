@@ -15,6 +15,10 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 class PlayerConnectionsTest {
@@ -125,6 +129,63 @@ class PlayerConnectionsTest {
         workers.forEach { it.join() }
         assertEquals(20, server.stillOpenAtAccept.size)
         assertEquals(listOf(0), server.stillOpenAtAccept.distinct())
+        connections.close()
+        assertEquals(0, server.openCount())
+    }
+
+    @Test
+    fun cancelingAnUnclosedCallReleasesItsSlotWithoutEverReleasingAnotherCallsSlot() {
+        val connections = PlayerConnections(base, slotWaitMs = 5_000L)
+        val call1 = connections.newCall(request("/segment"))
+        val resp1 = call1.execute()
+        // Thread interrompida após a resposta chegar: Media3 cancela a chamada e descarta o corpo sem fechar.
+        call1.cancel()
+
+        val call2 = connections.newCall(request("/stream"))
+        val resp2 = call2.execute()
+        assertEquals("data", resp2.body!!.source().readUtf8(4))
+
+        // Fechar tardiamente a resposta antiga da call1 não pode soltar o slot ocupado pela call2.
+        resp1.close()
+        val call3Started = CountDownLatch(1)
+        val call3Finished = CountDownLatch(1)
+        val t3 = thread {
+            call3Started.countDown()
+            connections.newCall(request("/segment")).execute().use { resp ->
+                assertEquals("data", resp.body!!.string())
+            }
+            call3Finished.countDown()
+        }
+        assertTrue(call3Started.await(2, TimeUnit.SECONDS))
+        Thread.sleep(150)
+        assertEquals(1L, call3Finished.count)
+
+        resp2.close()
+        assertTrue(call3Finished.await(3, TimeUnit.SECONDS))
+        t3.join(2_000)
+        connections.close()
+        assertEquals(0, server.openCount())
+    }
+
+    @Test
+    fun waitingPastSlotDeadlineFailsWithTimeoutWithoutOpeningASecondConnection() {
+        val connections = PlayerConnections(base, slotWaitMs = 200L)
+        val held = connections.newCall(request("/stream")).execute()
+        assertEquals("data", held.body!!.source().readUtf8(4))
+
+        val error = runCatching { connections.newCall(request("/segment")).execute() }.exceptionOrNull()
+        assertTrue("esperava SocketTimeoutException, veio $error", error is SocketTimeoutException)
+        assertEquals(1, server.stillOpenAtAccept.size)
+
+        held.close()
+        connections.close()
+        assertEquals(0, server.openCount())
+    }
+
+    @Test
+    fun closeIgnoresCleanupExecutorFailure() {
+        val connections = PlayerConnections(base, evictOn = Executor { throw RejectedExecutionException("parado") })
+        connections.newCall(request("/segment")).execute().use { assertEquals("data", it.body!!.string()) }
         connections.close()
         assertEquals(0, server.openCount())
     }
