@@ -64,7 +64,7 @@ html.mobile .center-box p { font-size: 14px; }
 html.mobile .disclaimer { font-size: 12px; margin-top: 12px; padding: 8px 12px; }
 
 /* ---------- diálogos e avisos ---------- */
-html.mobile .modal, html.mobile .news-modal { width: min(560px, 94vw); max-height: 92%; overflow: auto; padding: 14px 16px; border-radius: 12px; }
+html.mobile .modal, html.mobile .news-modal { width: 94vw; max-width: 560px; max-height: 92%; overflow: auto; padding: 14px 16px; border-radius: 12px; }
 html.mobile .modal h2 { font-size: 18px; }
 html.mobile .modal .modal-body, html.mobile .note.note-title, html.mobile .news-body { font-size: 14px; }
 html.mobile .modal .hint, html.mobile .modal .warn, html.mobile .note { font-size: 12px; }
@@ -263,16 +263,16 @@ html.mobile .player-clock { font-size: 13px; top: 8px; right: 14px; }
 html.mobile .player-entry { font-size: 32px; top: 36px; right: 14px; }
 html.mobile .player-corner-note { font-size: 13px; left: 12px; bottom: 12px; padding: 6px 10px; }
 html.mobile .player-status { font-size: 15px; padding: 10px 16px; max-width: 86%; text-align: center; }
-html.mobile .menu-overlay { width: min(320px, 80%); padding: 8px 10px; overflow-y: auto; touch-action: pan-y; }
+html.mobile .menu-overlay { width: 80%; max-width: 320px; padding: 8px 10px; overflow-y: auto; touch-action: pan-y; }
 html.mobile .menu-overlay .opt { height: 44px; font-size: 14px; padding: 0 10px; }
 html.mobile .menu-overlay .grp { font-size: 12px; margin: 10px 0 4px 4px; }
-html.mobile .mini-guide { width: min(320px, 80%); top: 0; left: 0; bottom: 0; padding: 8px; overflow-y: auto; touch-action: pan-y; }
+html.mobile .mini-guide { width: 80%; max-width: 320px; top: 0; left: 0; bottom: 0; padding: 8px; overflow-y: auto; touch-action: pan-y; }
 html.mobile .mini-guide-head { font-size: 14px; margin-bottom: 6px; }
 html.mobile .mini-guide-row { min-height: 44px; padding: 4px 6px; margin-bottom: 2px; }
 html.mobile .mini-guide-row .mg-num { font-size: 12px; width: 32px; margin-right: 6px; }
 html.mobile .mini-guide-row .mg-name { font-size: 13px; }
 html.mobile .mini-guide-row .mg-epg, html.mobile .mini-guide-hint { font-size: 11px; }
-html.mobile .player-pause-card { width: min(380px, 90%); padding: 14px 16px; }
+html.mobile .player-pause-card { width: 90%; max-width: 380px; padding: 14px 16px; }
 html.mobile .player-pause-title { font-size: 16px; }
 html.mobile .player-pause-meta, html.mobile .player-pause-btn { font-size: 13px; }
 html.mobile .player-pause-btn { min-height: 44px; }
