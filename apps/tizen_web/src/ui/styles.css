@@ -773,6 +773,10 @@ body.native-video .preview {
   color: var(--muted);
   margin: 22px 0 10px 6px;
 }
+.settings-hint {
+  margin: 12px 8px;
+  font-size: 22px;
+}
 
 .modal-bg {
   position: absolute;

@@ -46,7 +46,7 @@ export abstract class MainScreen implements Screen {
     this.content = h('div', { class: 'content' });
     const menu = h('div', { class: 'menu' }, h('div', { class: 'brand', html: `${LOGO_SVG}<span class="brand-words"><strong>TARSIO</strong><small>OPEN IPTV PLAYER</small></span>` }));
     this.visibleMenu.forEach((m, i) => {
-      const it = h('div', { class: 'menu-item focusable' + (m.route === 'settings' ? ' menu-settings' : ''), html: `${ICONS[m.icon]}<span>${tr(m.key)}</span>` });
+      const it = h('div', { class: 'menu-item focusable' + (m.route === 'settings' ? ' menu-settings' : ''), html: `${ICONS[m.icon]}<span>${tr(m.key)}</span>`, attrs: { title: tr(m.key), 'aria-label': tr(m.key) } });
       // mouse: passar por cima foca; clicar abre (o D-pad continua valendo: o foco é um só)
       it.addEventListener('mouseenter', () => {
         if (this.zone === 'menu' && this.menuIdx === i) return;
@@ -63,7 +63,7 @@ export abstract class MainScreen implements Screen {
     });
     if (profile) {
       const index = this.items.length;
-      const item = h('div', { class: 'menu-item menu-profile focusable' }, profile.avatar ? avatarImage(profile.avatar, profile.name) : h('div', { class: 'menu-profile-fallback', text: profile.name.slice(0, 1).toUpperCase() }), h('span', { class: 'ell', text: profile.name }), h('span', { class: 'anonymous-badge', text: '◉ ' + tr('anonymous.badge') }));
+      const item = h('div', { class: 'menu-item menu-profile focusable', attrs: { title: profile.name, 'aria-label': profile.name } }, profile.avatar ? avatarImage(profile.avatar, profile.name) : h('div', { class: 'menu-profile-fallback', text: profile.name.slice(0, 1).toUpperCase() }), h('span', { class: 'ell', text: profile.name }), h('span', { class: 'anonymous-badge', text: '◉ ' + tr('anonymous.badge') }));
       item.addEventListener('mouseenter', () => { this.menuIdx = index; this.setZone('menu'); });
       item.addEventListener('click', () => this.openProfiles());
       this.items.push(item);
@@ -130,7 +130,10 @@ export abstract class MainScreen implements Screen {
     this.el?.classList.toggle('menu-open', this.zone === 'menu');
     for (let i = 0; i < this.items.length; i++) {
       const it = this.items[i];
-      it.classList.toggle('current', i < this.visibleMenu.length && this.visibleMenu[i].route === this.route);
+      const current = i < this.visibleMenu.length && this.visibleMenu[i].route === this.route;
+      it.classList.toggle('current', current);
+      if (current) it.setAttribute?.('aria-current', 'page');
+      else it.removeAttribute?.('aria-current');
       it.classList.toggle('focus', this.zone === 'menu' && i === this.menuIdx);
     }
   }

@@ -25,7 +25,7 @@ html.desktop input, html.desktop textarea, html.desktop .backup-code { -webkit-u
 html.desktop #stage { width: 100vw; height: 100vh; }
 html.desktop h1 { font-size: 24px; font-weight: 600; margin-bottom: 16px; }
 html.desktop h2 { font-size: 16px; font-weight: 600; margin-bottom: 8px; }
-html.desktop .hero-title, html.desktop .rail-title, html.desktop .pcard.focus .pc-cap, html.desktop .poster.focus .pc-cap { font-weight: 600; }
+html.desktop .hero-title, html.desktop .rail-title, html.desktop.by-key .pcard.focus .pc-cap, html.desktop.by-key .poster.focus .pc-cap { font-weight: 600; }
 html.desktop ::-webkit-scrollbar { width: 10px; height: 10px; }
 html.desktop ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 5px; border: 3px solid transparent; background-clip: padding-box; }
 html.desktop ::-webkit-scrollbar-track { background: transparent; }
@@ -34,14 +34,37 @@ html.desktop ::-webkit-scrollbar-track { background: transparent; }
 html.desktop .focusable, html.desktop .pbtn, html.desktop .osd .bar, html.desktop .field, html.desktop .epg-pick-input { border-width: 2px; }
 html.desktop .focusable, html.desktop .pbtn, html.desktop .menu-item, html.desktop .chip, html.desktop .menu-back { cursor: pointer; transition: background-color 0.12s, border-color 0.12s; }
 html.desktop .focus, html.desktop .focusable.focus, html.desktop .setting.focus { transform: none; }
-html.desktop:not(.by-key) body .focusable.focus:not(.field),
+html.desktop:not(.by-key) body .focusable.focus:not(.field):not(.search-field),
 html.desktop:not(.by-key) body .pbtn.focus,
 html.desktop:not(.by-key) body .mini-guide-row.focus { border-color: transparent; }
+html.desktop:not(.by-key) body .pcard.focus .pc-cap,
+html.desktop:not(.by-key) body .poster.focus .pc-cap { color: inherit; font-weight: inherit; }
+html.desktop:not(.by-key) body .row.focus:not(.current),
+html.desktop:not(.by-key) body .vcell.focus:not(.current),
+html.desktop:not(.by-key) body .setting.focus,
+html.desktop:not(.by-key) body .menu-item.focus:not(.current),
+html.desktop:not(.by-key) body .guide-row.vcell.focus { background: transparent; }
+html.desktop:not(.by-key) body .hero-action:not(.primary).focus { background: var(--raised); border-color: transparent; }
+html.desktop:not(.by-key) body .pbtn.focus:not(.main) { background: var(--palette-control-overlay); }
+html.desktop:not(.by-key) body .pbtn.focus:not(:hover) .pbtn-label { display: none; }
+html.desktop:not(.by-key) body .poster.focus:not(:hover) .card-x,
+html.desktop:not(.by-key) body .pcard.focus:not(:hover) .card-i { display: none; }
 html.desktop:not(.by-key) body .primary.focus { background: var(--accent); color: #05100f; }
 html.desktop:not(.by-key) body.theme-light .primary.focus { color: #fff; }
-/* com o vídeo nativo o fundo é transparente: a borda das colunas precisa ser opaca no tema claro */
+/* com o vídeo nativo o fundo é transparente: a borda das colunas precisa ser opaca em todos os temas */
+html.desktop .screen-live .col { border-color: #2b3d57; }
 html.desktop body.theme-light .screen-live .col { border-color: #dfe5ee; }
+html.desktop body.anonymous .screen-live .col { border-color: #463768; }
+html.desktop body.theme-light.anonymous .screen-live .col { border-color: #d3c6e2; }
+html.desktop body.native-video .preview.preview-opaque { background: var(--preview-background); }
+html.desktop body.theme-light.anonymous .preview .ph { color: var(--text); }
+html.desktop body { --hero-fade: linear-gradient(to right, #1a2e4c 0%, #1a2e4c 28%, rgba(26, 46, 76, 0.84) 52%, rgba(26, 46, 76, 0) 82%); }
+html.desktop body.theme-light { --hero-fade: linear-gradient(to right, #ffffff 0%, #ffffff 28%, rgba(255, 255, 255, 0.88) 52%, rgba(255, 255, 255, 0) 82%); }
+html.desktop body.anonymous { --hero-fade: linear-gradient(to right, #36265a 0%, #36265a 28%, rgba(54, 38, 90, 0.84) 52%, rgba(54, 38, 90, 0) 82%); }
+html.desktop body.theme-light.anonymous { --hero-fade: linear-gradient(to right, #faf7ff 0%, #faf7ff 28%, rgba(250, 247, 255, 0.88) 52%, rgba(250, 247, 255, 0) 82%); }
 html.desktop .tab-focus, html.desktop .tab-focus.focusable { outline: 2px solid var(--accent); outline-offset: -2px; }
+html.desktop .primary.tab-focus, html.desktop .primary.focusable.tab-focus { outline: 2px solid #fff; outline-offset: 2px; }
+html.desktop body.theme-light .primary.tab-focus, html.desktop body.theme-light .primary.focusable.tab-focus { outline-color: var(--text); }
 html.desktop .row:hover, html.desktop .setting:hover, html.desktop .menu-item:hover, html.desktop .menu-overlay .opt:hover,
 html.desktop .guide-ch:hover, html.desktop .slot:hover, html.desktop .mini-guide-row:hover { background-color: var(--hover); }
 html.desktop .row.focus:hover, html.desktop .menu-item.current:hover { background-color: var(--raised); }
@@ -112,7 +135,10 @@ html.desktop .poster.pcard .pc-sub, html.desktop .hrail-track .pcard .pc-sub { m
 html.desktop .q-pill { font-size: 10px; padding: 1px 5px; border-radius: 4px; }
 html.desktop .pc-imdb { font-size: 11px; padding: 1px 6px; top: 6px; right: 6px; }
 html.desktop .pc-badge { width: 24px; height: 24px; top: 6px; left: 6px; font-size: 14px; }
-html.desktop .card-w, html.desktop .card-x, html.desktop .card-i { width: 28px; height: 28px; top: 34px; right: 6px; font-size: 14px; }
+html.desktop .card-w, html.desktop .card-x, html.desktop .card-i { width: 28px; height: 28px; top: 6px; right: 6px; font-size: 14px; }
+html.desktop .pcard:has(.pc-imdb) .card-w,
+html.desktop .pcard:has(.pc-imdb) .card-x,
+html.desktop .pcard:has(.pc-imdb) .card-i { top: 34px; }
 html.desktop .card-x.card-x-paired, html.desktop .card-i { right: 38px; }
 html.desktop .card-i.card-i-paired { right: 70px; }
 html.desktop .cover-ph-icon { font-size: 28px; }
@@ -131,7 +157,13 @@ html.desktop:not(.by-key) .btn:hover > .btn-tip, html.desktop .btn:hover > .btn-
 html.desktop .chip { height: 32px; padding: 0 12px; font-size: 13px; border-radius: 8px; }
 html.desktop .search-bar { padding: 0; margin-bottom: 8px; }
 html.desktop .search-bar > * + * { margin-left: 8px; }
-html.desktop .search-field, html.desktop .search-bar.big .search-field { height: 34px; padding: 0 12px; border-radius: 8px; max-width: 520px; }
+html.desktop .search-field, html.desktop .search-bar.big .search-field { height: 34px; padding: 0 12px; border-radius: 8px; max-width: 520px; background: var(--panel); border: 2px solid var(--line); }
+html.desktop .search-field:focus-within,
+html.desktop .search-field.tab-focus,
+html.desktop.by-key .search-field.focus { border-color: var(--accent); }
+html.desktop body.theme-light .search-field:focus-within,
+html.desktop body.theme-light .search-field.tab-focus,
+html.desktop.by-key body.theme-light .search-field.focus { border-color: var(--focus-ring); }
 html.desktop .sf-icon { font-size: 16px; }
 html.desktop .sf-input { font-size: 14px; }
 html.desktop .sf-clear { font-size: 13px; cursor: pointer; }
@@ -146,9 +178,12 @@ html.desktop .key { height: 36px; font-size: 14px; }
 /* ---------- início ---------- */
 html.desktop .screen-home .content { display: block; overflow-y: auto; overflow-x: hidden; scroll-behavior: smooth; }
 html.desktop .home-summary { font-size: 12px; height: 20px; margin-bottom: 8px; padding: 0; }
-html.desktop .home-sync { font-size: 12px; }
+html.desktop .home-sync { font-size: 12px; display: inline-flex; align-items: center; }
+html.desktop .home-sync-icon { display: inline-flex; align-items: center; margin-right: 6px; flex: none; }
+html.desktop .home-sync-icon svg { width: 13px; height: 13px; }
 html.desktop .hero, html.desktop .home-has-summary .hero { height: clamp(240px, 38vh, 420px); border-radius: 12px; }
-html.desktop .hero-info, html.desktop .home-has-summary .hero-info, html.desktop body.light .hero-info { left: 24px; top: auto; bottom: 24px; width: min(520px, 62%); }
+html.desktop .hero-bg:not(.logo-art) { width: 58%; }
+html.desktop .hero-info, html.desktop .home-has-summary .hero-info, html.desktop body.light .hero-info { left: 24px; top: auto; bottom: 24px; width: min(500px, 54%); }
 html.desktop .hero-title, html.desktop .home-has-summary .hero-title { font-size: 32px; line-height: 1.15; max-height: 74px; }
 html.desktop .hero-meta { font-size: 13px; min-height: 18px; margin-top: 4px; }
 html.desktop .hero-plot, html.desktop .home-has-summary .hero-plot { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; font-size: 14px; max-height: 60px; margin-top: 8px; }
@@ -208,20 +243,25 @@ html.desktop .epg-pick-btn { font-size: 13px; }
 /* ---------- guia ---------- */
 html.desktop .guide, html.desktop .guide-topics { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 html.desktop .guide > .vview, html.desktop .guide-topics > .vview { flex: 1 1 0; }
+html.desktop .guide-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; flex: none; }
+html.desktop .guide-top > .guide-tabs { margin-bottom: 0; }
+html.desktop .guide-nav { display: flex; align-items: center; flex: none; margin-left: 12px; }
+html.desktop .guide-nav > * + * { margin-left: 6px; }
+html.desktop .guide-nav .chip { height: 30px; font-size: 13px; padding: 0 12px; cursor: pointer; }
 html.desktop .guide-head { height: 28px; flex: none; margin-left: 208px; font-size: 12px; }
-html.desktop .guide-row { height: 44px; }
+html.desktop .guide-row { height: 48px; }
 html.desktop .guide-ch { width: 200px; font-size: 13px; padding: 0 10px; }
 html.desktop .guide-ch > * + * { margin-left: 8px; }
 html.desktop .guide-slots { left: 208px; }
 html.desktop .slot { display: flex; flex-direction: column; justify-content: center; font-size: 13px; padding: 0 8px; line-height: 17px; cursor: pointer; }
 html.desktop:not(.by-key) body .guide-row.focus { background: transparent; }
 /* a linha do agora é posicionada a partir da grade; o cabeçalho começa depois da coluna dos canais */
-html.desktop .now-line { pointer-events: none; }
+html.desktop .now-line { pointer-events: none; bottom: 4px; opacity: 0.75; }
 html.desktop .guide { overflow: hidden; }
 html.desktop .slot .ts { font-size: 11px; }
 html.desktop .guide-tabs, html.desktop .guide-mods { margin-bottom: 4px; }
 html.desktop .guide-mods .mod-chip { height: 30px; font-size: 13px; }
-html.desktop .content > .muted { font-size: 13px !important; }
+html.desktop .content > .muted, html.desktop .guide-topics > .muted { font-size: 13px !important; }
 html.desktop .topic-top, html.desktop .topic-badge { font-size: 12px; }
 html.desktop .topic-prog { font-size: 14px; margin: 2px 0 4px; }
 html.desktop .screen-guide .content > h1 { flex: none; }
@@ -230,8 +270,10 @@ html.desktop .screen-guide .content > h1 { flex: none; }
 html.desktop .settings-cols { height: auto; }
 html.desktop .settings-column:first-child { width: 232px !important; flex: none !important; }
 html.desktop .settings-column:first-child .settings-scroll { width: 100% !important; }
+html.desktop .settings-column:first-child .setting.current { background: var(--raised); color: var(--text); font-weight: 600; }
 html.desktop .settings-column:last-child { flex: 0 1 760px !important; }
 html.desktop .settings-scroll { padding: 8px 12px 8px 8px; }
+html.desktop .settings-hint { margin: 12px 8px 4px; font-size: 12px; line-height: 1.45; }
 html.desktop .setting { height: auto; min-height: 40px; padding: 4px 12px; font-size: 14px; margin-bottom: 4px; border-radius: 6px; box-shadow: none; }
 html.desktop .setting.setting-tmdb { min-height: 48px; padding: 8px 12px; }
 html.desktop .tmdb-credit-text { font-size: 12px; }
@@ -246,6 +288,14 @@ html.desktop .pair-qr { width: 240px; height: 240px; }
 /* ---------- diálogos e avisos ---------- */
 html.desktop .modal, html.desktop .news-modal { width: min(560px, 92vw); max-height: 86vh; overflow: auto; padding: 20px 24px; border-radius: 12px; }
 html.desktop .modal h2 { font-size: 18px; }
+html.desktop .modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+html.desktop .modal-head h2 { margin: 0; }
+html.desktop .modal-close { width: 32px; height: 32px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 20px; line-height: 1; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+html.desktop .modal-close:hover { background: var(--hover); color: var(--text); }
+html.desktop .choose-divider { height: 1px; background: var(--hair); margin: 6px 4px; }
+html.desktop .setting.choose-danger { color: var(--danger); }
+html.desktop .setting.choose-danger:hover { background: var(--palette-danger-dark); }
+html.desktop body.theme-light .setting.choose-danger:hover { background: var(--palette-danger-light); }
 html.desktop .modal .hint, html.desktop .modal .warn, html.desktop .note { font-size: 12px; }
 html.desktop .field input, html.desktop .field select, html.desktop .epg-pick-input { height: 36px; font-size: 14px; }
 html.desktop .field label { font-size: 12px; margin-bottom: 4px; }
@@ -253,12 +303,13 @@ html.desktop .field, html.desktop .field.focus { margin: 8px 0; border: 0; outli
 html.desktop .field input, html.desktop .field select, html.desktop .epg-pick-input { border-width: 1px; }
 html.desktop .choose-list { max-height: 60vh; overflow: auto; }
 html.desktop .news-body { font-size: 14px; }
+html.desktop .pin-modal .search-box.pin-slots { height: 48px; font-size: 22px; margin-bottom: 12px; padding: 0 16px; border-radius: 8px; }
 html.desktop .numpad { grid-template-columns: repeat(3, 72px); }
 html.desktop .backup-code { font-size: 18px; }
 html.desktop .account-lgpd, html.desktop .account-diff { font-size: 13px; }
 html.desktop .toast { bottom: 24px; font-size: 14px; padding: 10px 16px; max-width: 80vw; }
 html.desktop .status-bar { left: calc(var(--side-w) + 16px); bottom: 8px; font-size: 12px; }
-html.desktop .status-bar.active { top: 4px; bottom: auto; left: calc(var(--side-w) + 24px); right: 160px; padding: 4px 8px 6px; font-size: 12px; z-index: 1001; }
+html.desktop .status-bar.active { top: auto; bottom: 16px; left: auto; right: 20px; max-width: 420px; padding: 6px 12px 8px; font-size: 12px; border: 1px solid var(--line); border-radius: 8px; z-index: 150; pointer-events: none; }
 html.desktop body.background-task-active .content { padding-top: calc(var(--title-h) + 8px); }
 /* The home page scrolls: it starts below the title bar, so artwork never passes behind the window buttons and the
    strip keeps the colour of the screen in every theme. After the rule above, which has the same weight. */
@@ -268,8 +319,11 @@ html.desktop .wishlist-title { font-size: 14px; }
 html.desktop .wishlist-ch, html.desktop .wishlist-dot, html.desktop .wishlist-btn { font-size: 12px; }
 
 /* ---------- detalhe ---------- */
-html.desktop .detail-screen { padding-top: var(--title-h); }
-html.desktop .detail-screen .content { padding-top: 8px; }
+html.desktop .detail-screen { padding-top: 0; }
+html.desktop .detail-scroll { padding: calc(var(--title-h) + 12px) 32px 24px !important; overflow-y: auto; }
+html.desktop .detail { max-width: 1280px; margin: 0 auto; height: auto; min-height: 0; }
+html.desktop .detail-series > .detail-series-wrap { padding-bottom: 24px; }
+html.desktop .season-row { height: 52px !important; padding: 0 12px; }
 html.desktop .detail .btn.focusable { margin-bottom: 8px; }
 html.desktop .detail > * + * { margin-left: 24px; }
 html.desktop .detail .cover { width: clamp(200px, 22vw, 320px); height: clamp(300px, 33vw, 480px); }
@@ -289,8 +343,8 @@ html.desktop .detail-cast-name { font-size: 12px; }
 html.desktop .detail-cast-char { font-size: 11px; }
 html.desktop .detail-cast-list { padding: 8px 0; }
 html.desktop .detail-seasons-col { width: 220px; }
-/* a lista de episódios não tem de onde herdar a altura: sem isto ela fica com zero */
-html.desktop .detail-episodes-col .vview.vfit { height: calc(100vh - 140px); min-height: 240px; }
+/* a altura acompanha a quantidade de episódios até o limite da janela */
+html.desktop .detail-episodes-col .vview.vfit { min-height: 160px; max-height: calc(100vh - 200px); }
 html.desktop .detail-series-wrap > * + * { margin-left: 16px; }
 html.desktop .detail-ep-thumb, html.desktop .detail-ep-thumbbox { width: 120px; height: 68px; }
 html.desktop .detail-ep-plot, html.desktop .detail-ep-rating, html.desktop .season-row .season-sub { font-size: 12px; }
@@ -311,7 +365,7 @@ html.desktop .first-main .onboarding-steps { font-size: 15px; margin-bottom: 24p
 html.desktop .first-actions > .btn { width: 320px; height: 40px; margin: 0 0 8px; font-size: 14px; }
 html.desktop .first-more { flex-wrap: wrap; margin-top: 8px; }
 html.desktop .first-more > .btn { height: 32px; margin: 0 8px 8px 0; padding: 0 12px; font-size: 13px; }
-html.desktop .first-main .disclaimer { width: 320px; margin-top: 16px; font-size: 12px; }
+html.desktop .first-main .disclaimer { width: 320px; margin-top: 16px; font-size: 12px; text-align: left; }
 html.desktop .first-mascot { width: auto; margin-left: 64px; }
 html.desktop .first-mascot .brand-mascot { width: clamp(180px, 24vw, 320px); height: auto; }
 html.desktop .first-phone { width: 320px; margin-left: 48px; padding: 20px 0; }
@@ -329,6 +383,7 @@ html.desktop .splash { font-size: 14px; }
 
 /* ---------- reprodutor ---------- */
 html.desktop .osd { padding: 48px 24px 16px; }
+html.desktop body:not(.light) .osd::before { background: linear-gradient(to top, rgba(8, 10, 12, 0.94) 0%, rgba(8, 10, 12, 0.72) 72%, rgba(8, 10, 12, 0) 100%); }
 html.desktop .osd .chnum { font-size: 20px; font-weight: 600; }
 html.desktop .osd .chname { font-size: 18px; }
 html.desktop .osd .top > * + * { margin-left: 12px; }
@@ -339,7 +394,11 @@ html.desktop .osd .times { font-size: 12px; margin-top: 4px; }
 html.desktop .osd .hints { display: none; }
 html.desktop .ctl { margin-top: 8px; }
 html.desktop .ctl > * { margin: 0 4px 0 0; }
-html.desktop .pbtn { height: 36px; padding: 0 12px; font-size: 13px; border-radius: 8px; font-family: inherit; color: inherit; }
+html.desktop .pbtn { position: relative; height: 36px; padding: 0 12px; font-size: 13px; border-radius: 8px; font-family: inherit; color: inherit; }
+html.desktop .pbtn:not(.main) .pbtn-label { display: none; position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); margin: 0; padding: 3px 8px; border-radius: 6px; background: var(--panel); border: 1px solid var(--line); color: var(--text); font-size: 12px; white-space: nowrap; pointer-events: none; z-index: 12; }
+html.desktop .pbtn:not(.main):hover .pbtn-label,
+html.desktop .pbtn:not(.main).tab-focus .pbtn-label,
+html.desktop.by-key .pbtn:not(.main).focus .pbtn-label { display: block; }
 html.desktop .pbtn .pbtn-icon { font-size: 20px; }
 html.desktop .ctl .pbtn.back { order: 3; margin-left: 8px; }
 html.desktop .tn-volume { order: 1; display: flex; align-items: center; margin-left: auto; height: 36px; padding: 0 8px; }
@@ -352,7 +411,7 @@ html.desktop .player-clock { font-size: 14px; top: calc(var(--title-h) + 8px); r
 html.desktop .player-entry { font-size: 40px; top: 72px; right: 24px; }
 html.desktop .player-corner-note { font-size: 14px; left: 24px; bottom: 24px; padding: 6px 12px; }
 html.desktop .player-status { font-size: 16px; padding: 12px 20px; }
-html.desktop .player-status.err { font-size: 15px; max-width: 70vw; }
+html.desktop .player-status.err { font-size: 15px; max-width: 70vw; border: 1px solid rgba(255, 255, 255, 0.16); color: #fff; }
 html.desktop .menu-overlay { width: 340px; padding: calc(var(--title-h) + 8px) 12px 12px; overflow: auto; }
 html.desktop .menu-overlay .opt { height: 36px; font-size: 14px; padding: 0 10px; cursor: pointer; }
 html.desktop .menu-overlay .grp { font-size: 12px; margin: 12px 0 4px 4px; }
@@ -379,6 +438,12 @@ html.desktop .next-episode-card, html.desktop .intro-skip-hint { font-size: 14px
   html.desktop .content { padding-left: 16px; padding-right: 16px; }
   html.desktop .settings-column:first-child { width: 188px !important; }
   html.desktop .detail .cover { width: 200px; height: 300px; }
+  html.desktop .search-bar { flex-wrap: wrap; }
+  html.desktop .search-bar .search-field { flex: 1 1 220px; }
+  html.desktop .search-bar > .chip { margin-top: 4px; }
+  html.desktop .guide-top { flex-wrap: wrap; }
+  html.desktop body.anonymous .menu-profile { position: relative; }
+  html.desktop body.anonymous .menu-profile::after { content: ''; position: absolute; right: 10px; bottom: 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); border: 2px solid var(--bg); }
 }
 @media (max-width: 960px) {
   html.desktop .first-mascot { display: none; }

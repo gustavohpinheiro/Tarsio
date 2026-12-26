@@ -35,6 +35,9 @@ export const DESKTOP_STRINGS: Record<string, [string, string, string]> = {
   'cloud_backup.restore_hint': ['Digite o código ou envie pelo celular pareado (os traços são opcionais).', 'Type the code or send it from the paired phone (dashes are optional).', 'Escribe el código o envíalo desde el móvil vinculado (los guiones son opcionales).'],
   'account.conflict_discarded': ['Atenção: havia mudanças locais não enviadas, mas uma alteração mais recente do painel ou de outro aparelho venceu o conflito e substituirá o que foi mudado aqui.', 'Attention: there were unsent local changes, but a newer change from the panel or another device won the conflict and will replace what was changed here.', 'Atención: había cambios locales sin enviar, pero un cambio más reciente del panel o de otro dispositivo ganó el conflicto y reemplazará lo cambiado aquí.'],
   'history.removed_undo': ['Removido · Desfazer', 'Removed · Undo', 'Eliminado · Deshacer'],
+  'set.add_m3u_file': ['Arquivo M3U local', 'Local M3U file', 'Archivo M3U local'],
+  'set.dns_tv_help1': ['Neste computador, a escolha em Rede e DNS vale para listas, guia e vídeos.', 'On this computer, the choice in Network and DNS applies to playlists, guide and videos.', 'En este equipo, la elección en Red y DNS se aplica a listas, guía y vídeos.'],
+  'set.dns_tv_help2': ['Se preferir, altere o DNS do sistema operacional ou defina um servidor alternativo na lista.', 'If you prefer, change the operating system DNS or set an alternative server on the playlist.', 'Si lo prefieres, cambia el DNS del sistema operativo o define un servidor alternativo en la lista.'],
   'set.source_actions': ['{0}: clique para abrir as opções', '{0}: click to open options', '{0}: haz clic para abrir las opciones'],
   'set.shortcuts_conflict': ['Tecla já usada; escolha outra. ' + BACK_HINT[0] + '.', 'Key already in use; choose another. ' + BACK_HINT[1] + '.', 'Tecla ya asignada; elige otra. ' + BACK_HINT[2] + '.'],
   'set.shortcuts_pick': ['Pressione a próxima tecla. Esc cancela.', 'Press the next key. Esc cancels.', 'Pulsa la siguiente tecla. Esc cancela.'],
@@ -118,7 +121,11 @@ export function installDesktop(back: () => void): void {
       next.classList.add('tab-focus');
       if (next.tagName === 'INPUT' || next.tagName === 'SELECT') next.focus();
       next.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    } else if (e.key === 'Enter' && tabbed && tabbed.isConnected && tabbed.tagName !== 'INPUT') {
+    } else if (
+      tabbed && tabbed.isConnected
+      && tabbed.tagName !== 'INPUT' && tabbed.tagName !== 'SELECT' && tabbed.tagName !== 'TEXTAREA'
+      && (e.key === 'Enter' || (e.key === ' ' && (!document.body.classList.contains('in-player') || !!tabbed.closest('.modal-bg'))))
+    ) {
       e.preventDefault();
       e.stopImmediatePropagation();
       const target = tabbed;
@@ -130,13 +137,21 @@ export function installDesktop(back: () => void): void {
   titleBar();
 }
 
+/** Indica se o elemento pode receber foco pelo Tab no computador. */
+export function isTabStop(el: HTMLElement): boolean {
+  if (el.getClientRects().length === 0) return false;
+  if (el.closest('.tn-titlebar')) return false;
+  if (el.getAttribute('tabindex') === '-1' || el.tabIndex < 0) return false;
+  if (el.classList.contains('disabled') || el.getAttribute('aria-disabled') === 'true') return false;
+  if (el.classList.contains('search-field') && el.querySelector('.sf-input')) return false;
+  return getComputedStyle(el).visibility !== 'hidden';
+}
+
 /** Próximo elemento da ordem do Tab, dentro do diálogo aberto quando há um. */
 function nextStop(current: HTMLElement | null, reverse: boolean): HTMLElement | null {
   const modals = document.querySelectorAll('.modal-bg');
   const scope: ParentNode = modals.length ? modals[modals.length - 1] : document;
-  const stops = Array.from(scope.querySelectorAll<HTMLElement>(TAB_STOPS)).filter(
-    (el) => el.getClientRects().length > 0 && !el.closest('.tn-titlebar') && getComputedStyle(el).visibility !== 'hidden',
-  );
+  const stops = Array.from(scope.querySelectorAll<HTMLElement>(TAB_STOPS)).filter(isTabStop);
   if (!stops.length) return null;
   const at = current ? stops.indexOf(current) : -1;
   return stops[at < 0 ? (reverse ? stops.length - 1 : 0) : (at + (reverse ? -1 : 1) + stops.length) % stops.length];
