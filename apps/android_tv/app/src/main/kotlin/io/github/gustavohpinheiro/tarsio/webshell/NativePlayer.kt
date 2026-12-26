@@ -623,7 +623,7 @@ internal class NonBlockingHlsPlaylistParserFactory(
                     sc.skipUntilUs,
                     sc.canSkipDateRanges,
                     sc.holdBackUs,
-                    sc.partHoldBackUs,
+                    C.TIME_UNSET,
                     false,
                 ),
                 parsed.renditionReports,

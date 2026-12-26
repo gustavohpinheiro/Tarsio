@@ -5,6 +5,7 @@ package io.github.gustavohpinheiro.tarsio.webshell
 
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.hls.playlist.DefaultHlsPlaylistParserFactory
 import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
@@ -64,7 +65,7 @@ class NonBlockingHlsPlaylistParserTest {
             }
             assertFalse(parsed.serverControl.canBlockReload)
             assertEquals(rawParsed.serverControl.holdBackUs, parsed.serverControl.holdBackUs)
-            assertEquals(rawParsed.serverControl.partHoldBackUs, parsed.serverControl.partHoldBackUs)
+            assertEquals(C.TIME_UNSET, parsed.serverControl.partHoldBackUs)
             assertEquals(1, parsed.segments.size)
         } finally {
             server.shutdown()
