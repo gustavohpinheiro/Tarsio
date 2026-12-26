@@ -3,8 +3,9 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { recordingEndKey } from '../src/core/recorder';
+import { AvPlayAdapter } from '../src/player/avplay';
 import { PlayerScreen } from '../src/ui/screens/player';
-import { fakeAdapter, makeController, wasmCore } from './support/playback-fakes';
+import { FakeAvPlay, fakeAdapter, makeController, wasmCore } from './support/playback-fakes';
 
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date('2030-01-01T00:00:00Z')); });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
@@ -208,5 +209,105 @@ describe('gravação cortada por uma queda', () => {
   it('aparece como interrompida, não como concluída', () => {
     expect(recordingEndKey({ status: 'stopped' }, 'interrupted')).toBe('rec.interrupted');
     expect(recordingEndKey({ status: 'completed' }, undefined)).toBe('rec.completed');
+  });
+});
+
+describe('AVPlay suspenso que cai enquanto pausado sob o cartão', () => {
+  it('fecha o reprodutor, marca reopenFailed, mantém o cartão pausado e só reabre no OK', async () => {
+    const api = new FakeAvPlay();
+    const adapter = new AvPlayAdapter(api.api(), wasmCore);
+    const visible = vi.fn();
+    const { p, play, saved } = makeController(adapter);
+    (p as any).d.onVideoVisibilityChanged = visible;
+
+    play();
+    await advance(60);
+    expect(p.state).toBe('playing');
+    api.seekTo(125_000);
+    api.listener.oncurrentplaytime?.(125_000);
+
+    p.suspendForBackground();
+    expect(api.state).toBe('NONE');
+
+    p.resumeFromBackground();
+    await advance(60);
+    expect(p.suspended?.reopenReady).toBe(true);
+    expect(p.state).toBe('paused');
+    expect(api.opens).toBe(2);
+
+    // Servidor fecha a conexão pausada sob o cartão de pausa
+    api.state = 'IDLE';
+    api.listener.onerror?.('PLAYER_ERROR_CONNECTION_FAILED');
+    await advance(60_000);
+
+    expect(api.opens).toBe(2);
+    expect(api.state).toBe('NONE');
+    expect(p.state).toBe('paused');
+    expect(p.suspended).not.toBeNull();
+    expect(p.suspended?.reopenReady).toBe(false);
+    expect(p.suspended?.reopenFailed).toBe(true);
+    expect(visible).toHaveBeenLastCalledWith(false);
+    expect(saved()?.pos).toBe(125);
+
+    // Usuário aperta OK no cartão: reabre tocando do ponto salvo
+    p.resumeSuspended();
+    await advance(60);
+    expect(api.opens).toBe(3);
+    expect(p.suspended).toBeNull();
+    expect(p.state).toBe('playing');
+    expect(api.timeMs).toBe(125_000);
+    p.stopAll();
+  });
+});
+
+describe('catch-up pausado que cai', () => {
+  it('estaciona sem reabrir sozinho e retoma no ponto ao pedir play', async () => {
+    const { a, t } = watching();
+    t.p.stopAll();
+    t.p.overrideNext = 'http://127.0.0.1/catchup/1.ts';
+    t.play();
+    expect(t.p.isCatchup()).toBe(true);
+    a.time(60_000, 1_800_000);
+    a.events.state('paused');
+    a.drop();
+    await advance(10 * MIN);
+    expect(a.open).toHaveBeenCalledTimes(2);
+    expect(t.p.state).toBe('paused');
+    expect(a.live).toBe(0);
+    expect(t.p.position()).toBe(60_000);
+
+    t.p.togglePause();
+    await advance(0);
+    expect(a.open).toHaveBeenCalledTimes(3);
+    expect(a.opened[2].startMs).toBeGreaterThanOrEqual(58_000);
+    expect(t.p.state).toBe('playing');
+    t.p.stopAll();
+  });
+});
+
+describe('filme estacionado preserva duração e permite buscar sem abrir conexão', () => {
+  it('seekToFraction, previewSeek e tempo total usam a última duração conhecida', async () => {
+    const { a, t } = watching(1_800_000);
+    a.events.state('paused');
+    a.drop();
+    expect(a.dur).toBe(0);
+    expect(a.live).toBe(0);
+
+    expect(t.p.duration()).toBe(3_600_000);
+    t.p.seekToFraction(0.75);
+    expect(t.p.position()).toBe(2_700_000);
+    expect(t.saved()?.pos).toBe(2700);
+    expect(a.open).toHaveBeenCalledTimes(1);
+    expect(a.seekTo).not.toHaveBeenCalled();
+
+    const tDur = { textContent: '' } as unknown as HTMLElement;
+    const screenObj = {
+      ctx: { playback: t.p, prefs: () => ({}), core: { raw: wasmCore }, savePrefs: vi.fn(), toast: vi.fn() },
+      seekDirection: 0, seekTarget: null as number | null, seekCount: 0, timeline: false, seekTimer: undefined,
+      finishSeek() {}, draw() {}, tDur,
+    };
+    (PlayerScreen.prototype as any).previewSeek.call(screenObj, 1);
+    expect(screenObj.seekTarget).toBeGreaterThan(2_700_000);
+    t.p.stopAll();
   });
 });

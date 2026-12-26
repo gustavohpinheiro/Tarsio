@@ -266,16 +266,18 @@ export class PlaybackController implements PlayerPort {
     // à espera da próxima tentativa o reprodutor está fechado: o que ainda chegar é da abertura anterior
     if (this.closing || (this.retryTimer !== undefined && s !== 'playing')) return;
     // o erro só vira estado depois que `onError` decide: quem observa não vê "erro" no meio de uma reconexão
-    if (s === 'error' && !this.suspended) { this.adapterState = s; this.clearStall(); return; }
-    if (s === 'ended' && this.endedByDrop()) return;
-    const prev = this.state;
-    this.adapterState = s;
-    if (this.suspended && !this.suspended.reopenReady) {
+    if (s === 'error') { this.adapterState = s; this.clearStall(); return; }
+    if (this.suspended) {
+      this.adapterState = s;
       this.clearStall();
+      if (s === 'ended') { this.failSuspended(); return; }
       this.state = 'paused';
       this.notify();
       return;
     }
+    if (s === 'ended' && this.endedByDrop()) return;
+    const prev = this.state;
+    this.adapterState = s;
     this.state = s;
     this.clearStall();
     this.clearStable();
@@ -321,17 +323,25 @@ export class PlaybackController implements PlayerPort {
     this.frameReadyTimer = undefined;
   }
 
+  private failSuspended(): void {
+    if (!this.suspended) return;
+    this.suspended.reopening = false;
+    this.suspended.reopenReady = false;
+    this.suspended.reopenFailed = true;
+    this.suspended.frameReady = false;
+    this.clearFrameReadyTimer();
+    this.closeAdapter();
+    this.holdAwake(false);
+    this.d.onVideoVisibilityChanged?.(false);
+    this.state = 'paused';
+    this.notify();
+  }
+
   private onError(message: string): void {
     this.clearStall();
     this.clearStable();
-    if (this.suspended && !this.suspended.reopenReady) {
-      this.suspended.reopening = false;
-      this.suspended.reopenReady = false;
-      this.suspended.reopenFailed = true;
-      this.d.adapter.stop(true);
-      this.d.onVideoVisibilityChanged?.(false);
-      this.state = 'paused';
-      this.notify();
+    if (this.suspended) {
+      this.failSuspended();
       return;
     }
     if (this.parked || this.retryTimer !== undefined || this.errorHandled) return;
@@ -417,7 +427,7 @@ export class PlaybackController implements PlayerPort {
     outage.since ??= now;
     this.playedMs = 0;
     // pausado não há o que insistir: reabre quando pedirem para tocar (nenhuma conexão até lá)
-    if (this.pausedByUser && !this.live && !this.catchup) { this.park(); return true; }
+    if (this.pausedByUser && !this.live) { this.park(); return true; }
     if (refused) this.refusals++;
     else this.attempts++;
     // o formato alternativo não tocou: as próximas tentativas voltam ao preferido
@@ -455,7 +465,7 @@ export class PlaybackController implements PlayerPort {
 
   pausePlayback(): void {
     if (this.parked) return;
-    if (!this.live && !this.catchup) {
+    if (!this.live) {
       this.pausedByUser = true;
       // pausa pedida durante a reconexão: não há reprodutor para pausar
       if (this.lastOpen && (this.retryTimer !== undefined || this.reconnecting > 0)) { this.park(); return; }
@@ -581,6 +591,12 @@ export class PlaybackController implements PlayerPort {
     const now = this.d.adapter.position();
     if (this.state === 'error') return Math.max(this.lastPosMs, now || 0);
     return now > 0 ? now : this.lastPosMs;
+  }
+
+  /** Duração confiável (ms): mantém a última conhecida quando o reprodutor está fechado ou estacionado. */
+  duration(): number {
+    if (this.parked || this.retryTimer !== undefined) return this.lastDurMs;
+    return this.d.adapter.duration() || this.lastDurMs;
   }
 
   /** Ponto do filme que está guardado (s), ou `null` quando não há o que prometer. */
@@ -748,7 +764,7 @@ export class PlaybackController implements PlayerPort {
     this.errorHandled = false;
     this.parked = false;
     this.clearStable();
-    if (!reconnect) { this.pausedByUser = false; }
+    if (!reconnect) { this.pausedByUser = !!a.startPaused; }
     if (!reconnect) { this.cancelRetry(); this.endOutage(); this.holdAwake(false); this.prematureEndMs = null; }
     const snap = this.d.core.snapshot();
     const ua = a.req.headers['User-Agent'];
@@ -1269,14 +1285,14 @@ export class PlaybackController implements PlayerPort {
   }
 
   seekBy(ms: number): void {
-    const dur = this.d.adapter.duration() || this.lastDurMs;
+    const dur = this.duration();
     const target = this.position() + ms;
     this.seekTo(dur > 0 ? Math.min(dur - 1000, Math.max(0, target)) : Math.max(0, target));
   }
 
   /** Vai para uma fração (0..1) da duração (clique na barra de progresso). */
   seekToFraction(f: number): void {
-    const dur = this.d.adapter.duration();
+    const dur = this.duration();
     if (dur > 0) this.seekTo(Math.max(0, Math.min(dur - 1000, Math.floor(dur * f))));
   }
 

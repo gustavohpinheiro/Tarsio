@@ -206,7 +206,7 @@ export class PlayerScreen implements Screen {
         bar: this.bar,
         fill: this.barFill,
         seekable: () => !ctx.playback.live,
-        duration: () => ctx.playback.adapter.duration(),
+        duration: () => ctx.playback.duration?.() ?? ctx.playback.adapter.duration(),
         seek: (fraction) => {
           this.subtitleQueue.clear();
           ctx.playback.seekToFraction(fraction);
@@ -535,7 +535,7 @@ export class PlayerScreen implements Screen {
       this.times.style.display = 'none';
     } else {
       const pos = (this.seekTarget === null ? pb.position() : this.seekTarget) / 1000;
-      const dur = pb.adapter.duration() / 1000;
+      const dur = (pb.duration?.() ?? pb.adapter.duration()) / 1000;
       this.set('prog', this.progLine, '');
       this.set('next', this.nextLine, '');
       const w = dur > 0 ? Math.min(100, (pos / dur) * 100) : entry ? ratioOf(entry) * 100 : 0;
@@ -1030,7 +1030,7 @@ export class PlayerScreen implements Screen {
 
   private previewSeek(direction: number): void {
     const pb = this.ctx.playback;
-    const dur = pb.adapter.duration();
+    const dur = pb.duration?.() ?? pb.adapter.duration();
     if (dur <= 0) return;
     if (this.seekDirection !== direction || this.seekTarget === null) this.seekCount = 0;
     this.seekDirection = direction;
