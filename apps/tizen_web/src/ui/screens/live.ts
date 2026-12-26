@@ -160,7 +160,7 @@ export class LiveScreen extends MainScreen {
     this.empty = h('div', { class: 'empty-inline muted', text: tr('search.empty') });
     this.empty.style.display = 'none';
     this.loading = new CatalogLoading('live', () => this.ctx.snap().counts.live);
-    this.previewBox = h('div', { class: 'preview' }, h('div', { class: 'ph', text: tr('live.press_ok') }));
+    this.previewBox = h('div', { class: isDesktopUi() ? 'preview preview-opaque' : 'preview' }, h('div', { class: 'ph', text: tr('live.press_ok') }));
     this.epgBox = h('div', { class: 'epg-card' });
     this.epgPickBtn = h('button', {
       attrs: { type: 'button' },
@@ -636,6 +636,10 @@ export class LiveScreen extends MainScreen {
     const message = current && player.state === 'error' ? tr('live.preview_unavailable')
       : current && (player.state === 'loading' || player.state === 'buffering') ? tr('live.preview_loading')
       : current && player.state === 'playing' ? '' : tr('live.press_ok');
+    if (isDesktopUi()) {
+      const showingVideo = current && (player.state === 'playing' || player.state === 'buffering');
+      this.previewBox.classList.toggle('preview-opaque', !showingVideo);
+    }
     const placeholder = this.previewBox.querySelector('.ph');
     if (placeholder) placeholder.textContent = message;
   }
