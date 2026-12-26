@@ -80,6 +80,7 @@ body.native-video #stage {
 }
 /* Sem vídeo nativo na tela, pinta a cor do tema no próprio palco: a camada de degradê fica num
    pseudo-elemento, que a TV Tizen 5.5 não pinta, e sem isso o fundo ficava na cor padrão da TV. */
+body.native-video:not(.native-video-visible),
 body.native-video:not(.native-video-visible) #stage {
   background: var(--bg);
 }
