@@ -118,7 +118,11 @@ export function installDesktop(back: () => void): void {
       next.classList.add('tab-focus');
       if (next.tagName === 'INPUT' || next.tagName === 'SELECT') next.focus();
       next.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    } else if (e.key === 'Enter' && tabbed && tabbed.isConnected && tabbed.tagName !== 'INPUT') {
+    } else if (
+      tabbed && tabbed.isConnected
+      && tabbed.tagName !== 'INPUT' && tabbed.tagName !== 'SELECT' && tabbed.tagName !== 'TEXTAREA'
+      && (e.key === 'Enter' || (e.key === ' ' && (!document.body.classList.contains('in-player') || !!tabbed.closest('.modal-bg'))))
+    ) {
       e.preventDefault();
       e.stopImmediatePropagation();
       const target = tabbed;
@@ -130,13 +134,21 @@ export function installDesktop(back: () => void): void {
   titleBar();
 }
 
+/** Indica se o elemento pode receber foco pelo Tab no computador. */
+export function isTabStop(el: HTMLElement): boolean {
+  if (el.getClientRects().length === 0) return false;
+  if (el.closest('.tn-titlebar')) return false;
+  if (el.getAttribute('tabindex') === '-1' || el.tabIndex < 0) return false;
+  if (el.classList.contains('disabled') || el.getAttribute('aria-disabled') === 'true') return false;
+  if (el.classList.contains('search-field') && el.querySelector('.sf-input')) return false;
+  return getComputedStyle(el).visibility !== 'hidden';
+}
+
 /** Próximo elemento da ordem do Tab, dentro do diálogo aberto quando há um. */
 function nextStop(current: HTMLElement | null, reverse: boolean): HTMLElement | null {
   const modals = document.querySelectorAll('.modal-bg');
   const scope: ParentNode = modals.length ? modals[modals.length - 1] : document;
-  const stops = Array.from(scope.querySelectorAll<HTMLElement>(TAB_STOPS)).filter(
-    (el) => el.getClientRects().length > 0 && !el.closest('.tn-titlebar') && getComputedStyle(el).visibility !== 'hidden',
-  );
+  const stops = Array.from(scope.querySelectorAll<HTMLElement>(TAB_STOPS)).filter(isTabStop);
   if (!stops.length) return null;
   const at = current ? stops.indexOf(current) : -1;
   return stops[at < 0 ? (reverse ? stops.length - 1 : 0) : (at + (reverse ? -1 : 1) + stops.length) % stops.length];

@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { FULLSCREEN } from '../src/player/adapter';
-import { DESKTOP_STRINGS, releaseAfterUse } from '../src/ui/desktop';
+import { DESKTOP_STRINGS, isTabStop, releaseAfterUse } from '../src/ui/desktop';
 import { ignoreCarriedClicks, isDesktopUi, shellCall } from '../src/ui/desktopmode';
 import { LiveScreen } from '../src/ui/screens/live';
 import { applyStage } from '../src/ui/layout';
@@ -140,6 +140,26 @@ describe('interface de computador', () => {
     vi.stubGlobal('window', { TarsioShell: { call } });
     expect(shellCall('minimizeWindow', 1)).toBe('ok');
     expect(call).toHaveBeenCalledWith('minimizeWindow', [1]);
+  });
+
+  it('a ordem do Tab ignora botões ocultos da barra, desabilitados e o contêiner duplicado da busca', () => {
+    vi.stubGlobal('getComputedStyle', () => ({ visibility: 'visible' }));
+    const make = (opts: { rects?: number; titlebar?: boolean; tabindex?: string; disabled?: boolean; ariaDisabled?: string; searchInput?: boolean } = {}) => ({
+      getClientRects: () => Array.from({ length: opts.rects ?? 1 }),
+      closest: (sel: string) => (sel === '.tn-titlebar' && opts.titlebar ? {} : null),
+      getAttribute: (name: string) => (name === 'tabindex' ? opts.tabindex ?? null : name === 'aria-disabled' ? opts.ariaDisabled ?? null : null),
+      tabIndex: opts.tabindex === '-1' ? -1 : 0,
+      classList: { contains: (name: string) => (name === 'disabled' && !!opts.disabled) || (name === 'search-field' && !!opts.searchInput) },
+      querySelector: (sel: string) => (sel === '.sf-input' && opts.searchInput ? {} : null),
+    }) as unknown as HTMLElement;
+
+    expect(isTabStop(make())).toBe(true);
+    expect(isTabStop(make({ rects: 0 }))).toBe(false);
+    expect(isTabStop(make({ titlebar: true }))).toBe(false);
+    expect(isTabStop(make({ tabindex: '-1' }))).toBe(false);
+    expect(isTabStop(make({ disabled: true }))).toBe(false);
+    expect(isTabStop(make({ ariaDisabled: 'true' }))).toBe(false);
+    expect(isTabStop(make({ searchInput: true }))).toBe(false);
   });
 });
 
