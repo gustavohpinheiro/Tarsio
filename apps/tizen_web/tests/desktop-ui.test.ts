@@ -8,6 +8,7 @@ import { DESKTOP_STRINGS, isTabStop, releaseAfterUse } from '../src/ui/desktop';
 import { ignoreCarriedClicks, isDesktopUi, shellCall } from '../src/ui/desktopmode';
 import { LiveScreen } from '../src/ui/screens/live';
 import { applyStage } from '../src/ui/layout';
+import { ModalHost } from '../src/ui/modal';
 import { overrideStrings, setLang, tr } from '../src/ui/strings';
 import { fitGrid } from '../src/ui/virtual';
 
@@ -160,6 +161,46 @@ describe('interface de computador', () => {
     expect(isTabStop(make({ disabled: true }))).toBe(false);
     expect(isTabStop(make({ ariaDisabled: 'true' }))).toBe(false);
     expect(isTabStop(make({ searchInput: true }))).toBe(false);
+  });
+
+  it('diálogos no computador oferecem botão de fechar e saída pelo fundo', () => {
+    computer();
+    const listeners: Record<string, ((e?: any) => void)[]> = {};
+    const makeEl = (tag: string, props: any = {}, ...children: any[]) => {
+      const node: any = {
+        tagName: tag.toUpperCase(),
+        textContent: props.text ?? '',
+        children: children.filter(Boolean),
+        style: {},
+        attrs: props.attrs ?? {},
+        className: props.class ?? '',
+        classList: { toggle() {} },
+        setAttribute(k: string, v: string) { this.attrs[k] = v; },
+        addEventListener(type: string, fn: (e?: any) => void) { (listeners[type] ??= []).push(fn); },
+        insertBefore(child: any) { this.children.unshift(child); },
+        appendChild(child: any) { this.children.push(child); },
+        remove() {},
+      };
+      return node;
+    };
+    const root = makeEl('div');
+    const host = new ModalHost(root as unknown as HTMLElement);
+    const origCreate = globalThis.document;
+    vi.stubGlobal('document', {
+      ...origCreate,
+      createElement: (tag: string) => makeEl(tag),
+      createTextNode: (text: string) => ({ textContent: text }),
+    });
+    const cancel = vi.fn();
+    host.choose('Opções', [{ label: 'A', value: 'a' }, { label: 'Remover', value: 'r', danger: true, divider: true }], () => {}, cancel);
+    expect(host.open).toBe(true);
+    const bg = root.children[0];
+    expect(bg.children[0].attrs.role).toBe('dialog');
+    // clique fora fecha
+    const clickHandlers = listeners.click ?? [];
+    clickHandlers[clickHandlers.length - 1]({ target: bg });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(host.open).toBe(false);
   });
 });
 

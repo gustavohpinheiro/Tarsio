@@ -1372,7 +1372,7 @@ export class SettingsScreen extends MainScreen {
         { label: tr('source.only'), value: 'only' },
         { label: tr('set.alt_edit') + (alt ? `  (${tr('set.alt_value', alt)})` : ''), value: 'alt' },
         ...(this.ctx.snap().sources.find(s => s.id === id)?.kind === 'xtream' ? [{ label: tr('player.format'), value: 'format' as const }] : []),
-        { label: tr('common.remove'), value: 'remove' },
+        { label: tr('common.remove'), value: 'remove', danger: true, divider: true },
       ],
       (v) => {
         if (v === 'refresh') { if (this.ctx.core.raw.source_enabled(id)) this.ctx.dispatch({ type: 'refresh_source', id }); else this.ctx.toast(tr('source.off_notice')); }

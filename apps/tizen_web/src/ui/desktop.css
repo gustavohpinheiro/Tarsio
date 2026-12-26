@@ -278,6 +278,14 @@ html.desktop .pair-qr { width: 240px; height: 240px; }
 /* ---------- diálogos e avisos ---------- */
 html.desktop .modal, html.desktop .news-modal { width: min(560px, 92vw); max-height: 86vh; overflow: auto; padding: 20px 24px; border-radius: 12px; }
 html.desktop .modal h2 { font-size: 18px; }
+html.desktop .modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+html.desktop .modal-head h2 { margin: 0; }
+html.desktop .modal-close { width: 32px; height: 32px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 20px; line-height: 1; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+html.desktop .modal-close:hover { background: var(--hover); color: var(--text); }
+html.desktop .choose-divider { height: 1px; background: var(--hair); margin: 6px 4px; }
+html.desktop .setting.choose-danger { color: var(--danger); }
+html.desktop .setting.choose-danger:hover { background: var(--palette-danger-dark); }
+html.desktop body.theme-light .setting.choose-danger:hover { background: var(--palette-danger-light); }
 html.desktop .modal .hint, html.desktop .modal .warn, html.desktop .note { font-size: 12px; }
 html.desktop .field input, html.desktop .field select, html.desktop .epg-pick-input { height: 36px; font-size: 14px; }
 html.desktop .field label { font-size: 12px; margin-bottom: 4px; }
@@ -285,6 +293,7 @@ html.desktop .field, html.desktop .field.focus { margin: 8px 0; border: 0; outli
 html.desktop .field input, html.desktop .field select, html.desktop .epg-pick-input { border-width: 1px; }
 html.desktop .choose-list { max-height: 60vh; overflow: auto; }
 html.desktop .news-body { font-size: 14px; }
+html.desktop .pin-modal .search-box.pin-slots { height: 48px; font-size: 22px; margin-bottom: 12px; padding: 0 16px; border-radius: 8px; }
 html.desktop .numpad { grid-template-columns: repeat(3, 72px); }
 html.desktop .backup-code { font-size: 18px; }
 html.desktop .account-lgpd, html.desktop .account-diff { font-size: 13px; }
@@ -343,7 +352,7 @@ html.desktop .first-main .onboarding-steps { font-size: 15px; margin-bottom: 24p
 html.desktop .first-actions > .btn { width: 320px; height: 40px; margin: 0 0 8px; font-size: 14px; }
 html.desktop .first-more { flex-wrap: wrap; margin-top: 8px; }
 html.desktop .first-more > .btn { height: 32px; margin: 0 8px 8px 0; padding: 0 12px; font-size: 13px; }
-html.desktop .first-main .disclaimer { width: 320px; margin-top: 16px; font-size: 12px; }
+html.desktop .first-main .disclaimer { width: 320px; margin-top: 16px; font-size: 12px; text-align: left; }
 html.desktop .first-mascot { width: auto; margin-left: 64px; }
 html.desktop .first-mascot .brand-mascot { width: clamp(180px, 24vw, 320px); height: auto; }
 html.desktop .first-phone { width: 320px; margin-left: 48px; padding: 20px 0; }
