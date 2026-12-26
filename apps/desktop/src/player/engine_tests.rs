@@ -322,6 +322,8 @@ struct Recorder(Arc<Mutex<Vec<Value>>>, Arc<Probe>);
 struct Probe {
     player: std::sync::OnceLock<std::sync::Weak<Player>>,
     open_paths: Mutex<Vec<Option<String>>>,
+    /// Every keep-awake change, in order.
+    awake: Mutex<Vec<bool>>,
     /// How many times the background downloads were told to stop.
     holds: std::sync::atomic::AtomicUsize,
 }
@@ -339,7 +341,9 @@ impl Stage for Recorder {
         let start = script.rfind("onPlayer(").expect("event") + "onPlayer(".len();
         lock(&self.0).push(serde_json::from_str(&script[start..script.len() - 1]).expect("json"));
     }
-    fn set_awake(&self, _awake: bool) {}
+    fn set_awake(&self, awake: bool) {
+        lock(&self.1.awake).push(awake);
+    }
     fn hls_variant(&self, url: &str, user_agent: &str, cancel: &AtomicBool) -> Option<String> {
         if let Some(mpv) = self.1.player.get().and_then(std::sync::Weak::upgrade).and_then(|p| p.current()) {
             lock(&self.1.open_paths).push(mpv.get("path"));
@@ -1127,4 +1131,15 @@ fn a_seek_asked_for_while_the_master_downloads_is_applied() {
     let position = player.current().expect("engine").number("time-pos").unwrap_or(0.0);
     assert!(position >= 4.5, "the seek was lost: at {position} s");
     player.shutdown();
+}
+
+#[test]
+fn the_page_can_keep_the_computer_awake_while_it_waits_to_reconnect() {
+    let probe = Arc::new(Probe::default());
+    let player = Player::new(Arc::new(Recorder(Arc::default(), Arc::clone(&probe))), libmpv());
+    let player = Arc::new(player);
+    player.call("playerStop", &[]);
+    player.call("playerKeepAwake", &[json!(true)]);
+    player.call("playerKeepAwake", &[json!(false)]);
+    assert_eq!(*lock(&probe.awake), [false, true, false]);
 }

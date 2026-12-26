@@ -51,6 +51,12 @@ interface AvPlayListener {
   onsubtitlechange?: (duration: string, text: string, type: string, attr: unknown) => void;
 }
 
+/** Subconjunto de `webapis.appcommon`: o protetor de tela da TV. */
+interface AppCommonApi {
+  AppCommonScreenSaverState: { SCREEN_SAVER_OFF: unknown; SCREEN_SAVER_ON: unknown };
+  setScreenSaver(state: unknown): void;
+}
+
 /** Subconjunto da API `webapis.avplay` usado aqui. */
 export interface AvPlayApi {
   open(url: string): void;
@@ -129,6 +135,8 @@ export class AvPlayAdapter implements PlayerAdapter {
   open(url: string, o: OpenOptions): Promise<void> {
     this.flushTeardown();
     this.close();
+    // uma queda pode ter deixado o objeto aberto sem o adaptador saber; `open` fora de NONE lança para sempre
+    this.ensureClosed();
     this.pausedHold = !!o.startPaused;
     const generation = ++this.generation;
     const current = () => generation === this.generation;
@@ -206,10 +214,32 @@ export class AvPlayAdapter implements PlayerAdapter {
           },
         );
       } catch (e) {
+        // falhou ao abrir ou configurar: nada fica aberto para a próxima tentativa
+        this.opened = false;
+        this.nativeClose();
+        this.ensureClosed();
         this.setState('error');
         reject(e instanceof Error ? e : new Error(String(e)));
       }
     });
+  }
+
+  /** Estado nativo, quando o aparelho o informa. */
+  private nativeState(): string | null {
+    try {
+      return typeof this.api.getState === 'function' ? this.api.getState() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Fecha o que o AVPlay ainda diz ter aberto, mesmo que o adaptador já o considere fechado. */
+  private ensureClosed(): void {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const state = this.nativeState();
+      if (!state || state === 'NONE') return;
+      this.nativeClose();
+    }
   }
 
   private safeDuration(): number {
@@ -270,6 +300,15 @@ export class AvPlayAdapter implements PlayerAdapter {
     return this.opened;
   }
 
+  keepAwake(on: boolean): void {
+    try {
+      const common = (globalThis as unknown as { webapis?: { appcommon?: AppCommonApi } }).webapis?.appcommon;
+      if (!common) return;
+      const states = common.AppCommonScreenSaverState;
+      common.setScreenSaver(on ? states.SCREEN_SAVER_OFF : states.SCREEN_SAVER_ON);
+    } catch { /* TV sem a API */ }
+  }
+
   private teardownPending = false;
   private teardownTimers: ReturnType<typeof setTimeout>[] = [];
 
@@ -279,6 +318,7 @@ export class AvPlayAdapter implements PlayerAdapter {
     for (const t of this.teardownTimers) clearTimeout(t);
     this.teardownTimers = [];
     this.nativeClose();
+    this.ensureClosed();
   }
 
   private nativeClose(): void {
@@ -306,7 +346,11 @@ export class AvPlayAdapter implements PlayerAdapter {
     this.generation++;
     this.pausedHold = false;
     this.bufferingPercent = null;
-    if (!this.opened) return;
+    if (!this.opened) {
+      // com uma parada já agendada, ela cuida do objeto
+      if (!this.teardownPending) this.ensureClosed();
+      return;
+    }
     this.opened = false;
     this.quality = null;
     this.qualityCheckedAt = -Infinity;
@@ -317,6 +361,7 @@ export class AvPlayAdapter implements PlayerAdapter {
       return;
     }
     this.nativeClose();
+    this.ensureClosed();
     this.setState('idle');
   }
 

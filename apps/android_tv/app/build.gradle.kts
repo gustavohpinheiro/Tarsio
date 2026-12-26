@@ -167,6 +167,8 @@ android {
         unitTests.isReturnDefaultValues = true
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
+            // o TLS (Conscrypt) sob o Robolectric lê campos internos de `java.net`
+            it.jvmArgs("--add-opens=java.base/java.net=ALL-UNNAMED")
             if (gradle.startParameter.isOffline) {
                 val base = File(System.getProperty("user.home"), ".m2/repository/org/robolectric/android-all-instrumented")
                 val jarDir = if (base.isDirectory) {

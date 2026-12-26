@@ -109,6 +109,7 @@ export class PlayerScreen implements Screen {
   private sleepDeadline = 0;
   private sleepAtEnd = false;
   private sleepWarned = false;
+  private sleepWaiting = false;
   private sleepWarningOpen = false;
   private btnSkip: HTMLElement;
   private btnRecord: HTMLElement;
@@ -205,7 +206,7 @@ export class PlayerScreen implements Screen {
         bar: this.bar,
         fill: this.barFill,
         seekable: () => !ctx.playback.live,
-        duration: () => ctx.playback.adapter.duration(),
+        duration: () => ctx.playback.duration?.() ?? ctx.playback.adapter.duration(),
         seek: (fraction) => {
           this.subtitleQueue.clear();
           ctx.playback.seekToFraction(fraction);
@@ -399,7 +400,10 @@ export class PlayerScreen implements Screen {
     this.last.errorState = st;
     let msg = '';
     let base = '';
-    if (pb.reconnecting > 0) msg = tr('player.reconnecting', pb.reconnecting, pb.maxRetries);
+    if (pb.reconnecting > 0) {
+      const saved = pb.savedPointSec?.() ?? null;
+      msg = saved === null ? tr('player.reconnecting', pb.reconnecting) : tr('player.reconnecting_saved', pb.reconnecting, fmtDuration(saved));
+    }
     else if (st === 'error') msg = pb.errorMessage();
     else if (st === 'loading' || st === 'buffering') {
       const pct = this.pctThrottle.next(pb.adapter.bufferPercent?.() ?? null, Date.now());
@@ -530,8 +534,8 @@ export class PlayerScreen implements Screen {
       }
       this.times.style.display = 'none';
     } else {
-      const pos = (this.seekTarget === null ? pb.adapter.position() : this.seekTarget) / 1000;
-      const dur = pb.adapter.duration() / 1000;
+      const pos = (this.seekTarget === null ? pb.position() : this.seekTarget) / 1000;
+      const dur = (pb.duration?.() ?? pb.adapter.duration()) / 1000;
       this.set('prog', this.progLine, '');
       this.set('next', this.nextLine, '');
       const w = dur > 0 ? Math.min(100, (pos / dur) * 100) : entry ? ratioOf(entry) * 100 : 0;
@@ -671,14 +675,14 @@ export class PlayerScreen implements Screen {
     if (live || !seriesId) return false;
     if (this.manualSkipSeconds() <= 0) return false;
     if (this.ctx.prefs?.().introBySeries?.[seriesId]) return false;
-    const pos = this.ctx.playback.adapter.position();
+    const pos = this.ctx.playback.position();
     return pos >= 0 && pos <= MANUAL_SKIP_WINDOW_MS;
   }
 
   private introTarget(): number | null {
     const sid = this.seriesId(); if (!sid) return null;
     const mark = this.ctx.prefs().introBySeries?.[sid]; if (!mark) return null;
-    const pos = this.ctx.playback.adapter.position();
+    const pos = this.ctx.playback.position();
     const raw = this.ctx.core.raw;
     return raw.intro_skip_target(pos, mark.startMs, mark.endMs) ?? null;
   }
@@ -687,7 +691,7 @@ export class PlayerScreen implements Screen {
     const hasMark = !!(sid && this.ctx.prefs?.().introBySeries?.[sid]);
     if (hasMark) {
       const target = this.introTarget();
-      if (target !== null) { this.subtitleQueue.clear(); this.ctx.playback.adapter.seekTo(target); }
+      if (target !== null) { this.subtitleQueue.clear(); this.ctx.playback.seekTo(target); }
       return;
     }
     const sec = this.manualSkipSeconds();
@@ -716,13 +720,13 @@ export class PlayerScreen implements Screen {
       }
       const updated = { ...current };
       if (choice === 'clear') delete updated[sid];
-      else { const endMs = Math.floor(this.ctx.playback.adapter.position()); if (endMs <= 0) return; updated[sid] = { startMs: 0, endMs }; }
+      else { const endMs = Math.floor(this.ctx.playback.position()); if (endMs <= 0) return; updated[sid] = { startMs: 0, endMs }; }
       this.ctx.savePrefs({ introBySeries: updated }); this.draw();
     });
   }
   private markCredits(): void {
     const sid = this.seriesId(); if (!sid) return;
-    const value = Math.floor(this.ctx.playback.adapter.position()); if (value <= 0) return;
+    const value = Math.floor(this.ctx.playback.position()); if (value <= 0) return;
     this.ctx.savePrefs({ creditsBySeries: { ...this.ctx.prefs().creditsBySeries, [sid]: value } });
     this.ctx.toast(tr('series.credits_saved'));
   }
@@ -730,7 +734,14 @@ export class PlayerScreen implements Screen {
   private updateConveniences(): void {
     const pb = this.ctx.playback; const id = pb.currentId; const now = Date.now();
     const rules = this.ctx.core.raw;
-    if (rules.sleep_due(this.sleepDeadline, now, this.sleepAtEnd, pb.state === 'ended')) {
+    const sleepDue = rules.sleep_due(this.sleepDeadline, now, this.sleepAtEnd, pb.state === 'ended');
+    // parar o vídeo encerraria a gravação feita por ele: o temporizador espera ela acabar
+    const recording = sleepDue && pb.state !== 'ended' && !!id && !!this.ctx.recorder?.isRecordingChannel(id);
+    if (recording && !this.sleepWaiting) {
+      this.sleepWaiting = true; this.ctx.toast(tr('sleep.after_recording'));
+      if (this.sleepWarningOpen) { this.sleepWarningOpen = false; this.ctx.modal.closeTop(); }
+    }
+    if (sleepDue && !recording) {
       this.sleepDeadline = 0; this.sleepAtEnd = false; this.nextId = null; this.nextCard.style.display = 'none';
       if (this.sleepWarningOpen) { this.sleepWarningOpen = false; this.ctx.modal.closeTop(); }
       if (this.active) { pb.saveProgress(true); this.ctx.dispatch({ type: 'key', key: 'back' }); }
@@ -738,7 +749,7 @@ export class PlayerScreen implements Screen {
       return;
     }
     const duration = pb.adapter.duration(), position = pb.adapter.position();
-    if (rules.sleep_warning(this.sleepDeadline, now, this.sleepAtEnd, duration, position, this.sleepWarned)) {
+    if (!recording && rules.sleep_warning(this.sleepDeadline, now, this.sleepAtEnd, duration, position, this.sleepWarned)) {
       this.sleepWarned = true; this.sleepWarningOpen = true;
       this.ctx.modal.choose(tr('sleep.warning'), [
         { label: tr('sleep.extend'), value: true }, { label: tr('sleep.keep'), value: false },
@@ -776,7 +787,7 @@ export class PlayerScreen implements Screen {
     if (!this.ctx.playback.live) options.push({ label: tr('sleep.end'), value: -1 });
     options.push({ label: tr('sleep.off'), value: 0 });
     this.ctx.modal.choose(tr('sleep.menu'), options, n => {
-      this.sleepAtEnd = n === -1; this.sleepDeadline = this.ctx.core.raw.sleep_deadline(Date.now(), n); this.sleepWarned = false;
+      this.sleepAtEnd = n === -1; this.sleepDeadline = this.ctx.core.raw.sleep_deadline(Date.now(), n); this.sleepWarned = false; this.sleepWaiting = false;
       if (this.sleepAtEnd) this.cancelNext();
     });
   }
@@ -853,8 +864,8 @@ export class PlayerScreen implements Screen {
         this.showOsd(); return true;
       case 'info': this.showOsd(); return true;
       case 'play_pause': if (!live) pb.togglePause(); this.showOsd(); return true;
-      case 'play': pb.adapter.play(); return true;
-      case 'pause': pb.adapter.pause(); return true;
+      case 'play': pb.resumePlayback(); return true;
+      case 'pause': pb.pausePlayback(); return true;
       case 'ch_up': case 'ch_down':
         if (live) this.channelStep(k);
         else if (this.seriesId()) this.stepEpisode(k);
@@ -935,7 +946,7 @@ export class PlayerScreen implements Screen {
     const cast = this.ctx.cast;
     if (!id || !cast) return;
     if (cast.isCasting(id)) { cast.stop(); return; }
-    const startMs = pb.live ? 0 : Math.max(0, Math.floor(pb.adapter.position()));
+    const startMs = pb.live ? 0 : Math.max(0, Math.floor(pb.position()));
     this.ctx.castItem?.(id, startMs, () => {
       pb.saveProgress(true);
       // para tudo já (inclusive limpa currentId/state) para não virar prévia ao fechar para o Ao vivo
@@ -1019,11 +1030,11 @@ export class PlayerScreen implements Screen {
 
   private previewSeek(direction: number): void {
     const pb = this.ctx.playback;
-    const dur = pb.adapter.duration();
+    const dur = pb.duration?.() ?? pb.adapter.duration();
     if (dur <= 0) return;
     if (this.seekDirection !== direction || this.seekTarget === null) this.seekCount = 0;
     this.seekDirection = direction;
-    this.seekTarget = Math.max(0, Math.min(dur - 1000, (this.seekTarget === null ? pb.adapter.position() : this.seekTarget) + direction * this.ctx.core.raw.seek_step_ms(this.seekCount++)));
+    this.seekTarget = Math.max(0, Math.min(dur - 1000, (this.seekTarget === null ? pb.position() : this.seekTarget) + direction * this.ctx.core.raw.seek_step_ms(this.seekCount++)));
     this.timeline = true;
     if (this.seekTimer) clearTimeout(this.seekTimer);
     this.seekTimer = setTimeout(() => this.finishSeek(true), 700);
@@ -1032,7 +1043,7 @@ export class PlayerScreen implements Screen {
 
   private finishSeek(commit: boolean): void {
     if (this.seekTimer) clearTimeout(this.seekTimer);
-    if (commit && this.seekTarget !== null) { this.subtitleQueue.clear(); this.ctx.playback.adapter.seekTo(this.seekTarget); }
+    if (commit && this.seekTarget !== null) { this.subtitleQueue.clear(); this.ctx.playback.seekTo(this.seekTarget); }
     this.seekTarget = null; this.seekCount = 0; this.seekDirection = 0; this.draw();
   }
 

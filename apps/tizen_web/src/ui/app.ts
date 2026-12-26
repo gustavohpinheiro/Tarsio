@@ -67,7 +67,7 @@ import { SearchScreen } from './screens/search';
 import { APP_VERSION, SettingsScreen } from './screens/settings';
 import { WatchedScreen } from './screens/watched';
 import { RecordingsScreen } from './screens/recordings';
-import { RecordingController } from '../core/recorder';
+import { recordingEndKey, RecordingController } from '../core/recorder';
 import type { ProgramInfo, RecordingEntry } from '../types';
 import { browserDeviceLang, getLang, mapLocaleToLang, readTizenLocale, resolveInitialLangState, setLang, sourceErrorText, sourceFailureText, tr, type Lang } from './strings';
 import { setLight } from './perfstate';
@@ -496,6 +496,9 @@ export class App implements Ctx {
       onVideoFilterChanged: filter => this.savePrefs({ videoFilterByProfile: { ...this.prefs().videoFilterByProfile, [this.activeProfileId()]: filter } }),
       onVideoFilterFailed: () => this.toast(tr('filter.failed')),
       isRecording: id => !!this.recorder?.isRecordingChannel(id),
+      onDropped: id => {
+        if (this.recorder?.isRecordingChannel(id) && this.recorder.activeState()?.reusingPlayerConn) void this.recorder.stopRecording('stopped', 'interrupted');
+      },
       formatFor: (id) => {
         const source = sourceIdOfItem(this.core.snapshot().sources.filter(s => s.kind === 'xtream'), id);
         if (!source) return null;
@@ -560,15 +563,10 @@ export class App implements Ctx {
         }
       },
       onChange: () => this.refresh(),
-      onFinished: (_entry, reason) => {
-        if (reason === 'storage_full' || reason === 'storage_limit_reached') this.toast(tr('rec.stopped_space'));
-        else if (reason === 'drm_protected') this.toast(tr('rec.err_drm'));
-        else if (reason === 'hls_separate_audio') this.toast(tr('rec.err_hls_separate_audio'));
-        else if (reason === 'hls_variant_changed') this.toast(tr('rec.err_hls_variant_changed'));
-        else if (reason === 'fmp4_unsupported') this.toast(tr('rec.err_fmp4'));
-        else if (reason === 'scheduled_end' || _entry.status === 'completed') this.toast(tr('rec.completed'));
-        else if (_entry.status === 'failed') this.toast(tr('rec.failed', reason || _entry.error || 'erro'));
-        else if (reason !== 'deleted') this.toast(tr('rec.stopped'));
+      onFinished: (entry, reason) => {
+        const key = recordingEndKey(entry, reason);
+        if (key === 'rec.failed') this.toast(tr(key, reason || entry.error || 'erro'));
+        else if (reason !== 'deleted' || key !== 'rec.stopped') this.toast(tr(key));
       },
     });
     images.setIdleCheck(() => !isPlayingNow() && !this.exec?.isLoading() && performance.now() - this.lastInteraction >= 800);

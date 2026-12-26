@@ -25,9 +25,8 @@ const playbackRaw = () => ({
   video_codec: (c: string) => videoCore.video_codec(c),
   video_hdr: (j: string) => videoCore.video_hdr(j),
   video_layout: (r: string, m: string, w: number, h: number, s: number | null, a: boolean) => videoCore.video_layout(r, m, w, h, s, a),
-  playback_retry_delay: (n: number) => videoCore.playback_retry_delay(n),
-  playback_retry_count: () => videoCore.playback_retry_count(),
-  can_reconnect: (o: boolean, p: boolean, i: boolean, k: string) => videoCore.can_reconnect(o, p, i, k),
+  playback_recovery_delay: (c: string, p: boolean, n: number, ms: number) => videoCore.playback_recovery_delay(c, p, n, ms),
+  playback_error_class: (k: string, c: string) => videoCore.playback_error_class(k, c),
   player_error_kind: (m: string, p: boolean) => videoCore.player_error_kind(m, p),
   retryable_player_error: (m: string, p: boolean) => videoCore.retryable_player_error(m, p),
   diagnostic_key: (m: string, p: boolean) => videoCore.diagnostic_key(m, p),
@@ -145,6 +144,7 @@ describe('relógio do player desativável', () => {
     const modal = new ModalHost(root as unknown as HTMLElement);
     const prefs: Prefs = { ...DEFAULT_PREFS, playerClock: 'always' };
     const playback = {
+      position() { return (this as any).adapter.position(); },
       live: false, state: 'playing', reconnecting: 0, currentId: 'v1', suspended: null,
       adapter: { name: 'html5', position: () => 10000, duration: () => 100000 },
       tracks: () => [], nextEpisodeCached: () => null, providerBusy: () => true,

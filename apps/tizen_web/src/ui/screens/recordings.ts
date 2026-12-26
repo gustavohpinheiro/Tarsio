@@ -203,7 +203,7 @@ export class RecordingsScreen extends MainScreen {
         h('div', { class: 'rec-meta ell', text: subParts.join(' · ') }),
       ),
     );
-    el.appendChild(h('span', { class: 'rec-badge rec-badge-' + r.status, text: tr('rec.status_' + r.status) }));
+    el.appendChild(h('span', { class: 'rec-badge rec-badge-' + r.status, text: tr(r.status === 'stopped' && (r.error === 'interrupted' || r.error === 'network_interrupted') ? 'rec.status_interrupted' : 'rec.status_' + r.status) }));
     el.appendChild(h('span', { class: 'rec-del', text: '✕', attrs: { title: tr('rec.delete') } }));
   }
 

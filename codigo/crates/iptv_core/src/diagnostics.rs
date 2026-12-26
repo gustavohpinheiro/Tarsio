@@ -224,10 +224,17 @@ pub fn connection_limit_explains(
 
 /// Chave estável para localização na interface; não expõe endereço nem credenciais.
 pub fn diagnostic_key(e: &DiagnosticEvidence) -> &'static str {
-    let message = e.message.to_ascii_lowercase();
-    if e.offline {
+    let key = evidence_key(e);
+    // "sem conexão" informado pelo aparelho é só uma dica (em algumas TVs o valor fica preso): não
+    // encobre uma causa que o próprio erro já mostra
+    if e.offline && matches!(key, "unknown" | "network" | "timeout" | "dns") {
         return "offline";
     }
+    key
+}
+
+fn evidence_key(e: &DiagnosticEvidence) -> &'static str {
+    let message = e.message.to_ascii_lowercase();
     if let Some(status) = &e.account_status {
         let status = status.to_ascii_lowercase();
         if status == "expired" {
@@ -296,6 +303,8 @@ pub fn diagnostic_key(e: &DiagnosticEvidence) -> &'static str {
         Some(403) => "forbidden",
         Some(404 | 410) => "removed",
         Some(429) => "rate_limited",
+        // usados por alguns painéis quando a conta está no limite de conexões
+        Some(456 | 458) => "connection_limit",
         Some(500..=599) => "provider_down",
         _ if message.contains("file_not_found") => "removed",
         _ if message.contains("network")
@@ -346,6 +355,17 @@ mod human_diagnostic_tests {
             ..Default::default()
         };
         assert_eq!(diagnostic_key(&e), "forbidden");
+    }
+    #[test]
+    fn sem_conexao_nao_encobre_a_causa_do_erro() {
+        let offline = |message: &str| {
+            diagnostic_key(&DiagnosticEvidence { offline: true, message: message.into(), ..Default::default() })
+        };
+        assert_eq!(offline("HTTP 404"), "removed");
+        assert_eq!(offline("HTTP 403"), "forbidden");
+        assert_eq!(offline("PLAYER_ERROR_NOT_SUPPORTED_FILE"), "unsupported");
+        assert_eq!(offline("PLAYER_ERROR_CONNECTION_FAILED"), "offline");
+        assert_eq!(offline("getaddrinfo ENOTFOUND"), "offline");
     }
     #[test]
     fn classifica_evidencias_sem_inventar_causa() {
@@ -475,5 +495,19 @@ mod human_diagnostic_tests {
         assert!(!connection_limit_explains("unsupported", 1, 1, 100, 200, false));
         assert!(!connection_limit_explains("auth", 1, 1, 100, 500, false));
         assert!(!connection_limit_explains("auth", 2, 1, 100, 200, false));
+    }
+}
+
+#[cfg(test)]
+mod connection_limit_tests {
+    use super::*;
+    #[test]
+    fn codigos_de_painel_sao_recusa_por_limite() {
+        for message in ["HTTP 456", "ERROR_CODE_IO_BAD_HTTP_STATUS HTTP 458"] {
+            let evidence = DiagnosticEvidence { message: message.into(), has_played: true, ..Default::default() };
+            let cause = diagnostic_key(&evidence);
+            assert_eq!(cause, "connection_limit");
+            assert_eq!(crate::retry::playback_error_class("http_client", cause), "refused");
+        }
     }
 }

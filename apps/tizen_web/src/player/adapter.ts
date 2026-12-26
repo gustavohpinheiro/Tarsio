@@ -86,6 +86,8 @@ export interface PlayerAdapter {
   /** `true` = só vale reabrindo o fluxo; com `keepStream` aplica o que der sem reabrir. */
   setVideoFilter?(filter: import('../core/video-filter').VideoFilter, keepStream?: boolean): boolean;
   setVideoPosition?(mode: import('./avplay').AvplayPositionMode): void;
+  /** Segura a tela acordada sem vídeo tocando (espera de reconexão); `false` volta ao comportamento normal. */
+  keepAwake?(on: boolean): void;
   /** Quem processa o áudio: Web Audio (`web`), o casco Android (`native`), só a TV (`tv`, AVPlay) ou ninguém (`none`). */
   readonly audioSupport: import('../core/audio').AudioSupport;
   /** Normalização, equalizador e amplificador; vale na hora, sem reiniciar o vídeo. */
