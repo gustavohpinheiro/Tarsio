@@ -161,7 +161,12 @@ class StreamRecorderTest {
         server.enqueue(MockResponse().setResponseCode(200).setBody(okio.Buffer().write(chunk)))
         server.start()
 
-        val recorder = StreamRecorder(context, OkHttpClient()) { _, _ -> }
+        val doneLatch = CountDownLatch(1)
+        val recorder = StreamRecorder(context, OkHttpClient()) { _, body ->
+            if (body.contains("\"completed\"") || body.contains("\"stopped\"") || body.contains("\"failed\"")) {
+                doneLatch.countDown()
+            }
+        }
         val res = recorder.startBackground(
             id = "bg1",
             url = server.url("/live/u/p/1.ts").toString(),
@@ -172,10 +177,7 @@ class StreamRecorderTest {
             reserveBytes = 1024L * 1024L,
         )
         assertTrue(res.getBoolean("ok"))
-        val deadline = System.currentTimeMillis() + 5000
-        while (recorder.isActive() && System.currentTimeMillis() < deadline) {
-            Thread.sleep(25)
-        }
+        assertTrue(doneLatch.await(30, TimeUnit.SECONDS))
         assertFalse(recorder.isActive())
         assertEquals(1, server.requestCount)
         val path = res.getString("path")
