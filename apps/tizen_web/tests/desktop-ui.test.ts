@@ -115,6 +115,25 @@ describe('interface de computador', () => {
     expect(screen.schedulePreview).toHaveBeenCalledTimes(3);
   });
 
+  it('a prévia no computador mantém fundo opaco quando o vídeo não está tocando', () => {
+    computer();
+    const classes = new Set(['preview']);
+    const placeholder = { textContent: '' };
+    const screen = {
+      focused: () => ({ id: 'c1' }),
+      previewBox: {
+        classList: { toggle: (name: string, on?: boolean) => (on ? classes.add(name) : classes.delete(name)) },
+        querySelector: () => placeholder,
+      },
+      ctx: { playback: { currentId: 'c1', state: 'error' } },
+    };
+    (LiveScreen.prototype as unknown as { paintPreview(this: unknown): void }).paintPreview.call(screen);
+    expect(classes.has('preview-opaque')).toBe(true);
+    screen.ctx.playback = { currentId: 'c1', state: 'playing' };
+    (LiveScreen.prototype as unknown as { paintPreview(this: unknown): void }).paintPreview.call(screen);
+    expect(classes.has('preview-opaque')).toBe(false);
+  });
+
   it('fora do app do computador não há chamada à casca', () => {
     expect(shellCall('toggleMaximize')).toBeNull();
     const call = vi.fn(() => 'ok');
