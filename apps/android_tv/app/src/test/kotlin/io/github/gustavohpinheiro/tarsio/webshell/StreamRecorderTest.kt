@@ -178,6 +178,10 @@ class StreamRecorderTest {
         )
         assertTrue(res.getBoolean("ok"))
         assertTrue(doneLatch.await(30, TimeUnit.SECONDS))
+        val deadline = System.currentTimeMillis() + 5000
+        while (recorder.isActive() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
         assertFalse(recorder.isActive())
         assertEquals(1, server.requestCount)
         val path = res.getString("path")
