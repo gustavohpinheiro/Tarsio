@@ -108,4 +108,24 @@ class PlayerConnectionsTest {
         assertTrue(failed.isFailure)
         assertEquals(0, server.stillOpenAtAccept.size)
     }
+
+    @Test
+    fun concurrentRequestsWithinOnePlayerNeverOverlapAtServer() {
+        val connections = PlayerConnections(base)
+        val workers = (1..4).map {
+            thread {
+                repeat(5) {
+                    val req = Request.Builder().url(server.url("/segment")).header("Connection", "close").build()
+                    connections.newCall(req).execute().use { resp ->
+                        assertEquals("data", resp.body!!.string())
+                    }
+                }
+            }
+        }
+        workers.forEach { it.join() }
+        assertEquals(20, server.stillOpenAtAccept.size)
+        assertEquals(listOf(0), server.stillOpenAtAccept.distinct())
+        connections.close()
+        assertEquals(0, server.openCount())
+    }
 }
