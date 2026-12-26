@@ -10,14 +10,17 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.InetAddress
 import java.net.Socket
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 import javax.net.SocketFactory
 
 /**
  * As conexões de um reprodutor. `ExoPlayer.release()` só pede o cancelamento das cargas: o socket fecha depois,
  * na thread de carga, e a abertura seguinte chegava ao servidor antes. [close] fecha os sockets na hora, na
- * thread de quem chama, para o provedor nunca ver duas conexões.
+ * thread de quem chama, para o provedor nunca ver duas conexões; o que sobra para o OkHttp arrumar vai para
+ * [evictOn], porque fechar um socket TLS escreve na rede e na thread principal isso derruba o app.
  */
-class PlayerConnections(base: OkHttpClient) : Call.Factory {
+class PlayerConnections(base: OkHttpClient, private val evictOn: Executor = cleanup) : Call.Factory {
     private val lock = Any()
     private var closed = false
     private val sockets = ArrayList<Socket>()
@@ -41,9 +44,10 @@ class PlayerConnections(base: OkHttpClient) : Call.Factory {
             sockets.clear()
         }
         client.dispatcher.cancelAll()
-        // o socket cru, por baixo do TLS: fechar não escreve nada na rede e pode ser na thread principal
+        // o socket cru, por baixo do TLS: fechar não escreve nada na rede e pode ser na thread principal; quando
+        // volta, o servidor já vê o fim da conexão
         openSockets.forEach { runCatching { it.close() } }
-        client.connectionPool.evictAll()
+        evictOn.execute { client.connectionPool.evictAll() }
     }
 
     private fun track(socket: Socket): Socket {
@@ -55,6 +59,10 @@ class PlayerConnections(base: OkHttpClient) : Call.Factory {
             }
         }
         return socket
+    }
+
+    private companion object {
+        val cleanup: Executor = Executors.newSingleThreadExecutor { task -> Thread(task, "player-close").apply { isDaemon = true } }
     }
 
     private inner class TrackingSocketFactory : SocketFactory() {
