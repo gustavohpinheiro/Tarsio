@@ -4,6 +4,7 @@
 package io.github.gustavohpinheiro.tarsio.webshell
 
 import android.content.Context
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.view.SurfaceView
@@ -18,13 +19,25 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.text.CueGroup
+import androidx.media3.common.util.Util
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.effect.RgbMatrix
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.hls.playlist.DefaultHlsPlaylistParserFactory
+import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
+import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
+import androidx.media3.exoplayer.hls.playlist.HlsPlaylist
+import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParserFactory
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.ParsingLoadable
 import io.github.gustavohpinheiro.tarsio.player.AudioPlan
 import io.github.gustavohpinheiro.tarsio.player.TarsioAudioProcessor
 import io.github.gustavohpinheiro.tarsio.player.TarsioRenderersFactory
@@ -304,7 +317,7 @@ class NativePlayer(
             val bufMs = o.optInt("bufferMs", 0).coerceIn(0, 60_000)
             val own = PlayerConnections(http).also { connections = it }
             val okHttpFactory = OkHttpDataSource.Factory(own).setUserAgent(ua)
-            val factory = DefaultMediaSourceFactory(recorder.wrapDataSourceFactory(okHttpFactory))
+            val factory = buildMediaSourceFactory(recorder.wrapDataSourceFactory(okHttpFactory))
             val minBuf = if (live && bufMs > 0) bufMs.coerceAtLeast(1500) else DefaultLoadControl.DEFAULT_MIN_BUFFER_MS
             val load = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(minBuf, maxOf(minBuf, DefaultLoadControl.DEFAULT_MAX_BUFFER_MS), 1000, 2000)
@@ -565,3 +578,87 @@ internal fun keepsScreenOn(playWhenReady: Boolean, playbackState: Int): Boolean 
 /** Um pouco além do tempo total de tentativas de reconexão da página. */
 internal const val PAGE_HOLD_MAX_MS = 11 * 60_000L
 internal const val BETWEEN_ITEMS_MS = 60_000L
+
+/**
+ * Desliga `CAN-BLOCK-RELOAD` em playlists LL-HLS: o recarregamento bloqueante seguraria a requisição da
+ * playlist e impediria o carregamento dos segmentos sob a trava de conexão única do reprodutor.
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal class NonBlockingHlsPlaylistParserFactory(
+    private val delegate: HlsPlaylistParserFactory = DefaultHlsPlaylistParserFactory(),
+) : HlsPlaylistParserFactory {
+    override fun createPlaylistParser(): ParsingLoadable.Parser<HlsPlaylist> =
+        wrap(delegate.createPlaylistParser())
+
+    override fun createPlaylistParser(
+        multivariantPlaylist: HlsMultivariantPlaylist,
+        previousMediaPlaylist: HlsMediaPlaylist?,
+    ): ParsingLoadable.Parser<HlsPlaylist> =
+        wrap(delegate.createPlaylistParser(multivariantPlaylist, previousMediaPlaylist))
+
+    private fun wrap(inner: ParsingLoadable.Parser<HlsPlaylist>) = ParsingLoadable.Parser { uri, inputStream ->
+        val parsed = inner.parse(uri, inputStream)
+        if (parsed is HlsMediaPlaylist && parsed.serverControl.canBlockReload) {
+            val sc = parsed.serverControl
+            HlsMediaPlaylist(
+                parsed.playlistType,
+                parsed.baseUri,
+                parsed.tags,
+                parsed.startOffsetUs,
+                parsed.preciseStart,
+                parsed.startTimeUs,
+                parsed.hasDiscontinuitySequence,
+                parsed.discontinuitySequence,
+                parsed.mediaSequence,
+                parsed.version,
+                parsed.targetDurationUs,
+                parsed.partTargetDurationUs,
+                parsed.hasIndependentSegments,
+                parsed.hasEndTag,
+                parsed.hasProgramDateTime,
+                parsed.protectionSchemes,
+                parsed.segments,
+                parsed.trailingParts,
+                HlsMediaPlaylist.ServerControl(
+                    sc.skipUntilUs,
+                    sc.canSkipDateRanges,
+                    sc.holdBackUs,
+                    sc.partHoldBackUs,
+                    false,
+                ),
+                parsed.renditionReports,
+            )
+        } else {
+            parsed
+        }
+    }
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun buildMediaSourceFactory(dataSourceFactory: DataSource.Factory): MediaSource.Factory {
+    val defaultFactory = DefaultMediaSourceFactory(dataSourceFactory)
+    val hlsFactory = HlsMediaSource.Factory(dataSourceFactory)
+        .setPlaylistParserFactory(NonBlockingHlsPlaylistParserFactory())
+    return object : MediaSource.Factory {
+        override fun setDrmSessionManagerProvider(drmSessionManagerProvider: DrmSessionManagerProvider): MediaSource.Factory {
+            defaultFactory.setDrmSessionManagerProvider(drmSessionManagerProvider)
+            hlsFactory.setDrmSessionManagerProvider(drmSessionManagerProvider)
+            return this
+        }
+
+        override fun setLoadErrorHandlingPolicy(loadErrorHandlingPolicy: LoadErrorHandlingPolicy): MediaSource.Factory {
+            defaultFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+            hlsFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+            return this
+        }
+
+        override fun getSupportedTypes(): IntArray = defaultFactory.supportedTypes
+
+        override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+            val local = mediaItem.localConfiguration
+            val type = Util.inferContentTypeForUriAndMimeType(local?.uri ?: Uri.EMPTY, local?.mimeType)
+            return if (type == C.CONTENT_TYPE_HLS) hlsFactory.createMediaSource(mediaItem)
+            else defaultFactory.createMediaSource(mediaItem)
+        }
+    }
+}
