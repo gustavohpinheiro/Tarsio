@@ -859,6 +859,9 @@ export class PlaybackController implements PlayerPort {
     this.currentUrl = fileUrl;
     this.live = false;
     this.catchup = false;
+    this.floorMs = null;
+    this.lastPosMs = 0;
+    this.lastDurMs = 0;
     this.lastError = '';
     this.lastErrorKind = null;
     this.hasPlayed = false;
@@ -1017,6 +1020,9 @@ export class PlaybackController implements PlayerPort {
     this.pending = null;
     this.pendingArgs = null;
     this.suspended = null;
+    this.floorMs = null;
+    this.lastPosMs = 0;
+    this.lastDurMs = 0;
     this.clearFrameReadyTimer();
     this.reconnecting = 0;
     this.state = 'idle';

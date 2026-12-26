@@ -311,3 +311,33 @@ describe('filme estacionado preserva duração e permite buscar sem abrir conex�
     t.p.stopAll();
   });
 });
+
+describe('reproduzir gravação local após queda em filme', () => {
+  it('zera floorMs, lastPosMs e lastDurMs e mantém o ponto salvo do filme em 50 min', async () => {
+    const server = { error: null as string | null };
+    const a = fakeAdapter(server);
+    const t = makeController(a);
+    t.play();
+    a.time(3_000_000, 7_200_000); // 50 min de 2 h
+
+    server.error = 'network';
+    a.drop();
+    await advance(1000); // uma reabertura falha, deixando floorMs armado
+    expect(a.open).toHaveBeenCalledTimes(2);
+
+    t.p.saveProgress(true);
+    t.p.stopAll();
+    expect(t.saved()?.pos).toBe(3000);
+
+    server.error = null;
+    await t.p.playLocalFile('Gravacao', 'file:///recordings/ch.ts');
+    a.time(5_000, 0);
+    expect(t.p.position()).toBe(5_000);
+    expect(t.p.duration()).toBe(0);
+
+    t.p.seekBy(10_000);
+    expect(a.seekTo).toHaveBeenLastCalledWith(15_000);
+    expect(t.saved()?.pos).toBe(3000);
+    t.p.stopAll();
+  });
+});
