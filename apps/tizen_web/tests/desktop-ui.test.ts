@@ -197,11 +197,21 @@ describe('interface de computador', () => {
     expect(host.open).toBe(true);
     const bg = root.children[0];
     expect(bg.children[0].attrs.role).toBe('dialog');
+    const last = (type: string) => (listeners[type] ?? [])[(listeners[type] ?? []).length - 1];
+    // seleção iniciada dentro e solta fora chega como clique no fundo: não fecha
+    last('mousedown')({ target: bg.children[0] });
+    last('click')({ target: bg });
+    expect(host.open).toBe(true);
     // clique fora fecha
-    const clickHandlers = listeners.click ?? [];
-    clickHandlers[clickHandlers.length - 1]({ target: bg });
+    last('mousedown')({ target: bg });
+    last('click')({ target: bg });
     expect(cancel).toHaveBeenCalledTimes(1);
     expect(host.open).toBe(false);
+    // diálogo sem saída por escolha (formulário) não fecha pelo fundo
+    const pressHandlers = listeners.mousedown.length;
+    host.show({ el: makeEl('div') as unknown as HTMLElement, onKey: () => true });
+    expect(listeners.mousedown.length).toBe(pressHandlers);
+    expect(host.open).toBe(true);
   });
 
   it('o guia no computador permite avançar, voltar e centralizar a janela de horário', () => {

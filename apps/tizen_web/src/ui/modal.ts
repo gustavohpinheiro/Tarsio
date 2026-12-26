@@ -69,10 +69,11 @@ export class ModalHost {
       top.el.setAttribute('aria-modal', 'true');
     }
     this.bg = h('div', { class: 'modal-bg' }, top.el);
-    if (isDesktopUi()) {
-      this.bg.addEventListener('click', (e) => {
-        if (e.target === this.bg) (top.cancel ? top.cancel() : top.onKey('back'));
-      });
+    // Só diálogos de escolha fecham ao clicar fora; formulário não, para não perder o que foi digitado.
+    if (isDesktopUi() && top.cancel) {
+      let pressed = false;
+      this.bg.addEventListener('mousedown', (e) => { pressed = e.target === this.bg; });
+      this.bg.addEventListener('click', (e) => { if (pressed && e.target === this.bg) top.cancel?.(); });
     }
     this.root.appendChild(this.bg);
   }
