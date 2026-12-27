@@ -953,6 +953,9 @@ pub enum EngineEvent {
         message: String,
         code: String,
     },
+    SourceRefreshEnded {
+        source_id: String,
+    },
     EpgImported {
         programmes: u64,
     },

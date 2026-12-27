@@ -82,6 +82,10 @@ import { bindAccountDeletions, markAccountDirty } from '../core/account';
 import { base64url, randomBytes } from '../../../relay/public/protocol.js';
 import type { Secrets } from '../core/storage';
 
+export function thinSourcePhase(phase: string): StatusEvent['phase'] {
+  return phase === 'error' ? 'error' : phase === 'done' ? 'done' : phase === 'idle' ? 'idle' : 'download';
+}
+
 const RUST_SCREEN: Record<Route, string> = {
   home: 'home',
   live: 'live',
@@ -747,9 +751,9 @@ export class App implements Ctx {
         if (!sourceId) return;
         const d = message ? diagnosticKey(this.core.raw, message) : null;
         const errText = d && d !== 'unknown' ? message : (code || message || '');
-        const p = phase === 'error' ? 'error' : phase === 'done' ? 'done' : 'download';
+        const p = thinSourcePhase(phase);
         this.onStatus({ phase: p, sourceId, message: errText });
-        if (p === 'download') this.refresh();
+        if (p === 'download' || p === 'idle') this.refresh();
       };
       (window as unknown as { __tnThinEpgFailed?: (message: string) => void }).__tnThinEpgFailed = (message) => { this.toast(message); this.refresh(); };
       (window as unknown as { __tnThinAccessChanged?: (profile: string) => void }).__tnThinAccessChanged = (profile) => {

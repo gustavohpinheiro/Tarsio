@@ -243,6 +243,44 @@ describe('primeira abertura', () => {
     expect(t4.dispatch).toHaveBeenCalledWith({ type: 'onboarding_skip' });
   });
 
+  it('__tnThinSourceStatus com idle encerra aviso de download sem erro', async () => {
+    const { App } = await import('../src/ui/app');
+    const app = Object.create(App.prototype) as any;
+    const endStage = vi.fn();
+    const beginStage = vi.fn();
+    const endPct = vi.fn();
+    const nextPct = vi.fn(() => undefined);
+    const toast = vi.fn();
+    const onLoadIdle = vi.fn();
+    app.core = {
+      snapshot: () => ({ sources: [{ id: 's1', name: 'Lista' }] }),
+      raw: {},
+    };
+    app.store = {
+      load: <T,>(_k: string, fb: T) => fb,
+      save: vi.fn(),
+    };
+    app.backgroundStages = { begin: beginStage, end: endStage };
+    app.stagePercent = { next: nextPct, end: endPct };
+    app.toast = toast;
+    app.refresh = vi.fn();
+    app.screen = { onLoadIdle };
+
+    app.onStatus({ phase: 'download', sourceId: 's1', message: '' });
+    expect(beginStage).toHaveBeenCalledWith('source:s1', expect.any(String), undefined);
+    app.onStatus({ phase: 'idle', sourceId: 's1', message: '' });
+    expect(endStage).toHaveBeenCalledWith('source:s1');
+    expect(endPct).toHaveBeenCalledWith('source:s1');
+    expect(toast).not.toHaveBeenCalled();
+
+    // Verifica o mapeamento de phase 'idle' vindo de __tnThinSourceStatus
+    const { thinSourcePhase } = await import('../src/ui/app');
+    expect(thinSourcePhase('idle')).toBe('idle');
+    expect(thinSourcePhase('done')).toBe('done');
+    expect(thinSourcePhase('error')).toBe('error');
+    expect(thinSourcePhase('download')).toBe('download');
+  });
+
   it('com o QR aberto o foco fica em fechá-lo, e quem desiste não deixa a sala aberta', async () => {
     const t = setup();
     t.screen.onKey('ok');

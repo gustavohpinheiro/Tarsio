@@ -86,7 +86,7 @@ fn eventually(rt: &Runtime, key: &str, value: &str) {
 #[test]
 fn a_busy_database_does_not_delay_the_video() {
     let (base, server) = silent_server();
-    let (_dir, rt, _events) = setup(&format!("{base}/list"));
+    let (_dir, rt, events) = setup(&format!("{base}/list"));
 
     // nothing running: the database is not even touched
     let (release, holder) = busy_database(&rt);
@@ -111,6 +111,12 @@ fn a_busy_database_does_not_delay_the_video() {
     assert!(quick, "hold_for_playback waited for the database");
     assert_eq!(closed, Ok("closed"));
     eventually(&rt, "fetch_deferred:s1", "1");
+    assert!(rt.wait_idle(Duration::from_secs(20)));
+    let drained: Vec<_> = events.try_iter().collect();
+    assert!(
+        drained.iter().any(|event| matches!(event, RuntimeEvent::SourceRefreshEnded { source_id } if source_id == "s1")),
+        "expected SourceRefreshEnded when hold cancels active fetch, got {drained:?}",
+    );
 }
 
 #[test]

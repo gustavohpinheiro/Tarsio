@@ -97,6 +97,9 @@ pub enum RuntimeEvent {
         message: String,
         code: String,
     },
+    SourceRefreshEnded {
+        source_id: String,
+    },
     EpgImported {
         programmes: u64,
     },
@@ -1800,11 +1803,24 @@ impl Inner {
                     warnings: 0,
                 });
             }
-            Err(RuntimeError::Cancelled) => self.emit(RuntimeEvent::StateChanged),
+            Err(RuntimeError::Cancelled) => {
+                self.emit(RuntimeEvent::SourceRefreshEnded {
+                    source_id: source.id.clone(),
+                });
+                self.emit(RuntimeEvent::StateChanged);
+            }
             // o corte pela reprodução chega como erro de rede: não é falha da lista
-            Err(_) if cancel.load(Ordering::Relaxed) => self.emit(RuntimeEvent::StateChanged),
+            Err(_) if cancel.load(Ordering::Relaxed) => {
+                self.emit(RuntimeEvent::SourceRefreshEnded {
+                    source_id: source.id.clone(),
+                });
+                self.emit(RuntimeEvent::StateChanged);
+            }
             Err(_) if self.lists_on_hold() => {
                 self.set_deferred(&format!("fetch_deferred:{}", source.id), true);
+                self.emit(RuntimeEvent::SourceRefreshEnded {
+                    source_id: source.id.clone(),
+                });
                 self.emit(RuntimeEvent::StateChanged);
             }
             Err(e) => {

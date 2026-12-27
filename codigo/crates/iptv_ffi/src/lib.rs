@@ -761,6 +761,10 @@ impl Engine {
                 l.on_event(EngineEvent::SourceRefreshFailed { source_id, message, code });
                 l.on_state(build_snapshot(&rt, &active));
             }
+            RuntimeEvent::SourceRefreshEnded { source_id } => {
+                l.on_event(EngineEvent::SourceRefreshEnded { source_id });
+                l.on_state(build_snapshot(&rt, &active));
+            }
             RuntimeEvent::EpgImported { programmes } => {
                 lock(&epg_bindings).clear();
                 l.on_event(EngineEvent::EpgImported { programmes });

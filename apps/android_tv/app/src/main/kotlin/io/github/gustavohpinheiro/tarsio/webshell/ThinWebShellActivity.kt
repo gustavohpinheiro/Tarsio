@@ -127,7 +127,7 @@ class ThinWebShellActivity : WebShellActivity() {
             override fun onState(state: uniffi.iptv_ffi.AppSnapshot) {}
 
             override fun onEvent(event: EngineEvent) {
-                if (event is EngineEvent.SourceRefreshStarted || event is EngineEvent.SourceRefreshed || event is EngineEvent.SourceRefreshFailed) {
+                if (event is EngineEvent.SourceRefreshStarted || event is EngineEvent.SourceRefreshed || event is EngineEvent.SourceRefreshFailed || event is EngineEvent.SourceRefreshEnded) {
                     Log.i(TAG, "evento do núcleo: ${event.javaClass.simpleName}" + if (event is EngineEvent.SourceRefreshFailed) " (${event.code})" else "")
                     engine.webCall("invalidate", "[]")
                     if (event is EngineEvent.SourceRefreshed) HomePublisher.refreshAsync(app, explicit = false)
@@ -269,5 +269,7 @@ internal fun thinSourceStatusScript(event: EngineEvent): String? = when (event) 
         "window.__tnThinSourceStatus&&window.__tnThinSourceStatus('done',${JSONObject.quote(event.sourceId)},'','')"
     is EngineEvent.SourceRefreshFailed ->
         "window.__tnThinSourceStatus&&window.__tnThinSourceStatus('error',${JSONObject.quote(event.sourceId)},${JSONObject.quote(event.message)},${JSONObject.quote(event.code)})"
+    is EngineEvent.SourceRefreshEnded ->
+        "window.__tnThinSourceStatus&&window.__tnThinSourceStatus('idle',${JSONObject.quote(event.sourceId)},'','')"
     else -> null
 }

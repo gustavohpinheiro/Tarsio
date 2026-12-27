@@ -24,4 +24,10 @@ class ThinEpgScriptTest {
     fun outrosEventosNaoMexemNaPagina() {
         assertNull(thinEpgScript(EngineEvent.SourceRefreshFailed("a", "x", "y")))
     }
+
+    @Test
+    fun cancelamentoOuAdiamentoDeListaEnviaIdleParaAPagina() {
+        val script = thinSourceStatusScript(EngineEvent.SourceRefreshEnded("s1"))
+        assertTrue(script != null && script.contains("__tnThinSourceStatus('idle',\"s1\",'','')"))
+    }
 }
