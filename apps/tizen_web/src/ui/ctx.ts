@@ -98,8 +98,8 @@ export interface Screen {
   refresh?(): void;
 }
 
-/** Identidade do perfil ativo e seu estado de acesso, para isolar caches de tela entre perfis. */
-export function profileAccessKey(ctx: Pick<Ctx, 'core' | 'resume'>): string {
+/** Chaves de perfil: `identity` identifica quem assiste; `access` inclui estado de PIN e modo anônimo. */
+export function readProfileKeys(ctx: Pick<Ctx, 'core' | 'resume'>): { identity: string; access: string } {
   let active = '';
   let authPending = false;
   try {
@@ -112,5 +112,16 @@ export function profileAccessKey(ctx: Pick<Ctx, 'core' | 'resume'>): string {
   const resumeProfile = ctx.resume.activeProfile?.() ?? '';
   const accessRev = ctx.core.raw.access_revision?.() ?? 0;
   const anon = ctx.core.raw.anonymous?.() ? 1 : 0;
-  return `${active}|${resumeProfile}|${authPending ? 1 : 0}|${accessRev}|${anon}`;
+  const identity = `${active}|${resumeProfile}`;
+  return { identity, access: `${identity}|${authPending ? 1 : 0}|${accessRev}|${anon}` };
+}
+
+/** Identidade do perfil ativo (para descartar foco, filtros e telas suspensas só ao trocar de perfil). */
+export function profileIdentityKey(ctx: Pick<Ctx, 'core' | 'resume'>): string {
+  return readProfileKeys(ctx).identity;
+}
+
+/** Identidade do perfil ativo e seu estado de acesso, para isolar caches de tela e conteúdo visível. */
+export function profileAccessKey(ctx: Pick<Ctx, 'core' | 'resume'>): string {
+  return readProfileKeys(ctx).access;
 }

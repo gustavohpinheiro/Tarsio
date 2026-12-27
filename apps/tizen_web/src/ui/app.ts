@@ -46,7 +46,7 @@ import { altUrlForItem, reconcileAlt } from '../core/altserver';
 import { withCastNotice, withVoiceNotice } from './voice-notice';
 import type { Effect, Item, PlayRequest, Snapshot, SourceRecord } from '../types';
 import { AltOfferGate, enabledOnly, isListEnabled, nextVersion } from '../core/source-gate';
-import { profileAccessKey, type Ctx, type Route, type Screen } from './ctx';
+import { profileIdentityKey, type Ctx, type Route, type Screen } from './ctx';
 import { clear, h } from './dom';
 import { loadingIndicator, LoadingStages, setLoadingLabel, withLoading } from './loading';
 import { applyStage, keepForKeyboard, rectMapperFor, viewportSize } from './layout';
@@ -2287,7 +2287,7 @@ export class App implements Ctx {
 
   private mount(key: string, snap: Snapshot): void {
     document.body.classList.toggle('onboarding-active', key === 'onboarding');
-    const profileKey = profileAccessKey(this);
+    const profileKey = profileIdentityKey(this);
     const profileChanged = !!this.mountedProfile && profileKey !== this.mountedProfile;
     this.mountedProfile = profileKey;
     const previous = this.screen;

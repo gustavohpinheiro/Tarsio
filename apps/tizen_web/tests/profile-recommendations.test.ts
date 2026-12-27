@@ -272,6 +272,7 @@ async function flushUi(ticks = 10): Promise<void> {
 
 describe.skipIf(!available)('troca para perfil infantil não vaza recomendações do perfil adulto', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.resetModules();
   });
@@ -907,6 +908,154 @@ describe('isolamento de caches por perfil em Busca, Filmes e Séries', () => {
       expect(dom.ui.children.some((c) => c.classList.contains('navigation-exit'))).toBe(true);
       await vi.advanceTimersByTimeAsync(250);
       expect(dom.ui.children).toHaveLength(1);
+    } finally {
+      app.screen?.onHide?.();
+    }
+  });
+
+  it('App.mount preserva tela, foco 23 e filtros ao voltar do player após PIN certo, PIN errado e modo anônimo no mesmo perfil', async () => {
+    vi.useFakeTimers();
+    const dom = createDomHarness();
+    vi.stubGlobal('document', dom.doc);
+    vi.stubGlobal('location', { origin: 'http://localhost', protocol: 'http:', hostname: 'localhost' });
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0' });
+    vi.stubGlobal('requestAnimationFrame', (cb: () => void) => setTimeout(cb, 0));
+    vi.stubGlobal('window', {
+      innerWidth: 1920,
+      innerHeight: 1080,
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      addEventListener() {},
+      removeEventListener() {},
+    });
+
+    let accessRev = 1;
+    let anon = false;
+    const items = Array.from({ length: 30 }, (_, i) => ({ id: `m${i}`, kind: 'vod' as const, name: `Item ${i}`, cat: 'c2' }));
+    const raw = {
+      profiles: () => JSON.stringify({ active: 'adult', profiles: [{ id: 'adult', name: 'Adulto', child: false, has_pin: false }] }),
+      access_revision: () => accessRev,
+      anonymous: () => anon,
+      unlock: (pin: string) => {
+        if (pin === '1234') {
+          accessRev++;
+          return true;
+        }
+        return false;
+      },
+    } as unknown as EngineApi;
+    const store = new Store(new MemoryKV());
+    const resume = new ResumeStore(store, () => 1_700_000_000);
+    resume.setProfile('adult');
+    const core = new Core(raw, () => '');
+    const snap = {
+      screen: 'movies',
+      return_screen: 'home',
+      onboarding: { step: '', title: '', body: '', last: false },
+      sources: [],
+      settings: { language: 'pt-BR', light_mode: false, show_logos: true, show_preview: false, epg_shift_hours: 0, buffer_ms: 2500, audio_passthrough: false, onboarding_completed: true, logos: true, preview: false, animations: true, allowed_cleartext_hosts: [] },
+      notice: null,
+      entry: null,
+      session: null,
+      sessions: 0,
+      last_channel: null,
+      now_ms: 0,
+      counts: { live: 0, vod: items.length, series: 0, epg_channels: 0, epg_matched: 0 },
+      has_pin: true,
+      unlocked: false,
+    } as ReturnType<Core['snapshot']>;
+    core.snapshot = () => snap;
+    core.categories = () => [
+      { id: 'c1', name: 'Cat 1', count: 0, locked: false },
+      { id: 'c2', name: 'Cat 2', count: items.length, locked: false },
+    ];
+    core.page = (_k, cat, o, l) => {
+      const list = !cat || cat === 'c2' ? items : [];
+      return { total: list.length, items: list.slice(o, o + l) };
+    };
+    core.pageSorted = (_k, cat, o, l) => {
+      const list = !cat || cat === 'c2' ? items : [];
+      return { total: list.length, items: list.slice(o, o + l) };
+    };
+    core.search = () => items;
+
+    const { App } = await import('../src/ui/app');
+    const dummyPlayer = {
+      el: dom.doc.createElement('div'),
+      onShow: () => {},
+      onHide: () => {},
+      onKey: () => false,
+    };
+    const fakeOverlay = { el: dom.doc.createElement('div'), onKey: () => false, onHide: () => {} };
+    const app = Object.assign(Object.create(App.prototype), {
+      ...makeCtx(core, store, resume),
+      ui: dom.ui,
+      screen: null,
+      screenKey: '',
+      suspended: null,
+      overlay: null,
+      playerScreen: dummyPlayer,
+      playback: { stopPreview: () => {} },
+    });
+
+    try {
+      app.mount('movies', snap);
+      await vi.advanceTimersByTimeAsync(20);
+      const catScreen = app.screen as unknown as {
+        selectCategory(id: string): void;
+        field: { setValue(v: string, silent?: boolean): void; value(): string };
+        flipScope(): void;
+        flipSort(): void;
+        flipFilter(): void;
+        grid: { setFocus(i: number): void; focusIndex: number };
+        catId: string;
+        allCats: boolean;
+        sort: string;
+        filter: string;
+      };
+      catScreen.selectCategory('c2');
+      catScreen.field.setValue('Item', true);
+      catScreen.flipScope();
+      catScreen.flipSort();
+      catScreen.flipFilter();
+      catScreen.grid.setFocus(23);
+      expect(catScreen.grid.focusIndex).toBe(23);
+
+      // Abre detalhe, vai ao player, acerta o PIN e volta do player
+      app.overlay = fakeOverlay;
+      app.screenKey = 'movies';
+      app.mount('player', snap);
+      expect(raw.unlock('1234')).toBe(true);
+      app.mount('movies', snap);
+      expect(app.screen === catScreen).toBe(true);
+      expect(catScreen.grid.focusIndex).toBe(23);
+      expect(catScreen.catId).toBe('c2');
+      expect(catScreen.field.value()).toBe('Item');
+      expect(catScreen.allCats).toBe(true);
+      expect(catScreen.sort).toBe('rating');
+      expect(catScreen.filter).toBe('unwatched');
+
+      // Volta ao player, erra o PIN e volta do player
+      app.screenKey = 'movies';
+      app.mount('player', snap);
+      expect(raw.unlock('0000')).toBe(false);
+      app.mount('movies', snap);
+      expect(app.screen === catScreen).toBe(true);
+      expect(catScreen.grid.focusIndex).toBe(23);
+
+      // Volta ao player, alterna modo anônimo e volta do player
+      app.screenKey = 'movies';
+      app.mount('player', snap);
+      anon = true;
+      accessRev++;
+      app.mount('movies', snap);
+      expect(app.screen === catScreen).toBe(true);
+      expect(catScreen.grid.focusIndex).toBe(23);
+      expect(catScreen.catId).toBe('c2');
+      expect(catScreen.field.value()).toBe('Item');
+      expect(catScreen.allCats).toBe(true);
+      expect(catScreen.sort).toBe('rating');
+      expect(catScreen.filter).toBe('unwatched');
     } finally {
       app.screen?.onHide?.();
     }
