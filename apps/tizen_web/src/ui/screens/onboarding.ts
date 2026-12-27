@@ -38,6 +38,7 @@ export class OnboardingScreen implements Screen {
   private finished = false;
   private loading = false;
   private failed: { id: string; error: string } | null = null;
+  private dismissedError: string | null = null;
   private phoneClosed = false;
 
   constructor(
@@ -56,6 +57,7 @@ export class OnboardingScreen implements Screen {
       if (!snap.sources?.length) {
         this.loading = false;
         this.failed = null;
+        this.dismissedError = null;
       } else {
         // a lista chegou pelo celular com o formulário de digitação aberto: ele não tem mais o que fazer
         if (this.cameFromPhone() && !this.phoneClosed) {
@@ -75,8 +77,11 @@ export class OnboardingScreen implements Screen {
           setTimeout(() => this.ctx.dispatch({ type: 'onboarding_skip' }), CONFIRM_MS);
         } else if (failedSrc) {
           const err = errors[failedSrc.id];
-          if (!this.failed || this.failed.id !== failedSrc.id || this.failed.error !== err) this.idx = 0;
-          this.failed = { id: failedSrc.id, error: err };
+          const key = `${failedSrc.id}:${err}`;
+          if (this.dismissedError !== key) {
+            if (!this.failed || this.failed.id !== failedSrc.id || this.failed.error !== err) this.idx = 0;
+            this.failed = { id: failedSrc.id, error: err };
+          }
           this.loading = false;
         } else {
           this.failed = null;
@@ -99,11 +104,21 @@ export class OnboardingScreen implements Screen {
         this.ctx.store.save('source_errors', errors);
       }
     }
+    this.dismissedError = null;
     this.failed = null;
     this.loading = true;
     this.idx = 0;
     this.draw();
     this.ctx.dispatch({ type: 'refresh_source', id });
+  }
+
+  private leaveFailure(): void {
+    if (!this.failed) return;
+    this.dismissedError = `${this.failed.id}:${this.failed.error}`;
+    this.failed = null;
+    this.idx = 0;
+    if (this.ctx.snap().onboarding.step !== 'welcome') this.ctx.dispatch({ type: 'onboarding_back' });
+    this.draw();
   }
 
   private child(): boolean {
@@ -173,6 +188,7 @@ export class OnboardingScreen implements Screen {
       const id = this.failed.id;
       a.push({ label: tr('first.retry'), primary: true, run: () => this.retryImport(id) });
       if (this.openEditSource) a.push({ label: tr('first.edit_playlist'), run: () => this.openEditSource!(id) });
+      a.push({ label: t('onboarding.skip'), run: () => this.ctx.dispatch({ type: 'onboarding_skip' }) });
       return a;
     }
     if (snap.onboarding.step === 'language') {
@@ -316,6 +332,10 @@ export class OnboardingScreen implements Screen {
       acts[this.idx]?.run();
       return true;
     } else if (k === 'back') {
+      if (this.failed) {
+        this.leaveFailure();
+        return true;
+      }
       this.ctx.dispatch({ type: 'onboarding_back' });
       return true;
     } else return false;

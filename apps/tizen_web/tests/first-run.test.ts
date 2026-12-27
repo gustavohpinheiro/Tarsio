@@ -11,11 +11,13 @@ vi.mock('qrcode', () => ({ default: { toDataURL: async () => 'data:qr' } }));
 class Node_ {
   children: Node_[] = [];
   className = ''; textContent = ''; innerHTML = ''; style: Record<string, string> = {}; attributes: Record<string, string> = {};
+  listeners: Record<string, (() => void)[]> = {};
   classList = { toggle() {}, add() {}, remove() {} };
   get firstChild(): Node_ | null { return this.children[0] ?? null; }
   appendChild(c: Node_) { this.children.push(c); return c; }
   removeChild(c: Node_) { this.children = this.children.filter(x => x !== c); return c; }
-  addEventListener() {}
+  addEventListener(ev: string, fn: () => void) { (this.listeners[ev] ??= []).push(fn); }
+  click() { for (const fn of this.listeners.click ?? []) fn(); }
   setAttribute(k: string, v: string) { this.attributes[k] = v; }
   all(): Node_[] { return [this as Node_].concat(...this.children.map(c => c.all())); }
 }
@@ -154,9 +156,13 @@ describe('primeira abertura', () => {
       expect(texts).toContain('Não foi possível carregar a lista.');
       expect(texts.some(s => s.length > 0 && s !== 'Não foi possível carregar a lista.' && s !== 'Tentar de novo' && s !== 'Editar lista')).toBe(true);
       expect(t.focused()).toBe('Tentar de novo');
-      expect(t.buttons().map(b => b.textContent)).toEqual(['Tentar de novo', 'Editar lista']);
+      expect(t.buttons().map(b => b.textContent)).toEqual(['Tentar de novo', 'Editar lista', 'onboarding.skip']);
 
       t.screen.onKey('right');
+      expect(t.focused()).toBe('Editar lista');
+      t.screen.onKey('right');
+      expect(t.focused()).toBe('onboarding.skip');
+      t.screen.onKey('left');
       expect(t.focused()).toBe('Editar lista');
       t.screen.onKey('ok');
       expect(t.editSource).toHaveBeenCalledWith('s1');
@@ -168,6 +174,42 @@ describe('primeira abertura', () => {
       expect(t.dispatch).toHaveBeenCalledWith({ type: 'refresh_source', id: 's1' });
       expect(t.root.all().some(n => n.textContent === 'Carregando o conteúdo…')).toBe(true);
     } finally { vi.useRealTimers(); }
+  });
+
+  it('tela de falha permite pular e voltar ao passo anterior no controle e no toque', async () => {
+    const tv = setup();
+    tv.state.step = 'addsource';
+    tv.state.sources = [{ id: 's1', name: 'Bad' }];
+    tv.store.save('source_errors', { s1: 'removed' });
+    tv.screen.refresh();
+    expect(tv.buttons().map(b => b.textContent)).toEqual(['Tentar de novo', 'Editar lista', 'onboarding.skip']);
+    tv.screen.onKey('right'); tv.screen.onKey('right'); tv.screen.onKey('ok');
+    expect(tv.dispatch).toHaveBeenCalledWith({ type: 'onboarding_skip' });
+
+    tv.dispatch.mockClear();
+    expect(tv.screen.onKey('back')).toBe(true);
+    expect(tv.dispatch).toHaveBeenCalledWith({ type: 'onboarding_back' });
+    expect(tv.root.all().some(n => n.className === 'first-error')).toBe(false);
+    expect(tv.buttons().map(b => b.textContent)).toContain('Digitar na TV');
+
+    const { overrideStrings } = await import('../src/ui/strings');
+    const { TOUCH_STRINGS } = await import('../src/ui/touch-strings');
+    overrideStrings(TOUCH_STRINGS);
+    try {
+      const mobile = setup({ touch: true, account: true, relayUrl: 'https://relay.example' });
+      mobile.state.sources = [{ id: 's1', name: 'Bad' }];
+      mobile.store.save('source_errors', { s1: 'auth' });
+      mobile.screen.refresh();
+      const skipBtn = mobile.buttons().find(b => b.textContent === 'onboarding.skip');
+      expect(skipBtn).toBeDefined();
+      skipBtn!.click();
+      expect(mobile.dispatch).toHaveBeenCalledWith({ type: 'onboarding_skip' });
+
+      expect(mobile.screen.onKey('back')).toBe(true);
+      expect(mobile.buttons().map(b => b.textContent)).toContain('Adicionar lista aqui');
+    } finally {
+      overrideStrings({});
+    }
   });
 
   it('com o QR aberto o foco fica em fechá-lo, e quem desiste não deixa a sala aberta', async () => {
