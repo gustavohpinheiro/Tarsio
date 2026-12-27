@@ -15,15 +15,27 @@ impl Engine {
         Some(match method {
             "favorite_folders" => self.web_favorite_folders(),
             "favorite_folder_items" => self.web_favorite_folder_items(arg_str(a, 0)),
-            "favorite_folder_create" => self.favorite_folder_create(arg_str(a, 0), arg_str(a, 1)).map(|()| undef()).map_err(web_err),
-            "favorite_folder_rename" => self.favorite_folder_rename(arg_str(a, 0), arg_str(a, 1)).map(|()| undef()).map_err(web_err),
-            "favorite_folder_delete" => self.favorite_folder_delete(arg_str(a, 0)).map(|()| undef()).map_err(web_err),
-            "favorite_folder_transfer" => self.web_favorite_refs(&arg_str(a, 2)).and_then(|items| {
-                let origin = Some(arg_str(a, 0)).filter(|id| !id.is_empty());
-                self.favorite_folder_transfer(origin, arg_str(a, 1), items, arg_bool(a, 3)).map(|()| undef()).map_err(web_err)
+            "favorite_folder_create" => self
+                .require_web_profile_unlocked()
+                .and_then(|()| self.favorite_folder_create(arg_str(a, 0), arg_str(a, 1)).map(|()| undef()).map_err(web_err)),
+            "favorite_folder_rename" => self
+                .require_web_profile_unlocked()
+                .and_then(|()| self.favorite_folder_rename(arg_str(a, 0), arg_str(a, 1)).map(|()| undef()).map_err(web_err)),
+            "favorite_folder_delete" => self
+                .require_web_profile_unlocked()
+                .and_then(|()| self.favorite_folder_delete(arg_str(a, 0)).map(|()| undef()).map_err(web_err)),
+            "favorite_folder_transfer" => self.require_web_profile_unlocked().and_then(|()| {
+                self.web_favorite_refs(&arg_str(a, 2)).and_then(|items| {
+                    let origin = Some(arg_str(a, 0)).filter(|id| !id.is_empty());
+                    self.favorite_folder_transfer(origin, arg_str(a, 1), items, arg_bool(a, 3))
+                        .map(|()| undef())
+                        .map_err(web_err)
+                })
             }),
-            "favorite_folder_remove" => self.web_favorite_refs(&arg_str(a, 1)).and_then(|items| {
-                self.favorite_folder_remove(arg_str(a, 0), items).map(|()| undef()).map_err(web_err)
+            "favorite_folder_remove" => self.require_web_profile_unlocked().and_then(|()| {
+                self.web_favorite_refs(&arg_str(a, 1)).and_then(|items| {
+                    self.favorite_folder_remove(arg_str(a, 0), items).map(|()| undef()).map_err(web_err)
+                })
             }),
             "clear_epg" => self.web_clear_epg(),
             "catchup_url" => self.web_catchup_url(&arg_str(a, 0), arg_f64(a, 1) as i64, arg_f64(a, 2) as i64),
@@ -65,6 +77,13 @@ impl Engine {
             self.clear_epg_source_cache(source.id).map_err(web_err)?;
         }
         Ok(undef())
+    }
+
+    fn require_web_profile_unlocked(&self) -> Result<(), String> {
+        if self.rt.pending_profile_id().is_some() {
+            return Err("PIN necessário".into());
+        }
+        Ok(())
     }
 
     fn web_favorite_folders(&self) -> Result<String, String> {
