@@ -184,6 +184,100 @@ struct Variant {
     uri: String,
 }
 
+/// Resultado da inspeção de uma playlist HLS já baixada.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HlsTarget {
+    /// Endereço final após redirecionamentos (mídia) ou variante escolhida (mestre).
+    pub url: String,
+    /// `true` quando o corpo analisado é uma playlist mestre.
+    pub master: bool,
+    /// Endereços resolvidos de segmentos, chaves e mapas de inicialização da playlist.
+    pub segments: Vec<String>,
+    /// `true` quando todos os endereços referenciados ficam no mesmo esquema, host e porta do
+    /// endereço final (requisito para reutilizar uma única conexão com `libcurl` no ao vivo).
+    pub same_origin: bool,
+}
+
+/// Se `a` e `b` têm o mesmo esquema, host e porta (incluindo porta padrão de http/https).
+pub fn same_origin(a: &str, b: &str) -> bool {
+    let (Ok(a), Ok(b)) = (Url::parse(a), Url::parse(b)) else { return false };
+    a.scheme().eq_ignore_ascii_case(b.scheme())
+        && a.host_str().zip(b.host_str()).is_some_and(|(ha, hb)| ha.eq_ignore_ascii_case(hb))
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
+fn collect_refs(text: &str, base: &Url, master: bool) -> (Vec<String>, bool) {
+    let mut refs = Vec::new();
+    let mut same = matches!(base.scheme(), "http" | "https");
+    let mut expect_variant = false;
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if starts_ci(line, "#EXT-X-DEFINE") || line.contains("{$") {
+            same = false;
+            continue;
+        }
+        if line.starts_with('#') {
+            expect_variant = master && starts_ci(line, "#EXT-X-STREAM-INF:");
+            let tag_uri = if starts_ci(line, "#EXT-X-KEY:") {
+                if attr_value(line, "METHOD").is_some_and(|m| m.eq_ignore_ascii_case("NONE")) {
+                    None
+                } else {
+                    attr_value(line, "URI")
+                }
+            } else if starts_ci(line, "#EXT-X-MAP:")
+                || starts_ci(line, "#EXT-X-SESSION-KEY:")
+                || starts_ci(line, "#EXT-X-PART:")
+                || starts_ci(line, "#EXT-X-PRELOAD-HINT:")
+                || (master && (starts_ci(line, "#EXT-X-MEDIA:") || starts_ci(line, "#EXT-X-I-FRAME-STREAM-INF:")))
+            {
+                attr_value(line, "URI")
+            } else {
+                None
+            };
+            if let Some(raw) = tag_uri {
+                match base.join(&raw).ok().filter(|u| matches!(u.scheme(), "http" | "https")) {
+                    Some(u) => {
+                        same &= same_origin(u.as_str(), base.as_str());
+                        refs.push(u.into());
+                    }
+                    None => same = false,
+                }
+            }
+        } else if !master || expect_variant {
+            expect_variant = false;
+            match base.join(line).ok().filter(|u| matches!(u.scheme(), "http" | "https")) {
+                Some(u) => {
+                    same &= same_origin(u.as_str(), base.as_str());
+                    refs.push(u.into());
+                }
+                None => same = false,
+            }
+        }
+    }
+    (refs, same)
+}
+
+/// Analisa uma playlist HLS já baixada (com endereço final `final_url` pós-redirecionamentos),
+/// devolvendo a variante ou o endereço final, os endereços dos segmentos e se todos compartilham
+/// esquema, host e porta com o endereço final.
+pub fn inspect_target(bytes: &[u8], final_url: &str, max_height: u32) -> Option<HlsTarget> {
+    let kind = detect(bytes)?;
+    let base = Url::parse(final_url).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
+    let (text, _) = decode_text(bytes);
+    match kind {
+        HlsKind::Media => {
+            let (segments, same_origin) = collect_refs(&text, &base, false);
+            Some(HlsTarget { url: final_url.to_string(), master: false, segments, same_origin })
+        }
+        HlsKind::Master => {
+            if let Some(variant) = select_variant(bytes, final_url, max_height) {
+                return Some(HlsTarget { url: variant, master: true, segments: Vec::new(), same_origin: true });
+            }
+            let (segments, same_origin) = collect_refs(&text, &base, true);
+            Some(HlsTarget { url: final_url.to_string(), master: true, segments, same_origin })
+        }
+    }
+}
+
 /// A variante de uma playlist mestre que vale abrir sozinha, para o player não sondar todas (cada uma
 /// é uma conexão a mais com o provedor): a de maior banda com altura até `max_height` (0 = sem limite),
 /// entre as de codec conhecido e com o áudio dentro dela. Sem nenhuma que caiba, a de menor altura.
@@ -402,5 +496,38 @@ mod tests {
         let cat = crate::m3u::parse_catalog(MESTRA.as_bytes(), Some(&base), "s");
         assert_eq!(cat.catalog.channels.len(), 1);
         assert!(!cat.incomplete);
+    }
+
+    #[test]
+    fn inspeciona_midia_com_segmentos_chaves_e_mapas_mesma_e_outra_origem() {
+        assert!(same_origin("http://A.invalid:80/x.m3u8", "HTTP://a.invalid/seg.ts"));
+        assert!(!same_origin("http://a.invalid:8080/x.m3u8", "http://a.invalid:8081/seg.ts"));
+        assert!(!same_origin("https://a.invalid/x.m3u8", "http://a.invalid/seg.ts"));
+
+        let base = "http://cdn.invalid:8080/live/stream.m3u8";
+        let local = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-KEY:METHOD=AES-128,URI=\"/k.key\"\n#EXTINF:2,\nseg0.ts\n";
+        let target = inspect_target(local.as_bytes(), base, 1080).unwrap();
+        assert!(!target.master);
+        assert_eq!(target.url, base);
+        assert!(target.same_origin);
+        assert_eq!(
+            target.segments,
+            vec![
+                "http://cdn.invalid:8080/live/init.mp4",
+                "http://cdn.invalid:8080/k.key",
+                "http://cdn.invalid:8080/live/seg0.ts",
+            ]
+        );
+
+        let split_seg = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nhttp://other.invalid:8080/seg0.ts\n";
+        assert!(!inspect_target(split_seg.as_bytes(), base, 1080).unwrap().same_origin);
+
+        let split_key = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-KEY:METHOD=AES-128,URI=\"http://keys.invalid/k.key\"\n#EXTINF:2,\nseg0.ts\n";
+        assert!(!inspect_target(split_key.as_bytes(), base, 1080).unwrap().same_origin);
+
+        let split_map = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MAP:URI=\"https://cdn.invalid:8080/init.mp4\"\n#EXTINF:2,\nseg0.ts\n";
+        assert!(!inspect_target(split_map.as_bytes(), base, 1080).unwrap().same_origin);
+
+        assert_eq!(inspect_target(b"not an hls playlist", base, 1080), None);
     }
 }

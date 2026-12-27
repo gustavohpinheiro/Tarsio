@@ -673,18 +673,7 @@ impl Runtime {
         self.snapshot().settings.allowed_cleartext_hosts.clone()
     }
 
-    /// Endereço da variante a reproduzir quando `url` é uma playlist mestre HLS (ver
-    /// [`iptv_core::hls::select_variant`]). Usa a rede das fontes (DNS escolhido, política de texto
-    /// puro) e não deixa conexão aberta. `None` em qualquer dúvida: reproduzir `url` como está. Há um
-    /// prazo total curto, e `cancel` desiste entre um pedaço e outro da resposta.
-    pub fn hls_variant(
-        &self,
-        url: &str,
-        user_agent: &str,
-        referer: Option<&str>,
-        max_height: u32,
-        cancel: &AtomicBool,
-    ) -> Option<String> {
+    fn fetch_hls(&self, url: &str, user_agent: &str, referer: Option<&str>, cancel: &AtomicBool) -> Option<(String, Vec<u8>)> {
         /// Prazo do pedido inteiro, redirecionamentos incluídos: a reprodução espera por ele.
         const MASTER_DEADLINE: Duration = Duration::from_secs(5);
         /// Uma playlist mestre tem poucos KiB; acima disso não é o caso que se quer resolver.
@@ -706,8 +695,37 @@ impl Runtime {
             referer: referer.map(str::to_string),
             ..RequestOpts::default()
         };
-        let (address, body) = http.fetch_playlist(url, &opts, limit, MASTER_DEADLINE, cancel).ok()?;
+        http.fetch_playlist(url, &opts, limit, MASTER_DEADLINE, cancel).ok()
+    }
+
+    /// Endereço da variante a reproduzir quando `url` é uma playlist mestre HLS (ver
+    /// [`iptv_core::hls::select_variant`]). Usa a rede das fontes (DNS escolhido, política de texto
+    /// puro) e não deixa conexão aberta. `None` em qualquer dúvida: reproduzir `url` como está. Há um
+    /// prazo total curto, e `cancel` desiste entre um pedaço e outro da resposta.
+    pub fn hls_variant(
+        &self,
+        url: &str,
+        user_agent: &str,
+        referer: Option<&str>,
+        max_height: u32,
+        cancel: &AtomicBool,
+    ) -> Option<String> {
+        let (address, body) = self.fetch_hls(url, user_agent, referer, cancel)?;
         iptv_core::hls::select_variant(&body, &address, max_height)
+    }
+
+    /// Inspeção da playlist HLS em `url` (endereço final após redirecionamentos ou variante da
+    /// mestre, além da origem dos segmentos para decidir `libcurl`), sem requisição adicional.
+    pub fn hls_target(
+        &self,
+        url: &str,
+        user_agent: &str,
+        referer: Option<&str>,
+        max_height: u32,
+        cancel: &AtomicBool,
+    ) -> Option<iptv_core::hls::HlsTarget> {
+        let (address, body) = self.fetch_hls(url, user_agent, referer, cancel)?;
+        iptv_core::hls::inspect_target(&body, &address, max_height)
     }
 
     /// Fontes em atualização neste momento.

@@ -4894,6 +4894,16 @@ impl Engine {
     pub fn hls_variant(&self, url: &str, user_agent: &str, max_height: u32, cancel: &AtomicBool) -> Option<String> {
         self.rt.hls_variant(url, user_agent, None, max_height, cancel)
     }
+
+    pub fn hls_target(
+        &self,
+        url: &str,
+        user_agent: &str,
+        max_height: u32,
+        cancel: &AtomicBool,
+    ) -> Option<iptv_core::hls::HlsTarget> {
+        self.rt.hls_target(url, user_agent, None, max_height, cancel)
+    }
 }
 
 #[cfg(test)]

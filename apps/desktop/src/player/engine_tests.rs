@@ -219,14 +219,22 @@ fn serve_with<F>(handler: F, slow: bool, ignore_close: bool) -> Server
 where
     F: Fn(&str, usize) -> Option<Vec<u8>> + Send + Sync + 'static,
 {
+    serve_shared(Arc::new(Mutex::new(Log::default())), handler, slow, ignore_close)
+}
+
+/// Like `serve_with`, sharing one `Log` across multiple servers so `concurrent` measures the
+/// total sockets open across all servers simultaneously.
+fn serve_shared<F>(log: Arc<Mutex<Log>>, handler: F, slow: bool, ignore_close: bool) -> Server
+where
+    F: Fn(&str, usize) -> Option<Vec<u8>> + Send + Sync + 'static,
+{
+    static NEXT_CONN_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
     let _ = listener.set_nonblocking(true);
     let base = format!("http://{}", listener.local_addr().expect("address"));
-    let log = Arc::new(Mutex::new(Log::default()));
     let stop = Arc::new(AtomicBool::new(false));
     let (shared, stop_accept) = (Arc::clone(&log), Arc::clone(&stop));
     let handler = Arc::new(handler);
-    let next_id = Arc::new(std::sync::atomic::AtomicU64::new(1));
     std::thread::spawn(move || {
         while !stop_accept.load(std::sync::atomic::Ordering::SeqCst) {
             let socket = match listener.accept() {
@@ -239,7 +247,7 @@ where
             };
             let _ = socket.set_read_timeout(Some(Duration::from_millis(500)));
             let _ = socket.set_write_timeout(Some(Duration::from_secs(5)));
-            let conn_id = next_id.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let conn_id = NEXT_CONN_ID.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             lock(&shared).accepted += 1;
             let (handler, log, stop_conn) = (Arc::clone(&handler), Arc::clone(&shared), Arc::clone(&stop_accept));
             std::thread::spawn(move || {
@@ -494,11 +502,11 @@ impl Stage for Recorder {
     fn set_awake(&self, awake: bool) {
         lock(&self.1.awake).push(awake);
     }
-    fn hls_variant(&self, url: &str, user_agent: &str, cancel: &AtomicBool) -> Option<String> {
+    fn hls_variant(&self, url: &str, user_agent: &str, cancel: &AtomicBool) -> Option<iptv_core::hls::HlsTarget> {
         if let Some(mpv) = self.1.player.get().and_then(std::sync::Weak::upgrade).and_then(|p| p.current()) {
             lock(&self.1.open_paths).push(mpv.get("path"));
         }
-        core().hls_variant(url, user_agent, SCREEN, cancel)
+        core().hls_target(url, user_agent, SCREEN, cancel)
     }
     fn filter_folder(&self) -> PathBuf {
         std::env::temp_dir().join(format!("tarsio-test-filters-{}", std::process::id()))
@@ -1775,4 +1783,117 @@ fn changing_volume_during_curl_channel_changes_does_not_deadlock() {
     let _ = open_thread.join();
     let _ = vol_thread.join();
     player.shutdown();
+}
+
+#[test]
+fn live_hls_redirect_across_hosts_keeps_one_connection_across_all_servers() {
+    let _turn = alone();
+    let shared = Arc::new(Mutex::new(Log::default()));
+
+    // Third server: hosts segments/keys separately from the playlist server.
+    let cdn = serve_shared(
+        Arc::clone(&shared),
+        |path, _| match path {
+            "/seg0.ts" | "/seg1.ts" => Some(CLIP.repeat(3)),
+            _ => None,
+        },
+        true,
+        false,
+    );
+    let cdn_base = cdn.base.clone();
+
+    // Second server: stream server (target of panel 302s, single-use tokens).
+    let stream = serve_shared(
+        Arc::clone(&shared),
+        move |path, hit| match path {
+            "/live.m3u8" => Some(media_playlist(&SEGMENTS, true)),
+            "/master.m3u8" => Some(TWO_QUALITIES.as_bytes().to_vec()),
+            "/a.m3u8" => Some(media_playlist(&SEGMENTS, true)),
+            "/once_0.m3u8" => {
+                if hit == 0 {
+                    Some(media_playlist(&SEGMENTS, true))
+                } else {
+                    Some(b"STATUS 403".to_vec())
+                }
+            }
+            "/once_1.m3u8" => Some(media_playlist(&SEGMENTS, true)),
+            p if p.starts_with("/s") && p.ends_with(".ts") => Some(CLIP.repeat(3)),
+            _ => None,
+        },
+        true,
+        false,
+    );
+    let stream_base = stream.base.clone();
+
+    // First server: panel (issues 302 redirects and split-origin media playlists).
+    let panel_stream = stream_base.clone();
+    let panel_cdn = cdn_base.clone();
+    let panel = serve_shared(
+        Arc::clone(&shared),
+        move |path, hit| match path {
+            "/redir_media.m3u8" => Some(format!("REDIRECT {panel_stream}/live.m3u8").into_bytes()),
+            "/redir_master.m3u8" => Some(format!("REDIRECT {panel_stream}/master.m3u8").into_bytes()),
+            "/split.m3u8" => Some(
+                format!(
+                    "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n\
+                     #EXTINF:1,\n{panel_cdn}/seg0.ts\n#EXTINF:1,\n{panel_cdn}/seg1.ts\n"
+                )
+                .into_bytes(),
+            ),
+            "/token.m3u8" => {
+                let n = if hit == 0 { 0 } else { 1 };
+                Some(format!("REDIRECT {panel_stream}/once_{n}.m3u8").into_bytes())
+            }
+            _ => None,
+        },
+        true,
+        false,
+    );
+
+    let (player, events) = player(&SILENT);
+    for (gen, path) in [
+        (1u64, "/redir_media.m3u8"),
+        (2, "/redir_master.m3u8"),
+        (3, "/split.m3u8"),
+        (4, "/token.m3u8"),
+    ] {
+        open(&player, gen, &format!("{}{path}", panel.base), true);
+        let playing = move |e: &Value| e["g"].as_u64() == Some(gen) && e["v"] == "playing";
+        assert!(wait_for(&events, playing), "gen={gen} path={path}: {:?}", lock(&events));
+    }
+    player.shutdown();
+
+    let log = lock(&shared);
+    assert!(log.paths.iter().any(|p| p == "/seg0.ts"), "{:?}", log.paths);
+    assert!(log.paths.iter().any(|p| p == "/once_1.m3u8"), "{:?}", log.paths);
+    assert_eq!(log.concurrent, 1, "opened {} sockets across panel+stream+cdn: {:?}", log.concurrent, log.paths);
+
+    // Item 2d: when hls_variant cannot read the playlist (e.g. 403 behind 302), player keeps
+    // curl-enabled=no so FFmpeg closes the panel 302 socket before reaching the stream host.
+    let shared_unreadable = Arc::new(Mutex::new(Log::default()));
+    let stream_unreadable = serve_shared(
+        Arc::clone(&shared_unreadable),
+        |path, _| match path {
+            "/gone.m3u8" => Some(b"STATUS 403".to_vec()),
+            _ => None,
+        },
+        false,
+        false,
+    );
+    let stream_u_base = stream_unreadable.base.clone();
+    let panel_unreadable = serve_shared(
+        Arc::clone(&shared_unreadable),
+        move |path, _| match path {
+            "/bad.m3u8" => Some(format!("REDIRECT {stream_u_base}/gone.m3u8").into_bytes()),
+            _ => None,
+        },
+        false,
+        false,
+    );
+    let (player2, events2) = super::engine_tests::player(&SILENT);
+    open(&player2, 1, &format!("{}/bad.m3u8", panel_unreadable.base), true);
+    assert!(wait_for(&events2, |e| e["g"] == 1 && e["t"] == "error"), "{:?}", lock(&events2));
+    assert_eq!(player2.current().expect("engine").get("curl-enabled").as_deref(), Some("no"));
+    player2.shutdown();
+    assert_eq!(lock(&shared_unreadable).concurrent, 1);
 }

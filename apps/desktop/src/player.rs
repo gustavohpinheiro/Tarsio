@@ -10,10 +10,11 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use iptv_core::hls::HlsTarget;
 use serde_json::{json, Value};
 
 use crate::audio;
@@ -36,10 +37,9 @@ pub trait Stage: Send + Sync {
     fn set_awake(&self, awake: bool);
     /// A writable folder for the shader files of the picture filters.
     fn filter_folder(&self) -> PathBuf;
-    /// The variant to open instead of the HLS master playlist at `url` (`None` = open `url`). Blocks
-    /// while it downloads (a few seconds at most, less once `cancel` is set) and leaves no
-    /// connection open.
-    fn hls_variant(&self, url: &str, user_agent: &str, cancel: &AtomicBool) -> Option<String>;
+    /// The playlist/variant target for `url` (`None` = unreadable or not HLS). Blocks while it
+    /// downloads (a few seconds at most, less once `cancel` is set) and leaves no connection open.
+    fn hls_variant(&self, url: &str, user_agent: &str, cancel: &AtomicBool) -> Option<HlsTarget>;
     /// Closes the background downloads from the provider (guide, lists) before the stream connects.
     fn hold_background(&self);
 }
@@ -57,7 +57,10 @@ struct Session {
     subtitle: String,
     size: (u32, u32),
     http_error: Option<u32>,
-    /// The master playlist behind the variant being played, to go back to once if it is refused.
+    /// Address currently open in mpv, and options/fallback for a one-time retry on refusal.
+    current_url: String,
+    options: Value,
+    /// Original URL before redirect or variant pick, to go back to once if the resolved URL is refused.
     fallback: Option<String>,
     choices: Choices,
 }
@@ -88,8 +91,8 @@ pub struct Player {
     stage: Arc<dyn Stage>,
     exe_dir: PathBuf,
     session: Arc<Mutex<Session>>,
-    engine: Mutex<Option<EngineInstance>>,
-    retiring: Mutex<Option<JoinHandle<()>>>,
+    engine: Arc<Mutex<Option<EngineInstance>>>,
+    retiring: Arc<Mutex<Option<JoinHandle<()>>>>,
     closing: Arc<AtomicBool>,
     /// libmpv quit by itself (its own window was closed): a new instance is needed.
     quit: Arc<AtomicBool>,
@@ -292,8 +295,8 @@ impl Player {
             stage,
             exe_dir,
             session: Arc::default(),
-            engine: Mutex::new(None),
-            retiring: Mutex::new(None),
+            engine: Arc::default(),
+            retiring: Arc::default(),
             closing: Arc::default(),
             quit: Arc::default(),
             curl_used: Arc::default(),
@@ -348,7 +351,7 @@ impl Player {
         }
     }
 
-    fn engine(&self) -> Result<Arc<Mpv>, String> {
+    fn engine(self: &Arc<Self>) -> Result<Arc<Mpv>, String> {
         loop {
             self.finish_retiring();
             let audio = lock(&self.audio_state);
@@ -375,8 +378,11 @@ impl Player {
             let discard = Arc::new(AtomicBool::new(false));
             let events = EventLoop {
                 mpv: Arc::clone(&mpv),
+                player: Arc::downgrade(self),
                 stage: Arc::clone(&self.stage),
                 session: Arc::clone(&self.session),
+                engine: Arc::clone(&self.engine),
+                retiring: Arc::clone(&self.retiring),
                 closing: Arc::clone(&self.closing),
                 quit: Arc::clone(&self.quit),
                 discard: Arc::clone(&discard),
@@ -521,7 +527,7 @@ impl Player {
         session.active && session.generation == generation && !self.closing.load(Ordering::SeqCst)
     }
 
-    fn load(&self, generation: u64, url: &str, options: &Value, live: bool, cancel: &AtomicBool) -> Result<(), String> {
+    fn load(self: &Arc<Self>, generation: u64, url: &str, options: &Value, live: bool, cancel: &AtomicBool) -> Result<(), String> {
         if !playable_url(url) {
             return Err("unsupported address".to_string());
         }
@@ -550,13 +556,16 @@ impl Player {
         let agent = user_agent(options);
         // in doubt, `None`: the address is played as it is. So is it while the old stream lingers:
         // `loadfile replace` waits for it, a download of ours would not.
-        let variant = if idle { self.stage.hls_variant(url, agent, cancel) } else { None };
-        let variant = variant.filter(|v| playable_url(v));
+        let target = if idle { self.stage.hls_variant(url, agent, cancel) } else { None };
+        let target = target.filter(|t| playable_url(&t.url));
         if !self.wanted(generation) {
             return Ok(());
         }
-        let address = variant.as_deref().unwrap_or(url);
-        let hls = iptv_core::hls::looks_like_hls(address) || variant.is_some();
+        let address = target.as_ref().map(|t| t.url.as_str()).unwrap_or(url);
+        // For live HLS, libcurl is used only when the playlist was read and every referenced
+        // segment, key and init map shares scheme, host and port with `address`. Unreadable or
+        // split-origin playlists keep FFmpeg HTTP (`curl-enabled=no`).
+        let hls = target.as_ref().is_some_and(|t| t.same_origin);
         self.stage.set_video_visible(true);
         // held from the settings to the entry being known: the page cannot choose in between, and
         // the event loop cannot see the file before we do
@@ -574,8 +583,54 @@ impl Player {
         }
         mpv.command(&["loadfile", address, "replace"])?;
         session.entry = mpv.number("playlist/0/id").unwrap_or(0.0) as i64;
-        session.fallback = variant.map(|_| url.to_string());
+        session.current_url = address.to_string();
+        session.options = options.clone();
+        session.fallback = target.as_ref().filter(|t| t.url != url).map(|_| url.to_string());
         Ok(())
+    }
+
+    fn open_fallback(self: &Arc<Self>, generation: u64, master: &str, options: &Value, live: bool) {
+        let _turn = lock(&self.opening);
+        if !self.wanted(generation) {
+            return;
+        }
+        let mpv = match self.engine() {
+            Ok(mpv) => mpv,
+            Err(message) => {
+                if !self.wanted(generation) {
+                    return;
+                }
+                lock(&self.session).active = false;
+                self.stage.set_awake(false);
+                emit(&*self.stage, generation, json!({ "t": "state", "v": "error" }));
+                emit(&*self.stage, generation, json!({ "t": "error", "msg": message }));
+                return;
+            }
+        };
+        let mut session = lock(&self.session);
+        if !session.active || session.generation != generation {
+            return;
+        }
+        self.configure(&mpv, options, live, &session.choices);
+        session.choices.seek = None;
+        for (name, value) in stream_settings_for(master, live, false) {
+            mpv.set(name, &value);
+        }
+        if !live {
+            self.curl_used.store(true, Ordering::SeqCst);
+        }
+        match mpv.command(&["loadfile", master, "replace"]) {
+            Ok(()) => {
+                session.entry = mpv.number("playlist/0/id").unwrap_or(0.0) as i64;
+                session.http_error = None;
+            }
+            Err(message) => {
+                session.active = false;
+                self.stage.set_awake(false);
+                emit(&*self.stage, generation, json!({ "t": "state", "v": "error" }));
+                emit(&*self.stage, generation, json!({ "t": "error", "msg": message }));
+            }
+        }
     }
 
     fn seek(&self, seconds: f64) {
@@ -662,10 +717,42 @@ impl Player {
     }
 }
 
+fn retire_instance_async(
+    engine: &Arc<Mutex<Option<EngineInstance>>>,
+    retiring: &Arc<Mutex<Option<JoinHandle<()>>>>,
+    mpv: &Arc<Mpv>,
+) {
+    let mut guard = lock(engine);
+    let inst = if guard.as_ref().is_some_and(|i| Arc::ptr_eq(&i.mpv, mpv)) { guard.take() } else { None };
+    drop(guard);
+    if let Some(inst) = inst {
+        inst.discard.store(true, Ordering::SeqCst);
+        let _ = inst.mpv.command(&["quit"]);
+        let prev = lock(retiring).take();
+        let handle = std::thread::spawn(move || {
+            if let Some(prev) = prev {
+                let _ = prev.join();
+            }
+            let _ = inst.thread.join();
+            drop(inst.mpv);
+        });
+        *lock(retiring) = Some(handle);
+    }
+}
+
+enum FinishAction {
+    Done,
+    Continue,
+    RetryCrossOrigin { generation: u64, master: String, live: bool, options: Value },
+}
+
 struct EventLoop {
     mpv: Arc<Mpv>,
+    player: Weak<Player>,
     stage: Arc<dyn Stage>,
     session: Arc<Mutex<Session>>,
+    engine: Arc<Mutex<Option<EngineInstance>>>,
+    retiring: Arc<Mutex<Option<JoinHandle<()>>>>,
     closing: Arc<AtomicBool>,
     quit: Arc<AtomicBool>,
     discard: Arc<AtomicBool>,
@@ -674,7 +761,7 @@ struct EventLoop {
 
 impl EventLoop {
     /// Ends the session: reports the failure or the end and releases the connection.
-    fn finish(&self, session: &mut Session, error: Option<String>) {
+    fn finish(&self, session: &mut Session, error: Option<String>) -> FinishAction {
         let played = session.loaded;
         session.loaded = false;
         let generation = session.generation;
@@ -693,21 +780,36 @@ impl EventLoop {
             }
         }
         if self.discard.load(Ordering::SeqCst) || self.closing.load(Ordering::SeqCst) {
-            return;
+            return FinishAction::Done;
         }
-        // the address of a variant may be good for one use only: ask for the master again, once
+        // the address of a variant/redirected playlist may be good for one use only: ask for the original again, once
         let refused = if error.is_some() { session.http_error } else { None };
         if let Some(master) = retry_address(played, refused, &mut session.fallback) {
-            for (name, value) in stream_settings(&master, session.live) {
+            let had_curl = self.curl_used.load(Ordering::SeqCst);
+            let same = iptv_core::hls::same_origin(&master, &session.current_url);
+            if had_curl && !same {
+                session.entry = -1;
+                session.http_error = None;
+                session.current_url = master.clone();
+                return FinishAction::RetryCrossOrigin {
+                    generation,
+                    master,
+                    live: session.live,
+                    options: session.options.clone(),
+                };
+            }
+            let use_curl = !session.live || (had_curl && same);
+            for (name, value) in stream_settings_for(&master, session.live, use_curl) {
                 self.mpv.set(name, &value);
             }
-            if !session.live || iptv_core::hls::looks_like_hls(&master) {
+            if !session.live || use_curl {
                 self.curl_used.store(true, Ordering::SeqCst);
             }
+            session.current_url = master.clone();
             if self.mpv.command(&["loadfile", &master, "replace"]).is_ok() {
                 session.entry = self.mpv.number("playlist/0/id").unwrap_or(0.0) as i64;
                 session.http_error = None;
-                return;
+                return FinishAction::Continue;
             }
         }
         session.active = false;
@@ -720,6 +822,7 @@ impl EventLoop {
             }
         }
         self.stage.set_awake(false);
+        FinishAction::Done
     }
 
     fn run(self) {
@@ -751,8 +854,11 @@ impl EventLoop {
             }
             let generation = session.generation;
             let send = |value: Value| emit(&*self.stage, generation, value);
-            match event {
-                Event::Log(line) => session.http_error = http_status(&line).or(session.http_error),
+            let action = match event {
+                Event::Log(line) => {
+                    session.http_error = http_status(&line).or(session.http_error);
+                    FinishAction::Continue
+                }
                 Event::FileLoaded if started == session.entry => {
                     session.loaded = true;
                     if let Some(seconds) = session.choices.seek.take() {
@@ -762,28 +868,40 @@ impl EventLoop {
                         apply_track(&self.mpv, &kind, index);
                     }
                     send(json!({ "t": "ready" }));
+                    FinishAction::Continue
                 }
                 // a plain playlist: its first item is what was asked for
                 Event::Redirected { entry, first, count } if entry == session.entry => {
                     if count > 0 {
                         session.entry = first;
+                        FinishAction::Continue
                     } else {
-                        self.finish(&mut session, Some("empty playlist".into()));
-                        continue;
+                        self.finish(&mut session, Some("empty playlist".into()))
                     }
                 }
-                Event::Ended { entry, error } if entry == session.entry => {
-                    self.finish(&mut session, error);
-                    continue;
+                Event::Ended { entry, error } if entry == session.entry => self.finish(&mut session, error),
+                _ => {
+                    // keep-open=always holds only a normal end of file; failed items end immediately with an empty next entry
+                    if session.loaded && self.mpv.flag("eof-reached") {
+                        self.finish(&mut session, None)
+                    } else {
+                        FinishAction::Continue
+                    }
                 }
-                _ => {}
+            };
+            if let FinishAction::RetryCrossOrigin { generation, master, live, options } = action {
+                drop(session);
+                self.curl_used.store(false, Ordering::SeqCst);
+                retire_instance_async(&self.engine, &self.retiring, &self.mpv);
+                let weak = self.player.clone();
+                std::thread::spawn(move || {
+                    if let Some(player) = weak.upgrade() {
+                        player.open_fallback(generation, &master, &options, live);
+                    }
+                });
+                break;
             }
             if !session.loaded {
-                continue;
-            }
-            // keep-open=always holds only a normal end of file; failed items end immediately with an empty next entry
-            if self.mpv.flag("eof-reached") {
-                self.finish(&mut session, None);
                 continue;
             }
             let position = (self.mpv.number("time-pos").unwrap_or(0.0).max(0.0) * 1000.0) as u64;
@@ -938,7 +1056,7 @@ mod tests {
             fn run_script(&self, _s: String) {}
             fn set_awake(&self, _a: bool) {}
             fn filter_folder(&self) -> PathBuf { PathBuf::new() }
-            fn hls_variant(&self, _u: &str, _a: &str, _c: &AtomicBool) -> Option<String> { None }
+            fn hls_variant(&self, _u: &str, _a: &str, _c: &AtomicBool) -> Option<HlsTarget> { None }
             fn hold_background(&self) {}
         }
 
