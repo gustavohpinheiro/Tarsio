@@ -116,19 +116,20 @@ export function metaOf(it: Item): string {
   return [duration, year].filter(Boolean).join('  ·  ');
 }
 
-/** Restaura o índice de foco pelo id do item; se ele saiu, escolhe o vizinho mais próximo na faixa. */
+/** Restaura o índice de foco pela chave única do item na faixa (`entry.id` ou `card.id`); se ele saiu, escolhe o vizinho mais próximo. */
 function restoreRailFocusIndex(previousItems: RailItem[], previousIndex: number, nextItems: RailItem[]): number {
   if (nextItems.length === 0) return 0;
   const nextIndexById = new Map<string, number>();
-  for (let i = 0; i < nextItems.length; i++) nextIndexById.set(nextItems[i].card.id, i);
-  const currentId = previousItems[previousIndex]?.card.id;
+  for (let i = 0; i < nextItems.length; i++) nextIndexById.set(nextItems[i].entry?.id ?? nextItems[i].card.id, i);
+  const currentId = previousItems[previousIndex]?.entry?.id ?? previousItems[previousIndex]?.card.id;
   if (currentId !== undefined) {
     const exact = nextIndexById.get(currentId);
     if (exact !== undefined) return exact;
   }
   for (let d = 1; d < previousItems.length; d++) {
     for (const offset of [d, -d]) {
-      const id = previousItems[previousIndex + offset]?.card.id;
+      const item = previousItems[previousIndex + offset];
+      const id = item?.entry?.id ?? item?.card.id;
       const idx = id !== undefined ? nextIndexById.get(id) : undefined;
       if (idx !== undefined) return idx;
     }

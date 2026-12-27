@@ -1724,4 +1724,83 @@ describe('isolamento de caches por perfil em Busca, Filmes e Séries', () => {
       screen.onHide();
     }
   });
+
+  it('HomeScreen preserva o foco em S1E5 quando S1E5 e S1E3 da mesma série estão em Continuar assistindo', async () => {
+    const dom = createDomHarness();
+    vi.stubGlobal('document', dom.doc);
+    vi.stubGlobal('window', { setTimeout, clearTimeout, addEventListener() {}, removeEventListener() {} });
+
+    let now = 1_700_000_000;
+    let accessRev = 1;
+    const played: Array<{ id: string; mode?: string }> = [];
+    const seriesItem = { id: 'ser1', kind: 'series' as const, name: 'Série Compartilhada' };
+    const raw = {
+      profiles: () => JSON.stringify({ active: 'adult', profiles: [{ id: 'adult', name: 'Adulto', child: false, has_pin: false }] }),
+      t: (k: string) => k,
+      anonymous: () => false,
+      access_revision: () => accessRev,
+      can_access_resume: () => true,
+      toggle_favorite: () => false,
+      item: (id: string) => (id === 'ser1' ? JSON.stringify(seriesItem) : ''),
+    } as unknown as EngineApi;
+
+    const store = new Store(new MemoryKV());
+    const resume = new ResumeStore(store, () => now++);
+    resume.setProfile('adult');
+    // S1E3 salvo antes, S1E5 salvo depois -> Continuar assistindo lista [S1E5, S1E3], ambos com card.id === 'ser1'
+    resume.save({ id: 'ep:ser1:3', kind: 'episode', name: 'Ep 3', seriesId: 'ser1', series: 'Série Compartilhada', season: 1, number: 3 }, 120, 1200);
+    resume.save({ id: 'ep:ser1:5', kind: 'episode', name: 'Ep 5', seriesId: 'ser1', series: 'Série Compartilhada', season: 1, number: 5 }, 240, 1200);
+
+    const core = new Core(raw, () => '');
+    core.snapshot = () =>
+      ({
+        screen: 'home', return_screen: 'home', onboarding: { step: '', title: '', body: '', last: false },
+        sources: [{ id: 's', name: 'TV', kind: 'xtream', url: 'http://tv.test' }],
+        settings: {
+          language: 'pt-BR', light_mode: false, show_logos: true, show_preview: false,
+          epg_shift_hours: 0, buffer_ms: 2500, audio_passthrough: false, onboarding_completed: true,
+          logos: true, preview: false, animations: true, allowed_cleartext_hosts: [],
+        },
+        notice: null, entry: null, session: null, sessions: 0, last_channel: null, now_ms: 0,
+        counts: { live: 0, vod: 0, series: 1, epg_channels: 0, epg_matched: 0 },
+        has_pin: false, unlocked: false,
+      });
+    core.favorites = () => [];
+    core.page = () => ({ total: 0, items: [] });
+
+    const ctx = makeCtx(core, store, resume, {
+      playItem: (id, mode) => { played.push({ id, mode }); },
+    });
+    const { HomeScreen } = await import('../src/ui/screens/home');
+    const screen = new HomeScreen(ctx);
+    const view = screen as unknown as {
+      r: number;
+      rails: { id: string; items: { card: { id: string }; entry?: { id: string } }[]; view: { focusIndex: number } }[];
+      focusRail(ri: number, i: number, scroll: boolean): void;
+      onKey(k: string): boolean;
+    };
+
+    try {
+      dom.ui.appendChild(screen.el);
+      await flushUi(10);
+
+      const contIdx = view.rails.findIndex((r) => r.id === 'continue');
+      expect(contIdx).toBeGreaterThanOrEqual(0);
+      expect(view.rails[contIdx].items.map((it) => it.entry?.id)).toEqual(['ep:ser1:5', 'ep:ser1:3']);
+      view.focusRail(contIdx, 0, true);
+      expect(view.rails[view.r].view.focusIndex).toBe(0);
+
+      // Redesenha no mesmo perfil: o foco deve continuar em S1E5 (índice 0) e OK deve tocar S1E5
+      accessRev++;
+      screen.refresh();
+      expect(view.rails[view.r].id).toBe('continue');
+      expect(view.rails[view.r].view.focusIndex).toBe(0);
+      expect(view.rails[view.r].items[view.rails[view.r].view.focusIndex].entry?.id).toBe('ep:ser1:5');
+
+      expect(view.onKey('ok')).toBe(true);
+      expect(played).toEqual([{ id: 'ep:ser1:5', mode: 'resume' }]);
+    } finally {
+      screen.onHide();
+    }
+  });
 });
