@@ -170,8 +170,20 @@ function createDomHarness() {
       removeAttribute(k: string) { delete attrs[k]; },
       addEventListener() {},
       removeEventListener() {},
-      querySelectorAll() { return []; },
-      querySelector() { return null; },
+      querySelectorAll(sel?: string) {
+        if (!sel || !sel.startsWith('.')) return [];
+        const cls = sel.slice(1);
+        const out: FakeNode[] = [];
+        const walk = (n: FakeNode) => {
+          for (const c of n.children) {
+            if (c.classList?.contains(cls)) out.push(c);
+            if (Array.isArray(c.children)) walk(c);
+          }
+        };
+        walk(el);
+        return out;
+      },
+      querySelector(sel?: string) { return el.querySelectorAll(sel)[0] ?? null; },
       getElementsByTagName(t: string) {
         const out: FakeNode[] = [];
         const targetTag = t.toUpperCase();
@@ -204,8 +216,8 @@ function createDomHarness() {
     createTextNode: (t: string) => ({ nodeValue: String(t), parentNode: null as FakeNode | null }),
     createDocumentFragment: () => ({ __frag: true, children: [] as any[], appendChild(c: any) { this.children.push(c); return c; } }),
     getElementById: (id: string) => (id === 'ui' ? ui : id === 'stage' ? stage : null),
-    querySelectorAll: () => [],
-    querySelector: () => null,
+    querySelectorAll: (sel?: string) => ui.querySelectorAll(sel),
+    querySelector: (sel?: string) => ui.querySelector(sel),
   };
 
   return {
@@ -939,11 +951,8 @@ describe('isolamento de caches por perfil em Busca, Filmes e Séries', () => {
       access_revision: () => accessRev,
       anonymous: () => anon,
       unlock: (pin: string) => {
-        if (pin === '1234') {
-          accessRev++;
-          return true;
-        }
-        return false;
+        accessRev++;
+        return pin === '1234';
       },
     } as unknown as EngineApi;
     const store = new Store(new MemoryKV());
@@ -1023,8 +1032,21 @@ describe('isolamento de caches por perfil em Busca, Filmes e Séries', () => {
       catScreen.grid.setFocus(23);
       expect(catScreen.grid.focusIndex).toBe(23);
 
-      // Abre detalhe, vai ao player, acerta o PIN e volta do player
+      // Acerta o PIN ANTES de entrar no player e volta do player
       app.overlay = fakeOverlay;
+      app.screenKey = 'movies';
+      expect(raw.unlock('1234')).toBe(true);
+      app.mount('player', snap);
+      app.mount('movies', snap);
+      expect(app.screen === catScreen).toBe(true);
+      expect(catScreen.grid.focusIndex).toBe(23);
+      expect(catScreen.catId).toBe('c2');
+      expect(catScreen.field.value()).toBe('Item');
+      expect(catScreen.allCats).toBe(true);
+      expect(catScreen.sort).toBe('rating');
+      expect(catScreen.filter).toBe('unwatched');
+
+      // Entra no player, acerta o PIN durante a reprodução e volta do player
       app.screenKey = 'movies';
       app.mount('player', snap);
       expect(raw.unlock('1234')).toBe(true);
@@ -1037,10 +1059,12 @@ describe('isolamento de caches por perfil em Busca, Filmes e Séries', () => {
       expect(catScreen.sort).toBe('rating');
       expect(catScreen.filter).toBe('unwatched');
 
-      // Volta ao player, erra o PIN e volta do player
+      // Volta ao player, erra o PIN (elevando access_revision como o núcleo real) e volta do player
+      const revBeforeWrong = accessRev;
       app.screenKey = 'movies';
       app.mount('player', snap);
       expect(raw.unlock('0000')).toBe(false);
+      expect(accessRev).toBeGreaterThan(revBeforeWrong);
       app.mount('movies', snap);
       expect(app.screen === catScreen).toBe(true);
       expect(catScreen.grid.focusIndex).toBe(23);
@@ -1384,6 +1408,10 @@ describe('isolamento de caches por perfil em Busca, Filmes e Séries', () => {
       recommendations_total: () => 1,
       recommendations_step: () => 1,
       recommendations_finish: () => JSON.stringify(recs),
+      item: (id: string) => {
+        const found = recs.find((it) => it.id === id);
+        return found ? JSON.stringify(found) : '';
+      },
     } as unknown as EngineApi;
 
     const store = new Store(new MemoryKV());
@@ -1486,6 +1514,212 @@ describe('isolamento de caches por perfil em Busca, Filmes e Séries', () => {
       resume.setProfile('kids');
       screen.refresh();
       expect(view.view.focusIndex).toBe(0);
+    } finally {
+      screen.onHide();
+    }
+  });
+
+  it('HomeScreen remove títulos de categoria bloqueada em recomendados e novidades no mesmo redesenho e mantém foco no mesmo item', async () => {
+    const dom = createDomHarness();
+    vi.stubGlobal('document', dom.doc);
+    vi.stubGlobal('window', { setTimeout, clearTimeout, addEventListener() {}, removeEventListener() {} });
+    let providerCalls = 0;
+    vi.stubGlobal('fetch', () => {
+      providerCalls++;
+      return Promise.reject(new Error('network forbidden'));
+    });
+
+    let accessRev = 1;
+    let catLocked = false;
+    const allRecs = [
+      { id: 'r0', kind: 'vod' as const, name: 'Rec Bloqueado 0', cat: 'adult' },
+      ...Array.from({ length: 6 }, (_, i) => ({ id: `r${i + 1}`, kind: 'vod' as const, name: `Rec Aberto ${i + 1}`, cat: 'open' })),
+    ];
+    const allNews = [
+      { id: 'n0', kind: 'vod' as const, name: 'Nova Bloqueada', cat: 'adult' },
+      { id: 'n1', kind: 'vod' as const, name: 'Nova Aberta', cat: 'open' },
+    ];
+    const isVisible = (it: { cat: string }) => !catLocked || it.cat !== 'adult';
+
+    const raw = {
+      profiles: () => JSON.stringify({ active: 'adult', profiles: [{ id: 'adult', name: 'Adulto', child: false, has_pin: true }] }),
+      t: (k: string) => k,
+      anonymous: () => false,
+      access_revision: () => accessRev,
+      can_access_resume: () => true,
+      toggle_favorite: () => false,
+      recommendations_begin: () => true,
+      recommendations_total: () => 1,
+      recommendations_step: () => 1,
+      recommendations_finish: () => JSON.stringify(allRecs.filter(isVisible)),
+      item: (id: string) => {
+        const found = [...allRecs, ...allNews].find((it) => it.id === id);
+        return found && isVisible(found) ? JSON.stringify(found) : '';
+      },
+    } as unknown as EngineApi;
+
+    const store = new Store(new MemoryKV());
+    const resume = new ResumeStore(store, () => 1_700_000_000);
+    resume.setProfile('adult');
+    const core = new Core(raw, () => {
+      providerCalls++;
+      return '';
+    });
+    core.snapshot = () =>
+      ({
+        screen: 'home', return_screen: 'home', onboarding: { step: '', title: '', body: '', last: false },
+        sources: [{ id: 's', name: 'TV', kind: 'xtream', url: 'http://tv.test' }],
+        settings: {
+          language: 'pt-BR', light_mode: false, show_logos: true, show_preview: false,
+          epg_shift_hours: 0, buffer_ms: 2500, audio_passthrough: false, onboarding_completed: true,
+          logos: true, preview: false, animations: true, allowed_cleartext_hosts: [],
+        },
+        notice: null, entry: null, session: null, sessions: 0, last_channel: null, now_ms: 0,
+        counts: { live: 0, vod: allRecs.length, series: 0, epg_channels: 0, epg_matched: 0 },
+        has_pin: true, unlocked: !catLocked,
+      });
+    core.favorites = () => [];
+    core.page = () => ({ total: 1, items: [{ id: 'm0', kind: 'vod', name: 'Filme Aberto' }] });
+
+    const ctx = makeCtx(core, store, resume, {
+      loader: {
+        recentNews: async () => allNews.filter(isVisible),
+      } as unknown as Ctx['loader'],
+    });
+    const { HomeScreen } = await import('../src/ui/screens/home');
+    const screen = new HomeScreen(ctx);
+    const view = screen as unknown as {
+      r: number;
+      rails: { id: string; items: { card: { id: string } }[]; view: { focusIndex: number } }[];
+      focusRail(ri: number, i: number, scroll: boolean): void;
+    };
+
+    try {
+      dom.ui.appendChild(screen.el);
+      await flushUi(12);
+
+      // Foca r3 (índice 3 em recommended, após o cartão r0 que será bloqueado)
+      const recIdx = view.rails.findIndex((r) => r.id === 'recommended');
+      expect(recIdx).toBeGreaterThanOrEqual(0);
+      view.focusRail(recIdx, 3, true);
+      expect(view.rails[view.r].items[view.rails[view.r].view.focusIndex].card.id).toBe('r3');
+      expect(collectText(screen.el)).toContain('Rec Bloqueado 0');
+      expect(collectText(screen.el)).toContain('Nova Bloqueada');
+
+      // Bloqueia categoria com a Home montada: títulos somem no mesmo redesenho e foco segue em r3
+      catLocked = true;
+      accessRev++;
+      dom.startObserving();
+      screen.refresh();
+      dom.stopObserving();
+
+      expect(collectText(screen.el)).not.toContain('Rec Bloqueado 0');
+      expect(collectText(screen.el)).not.toContain('Nova Bloqueada');
+      expect(dom.addedTexts().some((t) => t.includes('Rec Bloqueado 0') || t.includes('Nova Bloqueada'))).toBe(false);
+      expect(collectText(screen.el)).toContain('Rec Aberto 3');
+      expect(collectText(screen.el)).toContain('Nova Aberta');
+      expect(view.rails[view.r].id).toBe('recommended');
+      expect(view.rails[view.r].view.focusIndex).toBe(2);
+      expect(view.rails[view.r].items[view.rails[view.r].view.focusIndex].card.id).toBe('r3');
+      expect(providerCalls).toBe(0);
+
+      // Desbloquear no mesmo perfil não esvazia a faixa enquanto recalcula
+      catLocked = false;
+      accessRev++;
+      screen.refresh();
+      const recDuringUnlock = view.rails.find((r) => r.id === 'recommended');
+      expect(recDuringUnlock?.items.length).toBeGreaterThan(0);
+      expect(view.rails[view.r].items[view.rails[view.r].view.focusIndex].card.id).toBe('r3');
+      await flushUi(12);
+      expect(providerCalls).toBe(0);
+    } finally {
+      screen.onHide();
+    }
+  });
+
+  it('HomeScreen move o foco para o cartão mais próximo quando o item focado sai e faz fallback se a linha esvaziar', async () => {
+    const dom = createDomHarness();
+    vi.stubGlobal('document', dom.doc);
+    vi.stubGlobal('window', { setTimeout, clearTimeout, addEventListener() {}, removeEventListener() {} });
+
+    let accessRev = 1;
+    let lockAdult = false;
+    let lockOpen = false;
+    const allRecs = [
+      { id: 'r0', kind: 'vod' as const, name: 'Bloq 0', cat: 'adult' },
+      { id: 'r1', kind: 'vod' as const, name: 'Bloq 1', cat: 'adult' },
+      { id: 'r2', kind: 'vod' as const, name: 'Aberto 2', cat: 'open' },
+      { id: 'r3', kind: 'vod' as const, name: 'Aberto 3', cat: 'open' },
+    ];
+    const isVisible = (it: { cat: string }) => (it.cat === 'adult' ? !lockAdult : !lockOpen);
+
+    const raw = {
+      profiles: () => JSON.stringify({ active: 'adult', profiles: [{ id: 'adult', name: 'Adulto', child: false, has_pin: true }] }),
+      t: (k: string) => k,
+      anonymous: () => false,
+      access_revision: () => accessRev,
+      can_access_resume: () => true,
+      toggle_favorite: () => false,
+      recommendations_begin: () => true,
+      recommendations_total: () => 1,
+      recommendations_step: () => 1,
+      recommendations_finish: () => JSON.stringify(allRecs.filter(isVisible)),
+      item: (id: string) => {
+        const found = allRecs.find((it) => it.id === id);
+        return found && isVisible(found) ? JSON.stringify(found) : '';
+      },
+    } as unknown as EngineApi;
+
+    const store = new Store(new MemoryKV());
+    const resume = new ResumeStore(store, () => 1_700_000_000);
+    resume.setProfile('adult');
+    const core = new Core(raw, () => '');
+    core.snapshot = () =>
+      ({
+        screen: 'home', return_screen: 'home', onboarding: { step: '', title: '', body: '', last: false },
+        sources: [{ id: 's', name: 'TV', kind: 'xtream', url: 'http://tv.test' }],
+        settings: {
+          language: 'pt-BR', light_mode: false, show_logos: true, show_preview: false,
+          epg_shift_hours: 0, buffer_ms: 2500, audio_passthrough: false, onboarding_completed: true,
+          logos: true, preview: false, animations: true, allowed_cleartext_hosts: [],
+        },
+        notice: null, entry: null, session: null, sessions: 0, last_channel: null, now_ms: 0,
+        counts: { live: 0, vod: allRecs.length, series: 0, epg_channels: 0, epg_matched: 0 },
+        has_pin: true, unlocked: !lockAdult,
+      });
+    core.favorites = () => [];
+    core.page = () => ({ total: 1, items: [{ id: 'm0', kind: 'vod', name: 'Filme Fallback' }] });
+
+    const ctx = makeCtx(core, store, resume);
+    const { HomeScreen } = await import('../src/ui/screens/home');
+    const screen = new HomeScreen(ctx);
+    const view = screen as unknown as {
+      r: number;
+      rails: { id: string; items: { card: { id: string } }[]; view: { focusIndex: number } }[];
+      focusRail(ri: number, i: number, scroll: boolean): void;
+    };
+
+    try {
+      dom.ui.appendChild(screen.el);
+      await flushUi(10);
+
+      // Foca r1 (Bloq 1, índice 1) e bloqueia a categoria adulta: r0 e r1 saem, vizinho mais próximo é r2
+      view.focusRail(0, 1, true);
+      expect(view.rails[view.r].items[view.rails[view.r].view.focusIndex].card.id).toBe('r1');
+
+      lockAdult = true;
+      accessRev++;
+      screen.refresh();
+      expect(view.rails[view.r].id).toBe('recommended');
+      expect(view.rails[view.r].view.focusIndex).toBe(0);
+      expect(view.rails[view.r].items[0].card.id).toBe('r2');
+
+      // Bloqueia o restante da linha: row esvazia e cai para a faixa de filmes
+      lockOpen = true;
+      accessRev++;
+      screen.refresh();
+      expect(view.rails[view.r].id).toBe('movies');
+      expect(view.rails[view.r].view.focusIndex).toBe(0);
     } finally {
       screen.onHide();
     }
