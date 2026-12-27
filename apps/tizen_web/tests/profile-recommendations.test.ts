@@ -204,6 +204,8 @@ function createDomHarness() {
     createTextNode: (t: string) => ({ nodeValue: String(t), parentNode: null as FakeNode | null }),
     createDocumentFragment: () => ({ __frag: true, children: [] as any[], appendChild(c: any) { this.children.push(c); return c; } }),
     getElementById: (id: string) => (id === 'ui' ? ui : id === 'stage' ? stage : null),
+    querySelectorAll: () => [],
+    querySelector: () => null,
   };
 
   return {
@@ -1243,6 +1245,249 @@ describe('isolamento de caches por perfil em Busca, Filmes e Séries', () => {
       expect(collectText(live.el)).not.toContain('Canal Restrito');
     } finally {
       live.onHide();
+    }
+  });
+
+  it('CatalogScreen mantém foco 23 no modo anônimo e oculta categoria bloqueada no refresh sem reabrir PIN', async () => {
+    vi.useFakeTimers();
+    const dom = createDomHarness();
+    vi.stubGlobal('document', dom.doc);
+    vi.stubGlobal('location', { origin: 'http://localhost', protocol: 'http:', hostname: 'localhost' });
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0' });
+    vi.stubGlobal('requestAnimationFrame', (cb: () => void) => setTimeout(cb, 0));
+    vi.stubGlobal('window', {
+      innerWidth: 1920,
+      innerHeight: 1080,
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      addEventListener() {},
+      removeEventListener() {},
+    });
+
+    let accessRev = 1;
+    let anon = false;
+    let catLocked = true;
+    let pinPrompts = 0;
+    let lastPinHandler: ((pin: string) => string | void) | null = null;
+    const openItems = Array.from({ length: 30 }, (_, i) => ({ id: `m${i}`, kind: 'vod' as const, name: `Filme ${i}`, cat: 'c2' }));
+    const raw = {
+      profiles: () => JSON.stringify({ active: 'adult', profiles: [{ id: 'adult', name: 'Adulto', child: false, has_pin: true }] }),
+      access_revision: () => accessRev,
+      anonymous: () => anon,
+      unlock: (pin: string) => {
+        if (pin === '1234') {
+          catLocked = false;
+          accessRev++;
+          return true;
+        }
+        return false;
+      },
+    } as unknown as EngineApi;
+    const store = new Store(new MemoryKV());
+    const resume = new ResumeStore(store, () => 1_700_000_000);
+    resume.setProfile('adult');
+    const core = new Core(raw, () => '');
+    core.snapshot = () =>
+      ({
+        screen: 'movies', return_screen: 'home', onboarding: { step: '', title: '', body: '', last: false },
+        sources: [], settings: { language: 'pt-BR', light_mode: false, show_logos: true, show_preview: false, epg_shift_hours: 0, buffer_ms: 2500, audio_passthrough: false, onboarding_completed: true, logos: true, preview: false, animations: true, allowed_cleartext_hosts: [] },
+        notice: null, entry: null, session: null, sessions: 0, last_channel: null, now_ms: 0,
+        counts: { live: 0, vod: openItems.length + 1, series: 0, epg_channels: 0, epg_matched: 0 },
+        has_pin: true, unlocked: !catLocked,
+      });
+    core.categories = () => [
+      { id: 'c2', name: 'Cat Aberta', count: openItems.length, locked: false },
+      { id: 'locked', name: 'Cat Restrita', count: 1, locked: catLocked },
+    ];
+    core.page = (_k, cat, o, l) => {
+      if (cat === 'locked' && catLocked) return { total: 0, items: [], locked: true };
+      const list = cat === 'locked'
+        ? [{ id: 'sec1', kind: 'vod' as const, name: 'Filme Restrito Catalogo', cat: 'locked' }]
+        : openItems;
+      return { total: list.length, items: list.slice(o, o + l) };
+    };
+    core.search = () => openItems;
+
+    const ctx = makeCtx(core, store, resume, {
+      modal: {
+        choose: () => {},
+        confirm: () => {},
+        pin: (_title: string, onSubmit: (pin: string) => string | void) => {
+          pinPrompts++;
+          lastPinHandler = onSubmit;
+        },
+        form: () => {},
+      } as unknown as Ctx['modal'],
+    });
+    const { CatalogScreen } = await import('../src/ui/screens/catalog');
+    const catalog = new CatalogScreen(ctx, 'vod');
+    const view = catalog as unknown as {
+      selectCategory(id: string): void;
+      grid: { setFocus(i: number): void; focusIndex: number; itemCount: number };
+    };
+
+    try {
+      await vi.advanceTimersByTimeAsync(20);
+      view.selectCategory('c2');
+      view.grid.setFocus(23);
+      expect(view.grid.focusIndex).toBe(23);
+
+      // Alternar modo anônimo no mesmo perfil reconstrói conteúdo sem perder foco 23
+      anon = true;
+      accessRev++;
+      catalog.refresh();
+      await vi.advanceTimersByTimeAsync(20);
+      expect(view.grid.focusIndex).toBe(23);
+
+      // Seleciona categoria bloqueada, erra PIN e recebe refresh(): PIN não reabre
+      view.selectCategory('locked');
+      expect(pinPrompts).toBe(1);
+      expect(lastPinHandler?.('0000')).toBeTruthy();
+      accessRev++;
+      catalog.refresh();
+      await vi.advanceTimersByTimeAsync(20);
+      expect(pinPrompts).toBe(1);
+
+      // Acerta PIN e desbloqueia, depois re-bloqueia: refresh() limpa itens sem pedir PIN
+      expect(lastPinHandler?.('1234')).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(20);
+      expect(collectText(catalog.el)).toContain('Filme Restrito Catalogo');
+
+      catLocked = true;
+      accessRev++;
+      catalog.refresh();
+      await vi.advanceTimersByTimeAsync(20);
+      expect(pinPrompts).toBe(1);
+      expect(view.grid.itemCount).toBe(0);
+      expect(collectText(catalog.el)).not.toContain('Filme Restrito Catalogo');
+    } finally {
+      catalog.onHide();
+    }
+  });
+
+  it('HomeScreen preserva recommended#5 quando modo anônimo ou access_revision muda no mesmo perfil', async () => {
+    const dom = createDomHarness();
+    vi.stubGlobal('document', dom.doc);
+    vi.stubGlobal('window', { setTimeout, clearTimeout, addEventListener() {}, removeEventListener() {} });
+
+    let anon = false;
+    let accessRev = 1;
+    const recs = Array.from({ length: 8 }, (_, i) => ({ id: `r${i}`, kind: 'vod' as const, name: `Rec ${i}` }));
+    const raw = {
+      profiles: () => JSON.stringify({ active: 'adult', profiles: [{ id: 'adult', name: 'Adulto', child: false, has_pin: true }] }),
+      t: (k: string) => k,
+      anonymous: () => anon,
+      access_revision: () => accessRev,
+      can_access_resume: () => true,
+      toggle_favorite: () => false,
+      recommendations_begin: () => true,
+      recommendations_total: () => 1,
+      recommendations_step: () => 1,
+      recommendations_finish: () => JSON.stringify(recs),
+    } as unknown as EngineApi;
+
+    const store = new Store(new MemoryKV());
+    const resume = new ResumeStore(store, () => 1_700_000_000);
+    resume.setProfile('adult');
+    const core = new Core(raw, () => '');
+    core.snapshot = () =>
+      ({
+        screen: 'home', return_screen: 'home', onboarding: { step: '', title: '', body: '', last: false },
+        sources: [{ id: 's', name: 'TV', kind: 'xtream', url: 'http://tv.test' }],
+        settings: {
+          language: 'pt-BR', light_mode: false, show_logos: true, show_preview: false,
+          epg_shift_hours: 0, buffer_ms: 2500, audio_passthrough: false, onboarding_completed: true,
+          logos: true, preview: false, animations: true, allowed_cleartext_hosts: [],
+        },
+        notice: null, entry: null, session: null, sessions: 0, last_channel: null, now_ms: 0,
+        counts: { live: 0, vod: 8, series: 0, epg_channels: 0, epg_matched: 0 },
+        has_pin: true, unlocked: !anon,
+      });
+    core.favorites = () => [];
+    core.page = () => ({ total: 1, items: [{ id: 'm0', kind: 'vod', name: 'Filme 0' }] });
+
+    const ctx = makeCtx(core, store, resume);
+    const { HomeScreen } = await import('../src/ui/screens/home');
+    const screen = new HomeScreen(ctx);
+    try {
+      dom.ui.appendChild(screen.el);
+      await flushUi(10);
+
+      (screen as unknown as { focusRail(ri: number, i: number, scroll: boolean): void }).focusRail(0, 5, true);
+      const before = screen as unknown as { r: number; rails: { id: string; view: { focusIndex: number } }[] };
+      expect(before.rails[before.r].id).toBe('recommended');
+      expect(before.rails[before.r].view.focusIndex).toBe(5);
+
+      // Modo anônimo e access_revision no mesmo perfil não podem zerar o trilho nem perder recommended#5
+      anon = true;
+      accessRev++;
+      screen.refresh();
+      const mid = screen as unknown as { r: number; rails: { id: string; view: { focusIndex: number } }[] };
+      expect(mid.rails[mid.r].id).toBe('recommended');
+      expect(mid.rails[mid.r].view.focusIndex).toBe(5);
+
+      await flushUi(10);
+      const after = screen as unknown as { r: number; rails: { id: string; view: { focusIndex: number } }[] };
+      expect(after.rails[after.r].id).toBe('recommended');
+      expect(after.rails[after.r].view.focusIndex).toBe(5);
+    } finally {
+      screen.onHide();
+    }
+  });
+
+  it('SearchScreen preserva o foco quando modo anônimo muda no mesmo perfil e reavalia resultados bloqueados', async () => {
+    const dom = createDomHarness();
+    vi.stubGlobal('document', dom.doc);
+    vi.stubGlobal('window', { setTimeout, clearTimeout, addEventListener() {}, removeEventListener() {} });
+
+    let anon = false;
+    let accessRev = 1;
+    let activeProfile = 'adult';
+    const items = Array.from({ length: 8 }, (_, i) => ({ id: `s${i}`, kind: 'vod' as const, name: `Busca Item ${i}` }));
+    const raw = {
+      profiles: () => JSON.stringify({ active: activeProfile, profiles: [{ id: 'adult', name: 'Adulto', child: false, has_pin: true }, { id: 'kids', name: 'Criança', child: true, has_pin: false }] }),
+      access_revision: () => accessRev,
+      anonymous: () => anon,
+    } as unknown as EngineApi;
+    const store = new Store(new MemoryKV());
+    const resume = new ResumeStore(store, () => 1_700_000_000);
+    resume.setProfile('adult');
+    const core = new Core(raw, () => '');
+    core.snapshot = () =>
+      ({
+        screen: 'search', return_screen: 'home', onboarding: { step: '', title: '', body: '', last: false },
+        sources: [], settings: { language: 'pt-BR', light_mode: false, show_logos: true, show_preview: false, epg_shift_hours: 0, buffer_ms: 2500, audio_passthrough: false, onboarding_completed: true, logos: true, preview: false, animations: true, allowed_cleartext_hosts: [] },
+        notice: null, entry: null, session: null, sessions: 0, last_channel: null, now_ms: 0,
+        counts: { live: 0, vod: 8, series: 0, epg_channels: 0, epg_matched: 0 },
+        has_pin: true, unlocked: !anon,
+      });
+    core.search = () => (anon ? items.slice(0, 7) : items);
+
+    const ctx = makeCtx(core, store, resume);
+    const { SearchScreen } = await import('../src/ui/screens/search');
+    const screen = new SearchScreen(ctx);
+    const view = screen as unknown as {
+      field: { setValue(v: string): void };
+      view: { setFocus(i: number): void; focusIndex: number; itemCount: number };
+    };
+    try {
+      view.field.setValue('Busca Item');
+      view.view.setFocus(5);
+      expect(view.view.focusIndex).toBe(5);
+
+      anon = true;
+      accessRev++;
+      screen.refresh();
+      expect(view.view.itemCount).toBe(7);
+      expect(view.view.focusIndex).toBe(5);
+
+      // Troca real de perfil zera o foco da busca
+      activeProfile = 'kids';
+      resume.setProfile('kids');
+      screen.refresh();
+      expect(view.view.focusIndex).toBe(0);
+    } finally {
+      screen.onHide();
     }
   });
 });

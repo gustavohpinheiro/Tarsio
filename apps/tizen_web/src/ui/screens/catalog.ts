@@ -12,7 +12,7 @@ import { ScopedSearch } from '../../core/catsearch';
 import { moveInGrid, PageCache, VirtualView } from '../virtual';
 import type { Item, Kind } from '../../types';
 import { cardOfItem, fillCard, sizePosterCell } from '../cards';
-import { profileAccessKey, type Ctx } from '../ctx';
+import { readProfileKeys, type Ctx } from '../ctx';
 import { h } from '../dom';
 import { displayCategoryNames } from '../catnames';
 import { MainScreen } from '../shell';
@@ -170,24 +170,24 @@ export class CatalogScreen extends MainScreen {
     this.build();
   }
 
-  private sigOf(profileKey = profileAccessKey(this.ctx)): string {
+  private sigOf(accessKey: string): string {
     const s = this.ctx.snap();
     const c = s.counts;
-    return `${profileKey}|${this.ctx.stateRevision()}|${c.vod}|${c.series}|${this.ctx.isLight() ? 1 : 0}|${s.versions_ready ? 1 : 0}`;
+    return `${accessKey}|${this.ctx.stateRevision()}|${c.vod}|${c.series}|${this.ctx.isLight() ? 1 : 0}|${s.versions_ready ? 1 : 0}`;
   }
 
   refresh(): void {
-    const profileKey = profileAccessKey(this.ctx);
-    const sig = this.sigOf(profileKey);
+    const keys = readProfileKeys(this.ctx);
+    const sig = this.sigOf(keys.access);
     if (sig === this.sig) return;
-    this.build(profileKey, sig);
+    this.build(keys, sig, false);
   }
 
   onHide(): void { clearTimeout(this.buildTimer); this.loading.dispose(); }
 
-  private build(profileKey = profileAccessKey(this.ctx), sig = this.sigOf(profileKey)): void {
-    const profileChanged = profileKey !== this.lastProfileKey;
-    this.lastProfileKey = profileKey;
+  private build(keys = readProfileKeys(this.ctx), sig = this.sigOf(keys.access), prompt = true): void {
+    const profileChanged = keys.identity !== this.lastProfileKey;
+    this.lastProfileKey = keys.identity;
     this.sig = sig;
     this.scoped.invalidate();
     if (profileChanged) {
@@ -207,12 +207,12 @@ export class CatalogScreen extends MainScreen {
     this.catView.setData(this.cats.length, (i) => this.cats[i]);
     this.catView.setFocus(Math.max(0, this.cats.findIndex((c2) => c2.id === this.catId)));
     clearTimeout(this.buildTimer);
-    this.buildTimer = setTimeout(() => { this.buildTimer = undefined; this.selectCategory(this.catId); }, 0);
+    this.buildTimer = setTimeout(() => { this.buildTimer = undefined; this.selectCategory(this.catId, prompt); }, 0);
     this.updateToggle();
     this.paintFocus();
   }
 
-  private selectCategory(id: string): void {
+  private selectCategory(id: string, prompt = true): void {
     clearTimeout(this.buildTimer);
     this.buildTimer = undefined;
     this.catId = id;
@@ -230,14 +230,18 @@ export class CatalogScreen extends MainScreen {
     if (probe.locked) {
       this.results = null;
       this.grid.setData(0, () => undefined);
-      this.ctx.modal.pin(tr('live.locked'), (pin) => {
-        if (this.ctx.unlockPin(pin)) {
-          this.ctx.refresh();
-          this.build();
-          return;
-        }
-        return tr('set.pin_wrong');
-      });
+      this.countEl.textContent = '';
+      this.empty.style.display = 'none';
+      if (prompt) {
+        this.ctx.modal.pin(tr('live.locked'), (pin) => {
+          if (this.ctx.unlockPin(pin)) {
+            this.ctx.refresh();
+            this.build();
+            return;
+          }
+          return tr('set.pin_wrong');
+        });
+      }
       return;
     }
     this.applyQuery(this.field.value(), true);
