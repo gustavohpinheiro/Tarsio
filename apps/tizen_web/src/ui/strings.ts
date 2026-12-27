@@ -657,6 +657,7 @@ const S: Record<string, Row> = {
   'diagnosis.connection_limit': ['O provedor recusou: limite de conexões da conta.', 'The provider refused: account connection limit.', 'El proveedor rechazó: límite de conexiones de la cuenta.'],
   'diagnosis.rate_limited': ['O servidor limitou os pedidos. Aguarde e tente novamente.', 'The server limited requests. Wait and try again.', 'El servidor limitó las solicitudes. Espera e inténtalo de nuevo.'],
   'diagnosis.provider_down': ['O servidor do provedor está indisponível. Tente novamente ou consulte-o. O Tarsio é apenas o reprodutor.', 'The provider server is unavailable. Retry or contact them. Tarsio is only the player.', 'El servidor del proveedor no está disponible. Inténtalo de nuevo o consúltale. Tarsio es solo el reproductor.'],
+  'diagnosis.server_closed': ['O servidor encerrou a conexão antes de completar a resposta. Tente novamente; se persistir, consulte o provedor. O Tarsio é apenas o reprodutor.', 'The server closed the connection before completing the response. Retry; if it continues, contact the provider. Tarsio is only the player.', 'El servidor cerró la conexión antes de completar la respuesta. Inténtalo de nuevo; si persiste, consulta al proveedor. Tarsio es solo el reproductor.'],
   'diagnosis.network': ['Não foi possível conectar. Confira a internet; se ela funcionar, consulte o provedor. O Tarsio é apenas o reprodutor.', 'Could not connect. Check your internet; if it works, contact the provider. Tarsio is only the player.', 'No se pudo conectar. Comprueba internet; si funciona, consulta al proveedor. Tarsio es solo el reproductor.'],
   'diagnosis.unsupported': ['Este aparelho não reconheceu o formato. Tente outro formato ou consulte seu provedor.', 'This device did not recognize the format. Try another format or contact your provider.', 'Este dispositivo no reconoce el formato. Prueba otro formato o consulta a tu proveedor.'],
   'diagnosis.playlist_invalid': ['A lista está vazia ou incompleta. Confira o endereço com seu provedor. O Tarsio é apenas o reprodutor.', 'The playlist is empty or incomplete. Check its address with your provider. Tarsio is only the player.', 'La lista está vacía o incompleta. Comprueba su dirección con tu proveedor. Tarsio es solo el reproductor.'],
@@ -1223,6 +1224,32 @@ export function fmtNumber(n: number, lang: Lang = current): string {
     /* fallback */
   }
   return String(v);
+}
+
+/** Se o valor guardado já é uma chave de diagnóstico conhecida, devolve direto sem reanalisar. */
+export function resolveSourceDiagnosis(
+  raw: { diagnostic_key?(json: string): string } | undefined,
+  rawErr: string,
+): string | null {
+  const code = rawErr.trim();
+  if (/^[a-z_]+$/.test(code) && code !== 'unknown' && code !== 'connections_refused' && hasKey('diagnosis.' + code)) {
+    return code;
+  }
+  return diagnosticKey(raw, rawErr);
+}
+
+/** Traduz erro guardado (código de diagnóstico ou mensagem bruta) com fallback configurável. */
+export function resolveSourceErrorMessage(
+  raw: { diagnostic_key?(json: string): string; sanitize_source_error?(message: string): string } | undefined,
+  rawErr: string,
+  fallbackKey = 'diagnosis.unknown',
+): string {
+  const diag = resolveSourceDiagnosis(raw, rawErr);
+  if (diag && diag !== 'unknown') return tr('diagnosis.' + diag);
+  const sanitized = raw?.sanitize_source_error?.(rawErr) ?? rawErr;
+  const known = sourceErrorText(sanitized);
+  if (known !== tr('diagnosis.unknown')) return known;
+  return tr(fallbackKey);
 }
 
 export function sourceErrorText(error: string): string {

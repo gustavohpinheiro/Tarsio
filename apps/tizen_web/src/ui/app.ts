@@ -70,7 +70,7 @@ import { WatchedScreen } from './screens/watched';
 import { RecordingsScreen } from './screens/recordings';
 import { recordingEndKey, RecordingController } from '../core/recorder';
 import type { ProgramInfo, RecordingEntry } from '../types';
-import { browserDeviceLang, getLang, mapLocaleToLang, readTizenLocale, resolveInitialLangState, setLang, sourceErrorText, sourceFailureText, tr, type Lang } from './strings';
+import { browserDeviceLang, getLang, mapLocaleToLang, readTizenLocale, resolveInitialLangState, resolveSourceDiagnosis, setLang, sourceErrorText, sourceFailureText, tr, type Lang } from './strings';
 import { setLight } from './perfstate';
 import { applyTheme, watchSystemTheme } from './theme';
 import { MonotonicPercent } from '../core/progress';
@@ -1105,7 +1105,7 @@ export class App implements Ctx {
     const source = this.core.snapshot().sources.find((s) => s.id === id);
     if (!source) return;
     const busy = this.core.snapshot().screen === 'player' || this.core.snapshot().screen === 'onboarding' || this.modal.open;
-    const diagnosis = diagnosticKey(this.core.raw, raw);
+    const diagnosis = resolveSourceDiagnosis(this.core.raw, raw);
     const online = typeof navigator === 'undefined' || navigator.onLine !== false;
     if (!this.altOffers.failed(id, isListEnabled(this.core.raw, id), busy, diagnosis, online)) return;
     const hasAlt = !!this.prefs().altServers?.[id];

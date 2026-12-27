@@ -54,7 +54,6 @@ import {
 import { customDnsKind, DNS_MODES, type DnsMode } from '../../core/dns';
 import { altOwner, normalizeAltServer } from '../../core/altserver';
 import { applyEdit, losesHiddenSecret, editFields } from '../../core/source-edit';
-import { diagnosticKey } from '../../core/errors';
 import { isTizen } from '../../core/platform';
 import { isAndroidShell, isDesktopShell } from '../../core/net';
 import { exportPlayerPrefs, importPlayerPrefs, randomSalt, readBlobArrayBuffer, REFRESH_ON_OPEN, type Secrets } from '../../core/storage';
@@ -70,7 +69,7 @@ import { loadingIndicator, withLoading } from '../loading';
 import { MainScreen } from '../shell';
 import { estimateMb, type ImdbState } from '../../core/imdb';
 import { TMDB_SITE } from '../../core/tmdb';
-import { epgErrorText, getLang, setLang, sourceErrorText, storageName, tr, browserDeviceLang, mapLocaleToLang, readTizenLocale, type Lang } from '../strings';
+import { epgErrorText, getLang, resolveSourceErrorMessage, setLang, storageName, tr, browserDeviceLang, mapLocaleToLang, readTizenLocale, type Lang } from '../strings';
 import { applyTheme, THEME_PREFS, type ThemePref } from '../theme';
 import { isDesktopUi, shellCall } from '../desktopmode';
 import { isFluidUi, isMobileUi, isTouchUi } from '../touch';
@@ -641,7 +640,6 @@ export class SettingsScreen extends MainScreen {
         const fetched = this.ctx.store.load<Record<string, number>>('fetched', {});
         const results = this.ctx.store.load<Record<string, { added: number; removed: number }>>('source_results', {});
         for (const s of snap.sources) {
-          const diagnosis = errors[s.id] ? diagnosticKey(this.ctx.core.raw, errors[s.id]) : null;
           const last = fetched[s.id] ? new Date(fetched[s.id] * 1000).toLocaleString() : tr('set.refresh_never');
           const counts = JSON.parse(this.ctx.core.raw.source_counts(s.id)) as { live: number; vod: number; series: number };
           const enabled = this.ctx.core.raw.source_enabled(s.id);
@@ -649,7 +647,7 @@ export class SettingsScreen extends MainScreen {
           rows.push({
             label: s.name,
             value: `${tr('source.health.' + health)} · ${s.kind === 'xtream' ? tr('set.kind_xtream') : s.kind === 'm3u_file' ? tr('set.kind_m3u_file') : tr('set.kind_m3u_url')} · ${s.refresh_hours === 0 ? tr('set.refresh_manual') : s.refresh_hours === REFRESH_ON_OPEN ? tr('set.refresh_on_open') : tr('set.refresh_every', s.refresh_hours ?? 24)}`,
-            hint: (errors[s.id] ? tr('set.source_error', diagnosis && diagnosis !== 'unknown' ? tr('diagnosis.' + diagnosis) : sourceErrorText(this.ctx.core.raw.sanitize_source_error?.(errors[s.id]) ?? errors[s.id])) : `${tr('set.last_refresh', last)}${results[s.id] ? ' · ' + tr('source.result', results[s.id].added, results[s.id].removed) : ''}`) + ` · ${tr('home.counts', counts)}. ${tr('set.source_actions', s.name)}`,
+            hint: (errors[s.id] ? tr('set.source_error', resolveSourceErrorMessage(this.ctx.core.raw, errors[s.id])) : `${tr('set.last_refresh', last)}${results[s.id] ? ' · ' + tr('source.result', results[s.id].added, results[s.id].removed) : ''}`) + ` · ${tr('home.counts', counts)}. ${tr('set.source_actions', s.name)}`,
             run: () => this.sourceMenu(s.id, s.name),
             color: { yellow: () => this.removeSource(s.id, s.name) },
           });

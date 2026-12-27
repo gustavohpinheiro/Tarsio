@@ -5,13 +5,12 @@
 
 import QRCode from 'qrcode';
 import { accountRelayBase } from '../../core/account';
-import { diagnosticKey } from '../../core/errors';
 import type { LogicalKey } from '../../input/keys';
 import type { Ctx, Screen } from '../ctx';
 import { clear, h, LOGO_SVG } from '../dom';
 import { isDesktopUi, shellCall } from '../desktopmode';
 import { isTouchUi } from '../touch';
-import { setLang, sourceErrorText, tr, type Lang } from '../strings';
+import { resolveSourceErrorMessage, setLang, tr, type Lang } from '../strings';
 import { loadingIndicator } from '../loading';
 import { REFRESH_ON_OPEN } from '../../core/storage';
 
@@ -89,12 +88,7 @@ export class OnboardingScreen implements Screen {
   }
 
   private importErrorReason(rawErr: string): string {
-    const sanitized = this.ctx.core.raw.sanitize_source_error?.(rawErr) ?? rawErr;
-    const diag = diagnosticKey(this.ctx.core.raw, rawErr);
-    if (diag && diag !== 'unknown') return tr('diagnosis.' + diag);
-    const known = sourceErrorText(sanitized);
-    if (known !== tr('diagnosis.unknown')) return known;
-    return tr('first.import_failed_hint');
+    return resolveSourceErrorMessage(this.ctx.core.raw, rawErr, 'first.import_failed_hint');
   }
 
   private retryImport(id: string): void {
