@@ -207,9 +207,14 @@ impl Mpv {
     }
 
     pub fn set(&self, name: &str, value: &str) {
+        let _ = self.try_set(name, value);
+    }
+
+    /// Sets `name` to `value`, returning `false` if libmpv rejected or does not know the property.
+    pub fn try_set(&self, name: &str, value: &str) -> bool {
         let (name, value) = (cstring(name), cstring(value));
         // SAFETY: valid handle and strings.
-        unsafe { (self.api.set_property_string)(self.handle, name.as_ptr(), value.as_ptr()) };
+        unsafe { (self.api.set_property_string)(self.handle, name.as_ptr(), value.as_ptr()) >= 0 }
     }
 
     pub fn get(&self, name: &str) -> Option<String> {

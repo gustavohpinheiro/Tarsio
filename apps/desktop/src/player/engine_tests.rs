@@ -1970,3 +1970,37 @@ fn ended_or_errored_curl_stream_closes_socket_within_two_seconds() {
     assert!(wait_for(&events, |e| e["g"] == 4 && e["v"] == "playing"), "{:?}", lock(&events));
     player.shutdown();
 }
+
+#[test]
+fn without_libcurl_property_player_does_not_recreate_mpv_instance() {
+    let _turn = alone();
+    let server = serve(
+        vec![
+            ("/a.m3u8", media_playlist(&SEGMENTS, true)),
+            ("/b.m3u8", media_playlist(&SEGMENTS, true)),
+            ("/s0.ts", CLIP.repeat(2)),
+            ("/s1.ts", CLIP.repeat(2)),
+            ("/s2.ts", CLIP.repeat(2)),
+        ],
+        false,
+    );
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let probe = Arc::new(Probe::default());
+    let mut inner = Player::new(Arc::new(Recorder(Arc::clone(&events), Arc::clone(&probe))), libmpv());
+    inner.overrides = SILENT.map(|(k, v)| (k, v.to_string())).to_vec();
+    inner.curl_option = "no-such-curl-enabled";
+    let player = Arc::new(inner);
+
+    open(&player, 1, &format!("{}/a.m3u8", server.base), true);
+    assert!(wait_for(&events, |e| e["g"] == 1 && e["v"] == "playing"), "{:?}", lock(&events));
+    let first = player.current().expect("first mpv instance");
+    assert!(!first.try_set("no-such-curl-enabled", "yes"));
+    assert!(first.try_set("curl-enabled", "yes"));
+
+    open(&player, 2, &format!("{}/b.m3u8", server.base), true);
+    assert!(wait_for(&events, |e| e["g"] == 2 && e["v"] == "playing"), "{:?}", lock(&events));
+    let second = player.current().expect("second mpv instance");
+    assert!(Arc::ptr_eq(&first, &second), "mpv instance was recreated even though libcurl was absent");
+    assert!(!player.curl_used.load(Ordering::SeqCst), "curl_used must stay false without libcurl");
+    player.shutdown();
+}

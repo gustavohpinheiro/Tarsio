@@ -98,6 +98,8 @@ pub struct Player {
     quit: Arc<AtomicBool>,
     /// Whether the current/last stream on `engine` used libcurl (which keeps an idle CURLM pool across `stop`).
     curl_used: Arc<AtomicBool>,
+    #[cfg(test)]
+    curl_option: &'static str,
     audio_filter: Mutex<String>,
     /// `(volume, muted)` kept on the Player so recreating an idle libmpv preserves audio state.
     audio_state: Mutex<(f64, bool)>,
@@ -157,6 +159,19 @@ fn stream_settings_for(url: &str, live: bool, hls: bool) -> [(&'static str, Stri
         ("stream-lavf-o", stream),
         ("curl-enabled", if !live || hls { "yes" } else { "no" }.to_string()),
     ]
+}
+
+/// Applies `stream_settings_for` to `mpv` and returns whether libcurl was actually enabled.
+fn apply_stream_settings(mpv: &Mpv, curl_prop: &str, url: &str, live: bool, hls: bool) -> bool {
+    let mut active = false;
+    for (name, value) in stream_settings_for(url, live, hls) {
+        if name == "curl-enabled" {
+            active = mpv.try_set(curl_prop, &value) && value == "yes";
+        } else {
+            mpv.set(name, &value);
+        }
+    }
+    active
 }
 
 /// How long to wait for the previous stream to be gone, and then for its sockets to close.
@@ -300,11 +315,24 @@ impl Player {
             closing: Arc::default(),
             quit: Arc::default(),
             curl_used: Arc::default(),
+            #[cfg(test)]
+            curl_option: "curl-enabled",
             audio_filter: Mutex::default(),
             audio_state: Mutex::new((100.0, false)),
             opening: Mutex::default(),
             cancel: Mutex::default(),
             overrides: Vec::new(),
+        }
+    }
+
+    fn curl_prop(&self) -> &'static str {
+        #[cfg(test)]
+        {
+            self.curl_option
+        }
+        #[cfg(not(test))]
+        {
+            "curl-enabled"
         }
     }
 
@@ -575,10 +603,7 @@ impl Player {
         }
         self.configure(&mpv, options, live, &session.choices);
         session.choices.seek = None;
-        for (name, value) in stream_settings_for(address, live, hls) {
-            mpv.set(name, &value);
-        }
-        if !live || hls {
+        if apply_stream_settings(&mpv, self.curl_prop(), address, live, hls) {
             self.curl_used.store(true, Ordering::SeqCst);
         }
         mpv.command(&["loadfile", address, "replace"])?;
@@ -613,10 +638,7 @@ impl Player {
         }
         self.configure(&mpv, options, live, &session.choices);
         session.choices.seek = None;
-        for (name, value) in stream_settings_for(master, live, false) {
-            mpv.set(name, &value);
-        }
-        if !live {
+        if apply_stream_settings(&mpv, self.curl_prop(), master, live, false) {
             self.curl_used.store(true, Ordering::SeqCst);
         }
         match mpv.command(&["loadfile", master, "replace"]) {
@@ -800,10 +822,7 @@ impl EventLoop {
                 };
             }
             let use_curl = !session.live || (had_curl && same);
-            for (name, value) in stream_settings_for(&master, session.live, use_curl) {
-                self.mpv.set(name, &value);
-            }
-            if !session.live || use_curl {
+            if apply_stream_settings(&self.mpv, "curl-enabled", &master, session.live, use_curl) {
                 self.curl_used.store(true, Ordering::SeqCst);
             }
             session.current_url = master.clone();
