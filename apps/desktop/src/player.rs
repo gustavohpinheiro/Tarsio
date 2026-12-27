@@ -742,6 +742,7 @@ fn retire_instance_async(
 
 enum FinishAction {
     Done,
+    Retire,
     Continue,
     RetryCrossOrigin { generation: u64, master: String, live: bool, options: Value },
 }
@@ -822,7 +823,11 @@ impl EventLoop {
             }
         }
         self.stage.set_awake(false);
-        FinishAction::Done
+        if self.curl_used.swap(false, Ordering::SeqCst) {
+            FinishAction::Retire
+        } else {
+            FinishAction::Done
+        }
     }
 
     fn run(self) {
@@ -889,17 +894,25 @@ impl EventLoop {
                     }
                 }
             };
-            if let FinishAction::RetryCrossOrigin { generation, master, live, options } = action {
-                drop(session);
-                self.curl_used.store(false, Ordering::SeqCst);
-                retire_instance_async(&self.engine, &self.retiring, &self.mpv);
-                let weak = self.player.clone();
-                std::thread::spawn(move || {
-                    if let Some(player) = weak.upgrade() {
-                        player.open_fallback(generation, &master, &options, live);
-                    }
-                });
-                break;
+            match action {
+                FinishAction::Retire => {
+                    drop(session);
+                    retire_instance_async(&self.engine, &self.retiring, &self.mpv);
+                    break;
+                }
+                FinishAction::RetryCrossOrigin { generation, master, live, options } => {
+                    drop(session);
+                    self.curl_used.store(false, Ordering::SeqCst);
+                    retire_instance_async(&self.engine, &self.retiring, &self.mpv);
+                    let weak = self.player.clone();
+                    std::thread::spawn(move || {
+                        if let Some(player) = weak.upgrade() {
+                            player.open_fallback(generation, &master, &options, live);
+                        }
+                    });
+                    break;
+                }
+                FinishAction::Done | FinishAction::Continue => {}
             }
             if !session.loaded {
                 continue;

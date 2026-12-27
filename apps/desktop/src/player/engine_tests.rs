@@ -1897,3 +1897,76 @@ fn live_hls_redirect_across_hosts_keeps_one_connection_across_all_servers() {
     player2.shutdown();
     assert_eq!(lock(&shared_unreadable).concurrent, 1);
 }
+
+#[test]
+fn ended_or_errored_curl_stream_closes_socket_within_two_seconds() {
+    let _turn = alone();
+    let server = serve_with(
+        |path, _| match path {
+            "/m404.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv404.m3u8\n".to_vec()),
+            "/v404.m3u8" => Some(b"STATUS 404".to_vec()),
+            "/m403.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv403.m3u8\n".to_vec()),
+            "/v403.m3u8" => Some(b"STATUS 403".to_vec()),
+            "/vod.m3u8" => Some(hls("/seg_vod.ts")),
+            "/seg_vod.ts" | "/live_ok.ts" => Some(CLIP.repeat(2)),
+            "/live_ok.m3u8" => Some(media_playlist(&SEGMENTS, true)),
+            p if p.starts_with("/s") && p.ends_with(".ts") => Some(CLIP.repeat(2)),
+            _ => None,
+        },
+        false,
+        true,
+    );
+
+    let (player, events) = player(&SILENT);
+    let wait_closed = |label: &str| {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let mut log = lock(&server.log);
+            log.sockets.retain(|(_, s)| still_open(s));
+            if log.sockets.is_empty() {
+                break;
+            }
+            let left = log.sockets.len();
+            drop(log);
+            assert!(Instant::now() < deadline, "{label}: {left} socket(s) stayed open past 2s");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    };
+
+    // 1. Direct error on curl stream (HTTP 404) -> error message preserved and socket closed within 2s
+    open(&player, 1, &format!("{}/m404.m3u8", server.base), true);
+    assert!(wait_for(&events, |e| e["g"] == 1 && e["t"] == "error"), "{:?}", lock(&events));
+    let err1 = lock(&events)
+        .iter()
+        .find(|e| e["g"] == 1 && e["t"] == "error")
+        .and_then(|e| e["msg"].as_str())
+        .unwrap_or("")
+        .to_string();
+    assert!(err1.contains("HTTP 404"), "{err1:?}");
+    wait_closed("after 404 error");
+
+    // 2. Refused variant (HTTP 403 -> one-time fallback -> HTTP 403) -> retries once, reports 403, closes socket
+    open(&player, 2, &format!("{}/m403.m3u8", server.base), true);
+    assert!(wait_for(&events, |e| e["g"] == 2 && e["t"] == "error"), "{:?}", lock(&events));
+    let m403_hits = lock(&server.log).paths.iter().filter(|p| *p == "/m403.m3u8").count();
+    assert!(m403_hits >= 2, "expected one-time fallback to /m403.m3u8: {:?}", lock(&server.log).paths);
+    let err2 = lock(&events)
+        .iter()
+        .find(|e| e["g"] == 2 && e["t"] == "error")
+        .and_then(|e| e["msg"].as_str())
+        .unwrap_or("")
+        .to_string();
+    assert!(err2.contains("HTTP 403"), "{err2:?}");
+    wait_closed("after 403 retry error");
+
+    // 3. Normal end on curl stream (VOD HLS) -> emits ended cleanly and closes socket within 2s
+    open(&player, 3, &format!("{}/vod.m3u8", server.base), false);
+    assert!(wait_for(&events, |e| e["g"] == 3 && e["v"] == "ended"), "{:?}", lock(&events));
+    assert!(lock(&events).iter().any(|e| e["g"] == 3 && e["t"] == "time"), "{:?}", lock(&events));
+    wait_closed("after normal end");
+
+    // 4. Reconnection afterwards works normally
+    open(&player, 4, &format!("{}/live_ok.m3u8", server.base), true);
+    assert!(wait_for(&events, |e| e["g"] == 4 && e["v"] == "playing"), "{:?}", lock(&events));
+    player.shutdown();
+}
