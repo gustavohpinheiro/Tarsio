@@ -16,9 +16,10 @@ import { readProfileKeys, type Ctx } from '../ctx';
 import { h } from '../dom';
 import { displayCategoryNames } from '../catnames';
 import { MainScreen } from '../shell';
-import { CategoryChipStrip } from '../catchips';
+import { CategoryChipStrip, handleCategoryKey } from '../catchips';
 import { SearchField } from '../searchfield';
 import { tr } from '../strings';
+import { isPortraitMobileUi } from '../touch';
 import { applyWatchFilter, filterLabel, toggleWatched, watchedCandidates, watchToggleClick, WATCH_FILTERS, type WatchFilter } from '../watched';
 import { loadGroup } from '../../core/catsearch';
 import { CatalogLoading } from '../catalog-loading';
@@ -98,6 +99,7 @@ export class CatalogScreen extends MainScreen {
         this.enterContent();
         this.setSub('cats');
         this.catView.setFocus(i, false);
+        this.syncCatChipFocus();
       },
       onPick: (i) => {
         this.catView.setFocus(i, false);
@@ -345,9 +347,15 @@ export class CatalogScreen extends MainScreen {
     if (s === 'search' && edit && !usesSystemKeyboard()) this.field.edit();
   }
 
+  private syncCatChipFocus(): void {
+    const active = this.zone === 'content' && this.sub === 'cats';
+    this.catChips?.setFocused(active ? (this.cats[this.catView.focusIndex]?.id ?? null) : null);
+  }
+
   private paintFocus(): void {
     const on = this.zone === 'content';
     this.catView.setActive(on && this.sub === 'cats');
+    this.syncCatChipFocus();
     this.grid.setActive(on && this.sub === 'grid');
     this.field.setFocused(on && this.sub === 'search');
     this.toggle.classList.toggle('focus', on && this.sub === 'toggle');
@@ -378,23 +386,8 @@ export class CatalogScreen extends MainScreen {
 
   protected contentKey(k: LogicalKey): boolean {
     switch (this.sub) {
-      case 'cats': {
-        const v = this.catView;
-        switch (k) {
-          case 'up':
-            v.setFocus(v.focusIndex - 1);
-            return true;
-          case 'down':
-            v.setFocus(v.focusIndex + 1);
-            return true;
-          case 'ok':
-          case 'right':
-            this.pickCategory();
-            return true;
-          default:
-            return false;
-        }
-      }
+      case 'cats':
+        return handleCategoryKey(k, this.catView, isPortraitMobileUi(), () => this.pickCategory(), () => this.syncCatChipFocus());
       case 'search':
         return this.searchKey(k);
       case 'toggle':

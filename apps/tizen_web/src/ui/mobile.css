@@ -322,9 +322,11 @@ html.mobile-portrait .cat-chip-meta { flex: none; white-space: nowrap; margin-le
 html.mobile-portrait .cat-chip-meta:empty { display: none; margin-left: 0; }
 html.mobile-portrait .cat-chip.current { background: var(--accent); border-color: var(--accent); color: #05100f; font-weight: 600; }
 html.mobile-portrait body.theme-light .cat-chip.current { background: var(--badge-bg); border-color: var(--badge-bg); color: var(--badge-text); }
-html.mobile-portrait .vview.active ~ .cat-strip .cat-chip.current { border-color: #fff; }
-html.mobile-portrait body.theme-light .vview.active ~ .cat-strip .cat-chip.current { border-color: var(--focus-ring); }
-html.mobile-portrait body.theme-light.anonymous .vview.active ~ .cat-strip .cat-chip.current { border-color: var(--text); }
+html.mobile-portrait .cat-chip.focus { border-color: var(--accent); }
+html.mobile-portrait body.theme-light .cat-chip.focus { border-color: var(--focus-ring); }
+html.mobile-portrait .cat-chip.current.focus { border-color: #fff; }
+html.mobile-portrait body.theme-light .cat-chip.current.focus { border-color: var(--focus-ring); }
+html.mobile-portrait body.theme-light.anonymous .cat-chip.current.focus { border-color: var(--text); }
 html.mobile-portrait .screen-live .row .num:empty { display: none; }
 html.mobile-portrait .screen-live .row .num:empty + * { margin-left: 0; }
 html.mobile-portrait .screen-live .col:nth-child(3) { flex: 1 1 0; min-height: 0; }

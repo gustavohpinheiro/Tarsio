@@ -25,6 +25,7 @@ function has(name: string): boolean {
 
 export const isTouchUi = (): boolean => has('touch');
 export const isMobileUi = (): boolean => has('mobile');
+export const isPortraitMobileUi = (): boolean => has('mobile-portrait');
 /** Vistas que medem o contêiner em vez de usar as medidas fixas do palco. */
 export const isFluidUi = (): boolean => isDesktopUi() || isMobileUi();
 

@@ -128,8 +128,11 @@ describe('CategoryChipStrip (retrato mobile)', () => {
     expect(css).toMatch(/html\.mobile-portrait\s+\.cat-chip-name\s*\{[^}]*text-overflow:\s*ellipsis/);
     expect(css).toMatch(/html\.mobile-portrait\s+\.cat-chip-meta\s*\{[^}]*flex:\s*none/);
     expect(css).toMatch(/html\.mobile-portrait\s+\.cat-chip\.current\s*\{[^}]*color:\s*#05100f/);
-    expect(css).toMatch(/html\.mobile-portrait\s+\.vview\.active\s*~\s*\.cat-strip\s+\.cat-chip\.current\s*\{[^}]*border-color:\s*#fff/);
-    expect(css).toMatch(/html\.mobile-portrait\s+body\.theme-light\s+\.vview\.active\s*~\s*\.cat-strip\s+\.cat-chip\.current\s*\{[^}]*border-color:\s*var\(--focus-ring\)/);
+    expect(css).toMatch(/html\.mobile-portrait\s+\.cat-chip\.focus\s*\{[^}]*border-color:\s*var\(--accent\)/);
+    expect(css).toMatch(/html\.mobile-portrait\s+body\.theme-light\s+\.cat-chip\.focus\s*\{[^}]*border-color:\s*var\(--focus-ring\)/);
+    expect(css).toMatch(/html\.mobile-portrait\s+\.cat-chip\.current\.focus\s*\{[^}]*border-color:\s*#fff/);
+    expect(css).toMatch(/html\.mobile-portrait\s+body\.theme-light\s+\.cat-chip\.current\.focus\s*\{[^}]*border-color:\s*var\(--focus-ring\)/);
+    expect(css).toMatch(/html\.mobile-portrait\s+body\.theme-light\.anonymous\s+\.cat-chip\.current\.focus\s*\{[^}]*border-color:\s*var\(--text\)/);
     expect(css).toMatch(/html\.mobile-portrait\s+\.screen-live\s+\.col:first-child/);
     expect(css).toMatch(/html\.mobile-portrait\s+\.screen-movies\s+\.cols\s*>\s*\.col:first-child/);
     expect(css).toMatch(/html\.mobile-portrait\s+\.screen-series\s+\.cols\s*>\s*\.col:first-child/);
@@ -179,5 +182,127 @@ describe('CategoryChipStrip (retrato mobile)', () => {
     const metaEl = chip.querySelectorAll('.cat-chip-meta')[0]!;
     expect(nameEl.textContent).toBe(longCjk.name);
     expect(metaEl.textContent).toBe(' (987)');
+  });
+
+  it('setFocused move o anel .focus e rola a faixa até o chip focado; ao sair volta ao chip atual', () => {
+    stubDom();
+    const cats: ChipCategory[] = [
+      { id: '', name: 'Tudo' },
+      { id: '__fav', name: 'Favoritos' },
+      ...Array.from({ length: 400 }, (_, i) => ({ id: `cat-${i}`, name: `Categoria ${i}`, count: i + 1 })),
+    ];
+    const strip = new CategoryChipStrip(() => {});
+    strip.setData(cats);
+    strip.setSelected('cat-0', true);
+    expect(strip.el.scrollLeft).toBe(0);
+
+    strip.setFocused('cat-300');
+    let rendered = strip.el.querySelectorAll('.cat-chip') as unknown as FakeEl[];
+    const focused = rendered.find((el) => el.dataset.catId === 'cat-300');
+    expect(focused).toBeTruthy();
+    expect(focused!.className.split(/\s+/)).toContain('focus');
+    expect(focused!.className.split(/\s+/)).not.toContain('current');
+    expect(strip.el.scrollLeft).toBeGreaterThan(0);
+
+    strip.setFocused(null);
+    rendered = strip.el.querySelectorAll('.cat-chip') as unknown as FakeEl[];
+    expect(rendered.some((el) => el.className.split(/\s+/).includes('focus'))).toBe(false);
+    const current = rendered.find((el) => el.dataset.catId === 'cat-0');
+    expect(current).toBeTruthy();
+    expect(current!.className.split(/\s+/)).toContain('current');
+    const curLeft = parseInt(current!.style.left, 10);
+    expect(curLeft).toBeGreaterThanOrEqual(strip.el.scrollLeft - 8);
+    expect(curLeft).toBeLessThanOrEqual(strip.el.scrollLeft + 412);
+  });
+
+  it('LiveScreen e CatalogScreen movem anel, rolagem e foco por up/down/left/right em retrato e mantêm TV/desktop intactos', async () => {
+    let portrait = true;
+    vi.stubGlobal('document', {
+      documentElement: { classList: { contains: (c: string) => c === 'mobile-portrait' && portrait } },
+      createElement: (tag: string) => new FakeEl(tag),
+    });
+    const { LiveScreen } = await import('../src/ui/screens/live');
+    const { CatalogScreen } = await import('../src/ui/screens/catalog');
+    const cats: ChipCategory[] = [
+      { id: '', name: 'Tudo' },
+      { id: '__fav', name: 'Favoritos' },
+      ...Array.from({ length: 40 }, (_, i) => ({ id: `cat-${i}`, name: `Categoria ${i}` })),
+    ];
+
+    for (const Proto of [LiveScreen.prototype, CatalogScreen.prototype]) {
+      portrait = true;
+      const strip = new CategoryChipStrip(() => {});
+      strip.setData(cats);
+      strip.setSelected('cat-0', true);
+      let pickedId = '';
+      let leftCatsArea = false;
+      const screen = Object.create(Proto) as Record<string, unknown>;
+      Object.assign(screen, {
+        cats,
+        catId: 'cat-0',
+        zone: 'content',
+        sub: 'cats',
+        catChips: strip,
+        catView: {
+          focusIndex: 2,
+          itemCount: cats.length,
+          setActive() {},
+          setFocus(i: number) {
+            (this as { focusIndex: number }).focusIndex = Math.max(0, Math.min(cats.length - 1, i));
+          },
+        },
+        chView: { setActive() {}, focusIndex: 0 },
+        grid: { setActive() {} },
+        field: { el: { classList: { toggle() {} } }, setFocused() {} },
+        toggle: { classList: { toggle() {} } },
+        sortChip: { classList: { toggle() {} } },
+        filterChip: { classList: { toggle() {} } },
+        epgPickBtn: { classList: { toggle() {} } },
+        markPreviewed() {},
+        pickCategory() {
+          const v = screen.catView as { focusIndex: number };
+          pickedId = cats[v.focusIndex]!.id;
+          leftCatsArea = true;
+        },
+      });
+      (screen as { paintFocus?: () => void }).paintFocus?.();
+
+      // Em retrato, down e right movem foco entre chips sem fechar a área de categorias
+      expect((screen as { contentKey: (k: string) => boolean }).contentKey('down')).toBe(true);
+      expect((screen.catView as { focusIndex: number }).focusIndex).toBe(3);
+      expect((screen as { contentKey: (k: string) => boolean }).contentKey('right')).toBe(true);
+      expect((screen.catView as { focusIndex: number }).focusIndex).toBe(4);
+      expect(leftCatsArea).toBe(false);
+      let focusedChip = (strip.el.querySelectorAll('.cat-chip') as unknown as FakeEl[]).find((el) => el.className.split(/\s+/).includes('focus'));
+      expect(focusedChip?.dataset.catId).toBe('cat-2');
+
+      // Em retrato, left volta entre chips enquanto focusIndex > 0, e ao chegar em 0 deixa sair ao menu
+      expect((screen as { contentKey: (k: string) => boolean }).contentKey('left')).toBe(true);
+      expect((screen.catView as { focusIndex: number }).focusIndex).toBe(3);
+      focusedChip = (strip.el.querySelectorAll('.cat-chip') as unknown as FakeEl[]).find((el) => el.className.split(/\s+/).includes('focus'));
+      expect(focusedChip?.dataset.catId).toBe('cat-1');
+
+      // OK escolhe a categoria que está com o anel visível
+      expect((screen as { contentKey: (k: string) => boolean }).contentKey('ok')).toBe(true);
+      expect(pickedId).toBe('cat-1');
+
+      // Na borda esquerda (focusIndex === 0) em retrato, left devolve false para abrir o menu
+      (screen.catView as { focusIndex: number }).focusIndex = 0;
+      expect((screen as { contentKey: (k: string) => boolean }).contentKey('left')).toBe(false);
+      screen.zone = 'menu';
+      (screen as { paintFocus?: () => void }).paintFocus?.();
+      expect((strip.el.querySelectorAll('.cat-chip') as unknown as FakeEl[]).some((el) => el.className.split(/\s+/).includes('focus'))).toBe(false);
+      screen.zone = 'content';
+      (screen as { paintFocus?: () => void }).paintFocus?.();
+
+      // Fora de retrato (TV/desktop), left sai direto mesmo no meio da lista e right confirma a categoria
+      portrait = false;
+      (screen.catView as { focusIndex: number }).focusIndex = 5;
+      pickedId = '';
+      leftCatsArea = false;
+      expect((screen as { contentKey: (k: string) => boolean }).contentKey('left')).toBe(false);
+      expect((screen as { contentKey: (k: string) => boolean }).contentKey('right')).toBe(true);
+      expect(pickedId).toBe('cat-3');
+    }
   });
 });

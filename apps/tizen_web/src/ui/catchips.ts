@@ -88,6 +88,7 @@ export class CategoryChipStrip {
   private widths: number[] = [];
   private totalWidth = 0;
   private selectedId = '';
+  private focusedId: string | null = null;
   private lastWidth = 0;
   private rendered = new Map<number, HTMLElement>();
   private pool: HTMLElement[] = [];
@@ -123,18 +124,32 @@ export class CategoryChipStrip {
 
   setSelected(id: string, ensureVisible = true): void {
     this.selectedId = id;
-    if (ensureVisible) this.scrollToSelected();
+    if (ensureVisible) this.scrollToId(this.focusedId ?? this.selectedId);
+    this.renderWindow();
+  }
+
+  /**
+   * Espelha o foco de teclado da lista de categorias na faixa em pé e rola para o chip
+   * focado; ao sair (`null`), limpa o anel e volta à categoria atualmente aberta.
+   */
+  setFocused(id: string | null, ensureVisible = true): void {
+    const wasFocused = this.focusedId !== null;
+    this.focusedId = id;
+    if (ensureVisible) {
+      if (id !== null) this.scrollToId(id);
+      else if (wasFocused) this.scrollToId(this.selectedId);
+    }
     this.renderWindow();
   }
 
   refresh(): void {
-    this.scrollToSelected();
+    this.scrollToId(this.focusedId ?? this.selectedId);
     this.renderWindow();
   }
 
   private handleResize(): void {
     const w = this.el.clientWidth;
-    if (w > 0 && this.lastWidth === 0) this.scrollToSelected();
+    if (w > 0 && this.lastWidth === 0) this.scrollToId(this.focusedId ?? this.selectedId);
     this.lastWidth = w;
     this.renderWindow();
   }
@@ -143,9 +158,9 @@ export class CategoryChipStrip {
     return this.el.clientWidth || FALLBACK_VIEWPORT_W;
   }
 
-  private scrollToSelected(): void {
+  private scrollToId(id: string): void {
     if (this.el.clientWidth <= 0) return;
-    const idx = this.cats.findIndex((c) => c.id === this.selectedId);
+    const idx = this.cats.findIndex((c) => c.id === id);
     if (idx < 0) return;
     const viewW = this.viewportWidth();
     const start = this.offsets[idx]!;
@@ -230,7 +245,8 @@ export class CategoryChipStrip {
       }
       const c = this.cats[i]!;
       const cur = c.id === this.selectedId;
-      btn.className = 'chip cat-chip focusable' + (cur ? ' current' : '');
+      const foc = this.focusedId !== null && c.id === this.focusedId;
+      btn.className = 'chip cat-chip focusable' + (cur ? ' current' : '') + (foc ? ' focus' : '');
       const labels = this.labels.get(btn);
       if (labels) {
         labels.name.textContent = c.name;
@@ -246,5 +262,46 @@ export class CategoryChipStrip {
       btn.style.left = `${this.offsets[i]!}px`;
       btn.style.width = `${this.widths[i]!}px`;
     }
+  }
+}
+
+/**
+ * Navegação na coluna/faixa de categorias: em retrato (`portrait`), esquerda/direita também
+ * percorrem os chips (na borda esquerda sai para o menu) sem alterar TV ou computador.
+ */
+export function handleCategoryKey(
+  k: string,
+  view: { focusIndex: number; setFocus(i: number): void },
+  portrait: boolean,
+  onPick: () => void,
+  onSync: () => void,
+): boolean {
+  switch (k) {
+    case 'up':
+      view.setFocus(view.focusIndex - 1);
+      onSync();
+      return true;
+    case 'down':
+      view.setFocus(view.focusIndex + 1);
+      onSync();
+      return true;
+    case 'left':
+      if (!portrait || view.focusIndex <= 0) return false;
+      view.setFocus(view.focusIndex - 1);
+      onSync();
+      return true;
+    case 'right':
+      if (portrait) {
+        view.setFocus(view.focusIndex + 1);
+        onSync();
+        return true;
+      }
+      onPick();
+      return true;
+    case 'ok':
+      onPick();
+      return true;
+    default:
+      return false;
   }
 }
