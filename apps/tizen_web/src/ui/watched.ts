@@ -23,11 +23,31 @@ async function ensureWithCap(ctx: Ctx, seriesId: string): Promise<void> {
   try { await ctx.loader.ensureSeriesInfo(seriesId, ctl.signal); } finally { clearTimeout(cap); }
 }
 
+function parseProfiles(ctx: Ctx): { active?: string; auth_pending?: boolean } | null {
+  try {
+    const raw = ctx.core.raw.profiles?.();
+    return raw ? (JSON.parse(raw) as { active?: string; auth_pending?: boolean }) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Alterna o estado de um item; em série marca/desmarca também os episódios já conhecidos. */
 export async function toggleWatched(ctx: Ctx, it: Item): Promise<boolean> {
+  const before = parseProfiles(ctx);
+  if (before?.auth_pending) return false;
+  const activeProfile = ctx.resume.activeProfile?.();
   if (it.kind === 'series') {
     await ensureWithCap(ctx, it.id);
     if (!ctx.core.seriesInfo(it.id)?.loaded) throw new Error('episódios indisponíveis');
+    const after = parseProfiles(ctx);
+    if (
+      ctx.resume.activeProfile?.() !== activeProfile ||
+      after?.auth_pending ||
+      (before?.active !== undefined && after?.active !== undefined && after.active !== before.active)
+    ) {
+      return false;
+    }
   }
   const on = !ctx.resume.isWatched(it.id);
   const ids = [it.id];
