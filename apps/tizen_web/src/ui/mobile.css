@@ -316,9 +316,17 @@ html.mobile-portrait .screen-series .cols > .col:first-child > .vview { display:
 html.mobile-portrait .cat-strip { display: block; position: relative; width: 100%; height: 44px; overflow-x: auto; overflow-y: hidden; touch-action: pan-x; scrollbar-width: none; }
 html.mobile-portrait .cat-strip::-webkit-scrollbar { display: none; }
 html.mobile-portrait .cat-strip-track { position: relative; height: 44px; }
-html.mobile-portrait .cat-chip { position: absolute; top: 0; height: 44px; margin: 0; padding: 0 12px; box-sizing: border-box; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; line-height: 42px; text-align: center; }
+html.mobile-portrait .cat-chip { position: absolute; top: 0; height: 44px; margin: 0; padding: 0 12px; box-sizing: border-box; overflow: hidden; justify-content: center; font-size: 13px; line-height: 1.2; text-align: center; }
+html.mobile-portrait .cat-chip-name { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html.mobile-portrait .cat-chip-meta { flex: none; white-space: nowrap; margin-left: 4px; }
+html.mobile-portrait .cat-chip-meta:empty { display: none; margin-left: 0; }
 html.mobile-portrait .cat-chip.current { background: var(--accent); border-color: var(--accent); color: #05100f; font-weight: 600; }
 html.mobile-portrait body.theme-light .cat-chip.current { background: var(--badge-bg); border-color: var(--badge-bg); color: var(--badge-text); }
+html.mobile-portrait .vview.active ~ .cat-strip .cat-chip.current { border-color: #fff; }
+html.mobile-portrait body.theme-light .vview.active ~ .cat-strip .cat-chip.current { border-color: var(--focus-ring); }
+html.mobile-portrait body.theme-light.anonymous .vview.active ~ .cat-strip .cat-chip.current { border-color: var(--text); }
+html.mobile-portrait .screen-live .row .num:empty { display: none; }
+html.mobile-portrait .screen-live .row .num:empty + * { margin-left: 0; }
 html.mobile-portrait .screen-live .col:nth-child(3) { flex: 1 1 0; min-height: 0; }
 html.mobile-portrait .col.col-grid { flex: 1 1 0; min-height: 0; margin-top: 6px; }
 /* a prévia do Ao vivo vem primeiro */

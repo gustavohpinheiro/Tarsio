@@ -93,3 +93,9 @@ it('.sf-clear e .epg-pick-btn têm altura mínima de 44 px no toque', () => {
   expect(css).not.toMatch(/html\.mobile\s+\.sf-clear[^}]*\bheight:\s*40px/);
   expect(css).not.toMatch(/html\.mobile\s+\.epg-pick-btn[^}]*min-height:\s*40px/);
 });
+
+it('no Ao vivo em pé canal sem número não deixa espaço vazio antes do logotipo', () => {
+  const css = readFileSync(join(__dirname, '../src/ui/mobile.css'), 'utf8');
+  expect(css).toMatch(/html\.mobile-portrait\s+\.screen-live\s+\.row\s+\.num:empty\s*\{\s*display:\s*none;\s*\}/);
+  expect(css).toMatch(/html\.mobile-portrait\s+\.screen-live\s+\.row\s+\.num:empty\s*\+\s*\*\s*\{\s*margin-left:\s*0;\s*\}/);
+});

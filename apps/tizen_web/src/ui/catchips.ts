@@ -16,6 +16,52 @@ export interface ChipCategory {
 const CHIP_GAP = 6;
 const OVERSCAN_PX = 200;
 const FALLBACK_VIEWPORT_W = 412;
+const MIN_CHIP_W = 76;
+const MAX_CHIP_W = 240;
+const CHIP_CHROME_W = 30;
+const META_GAP_W = 4;
+
+/** Largura média maior para ideogramas, kana, hangul, formas largas e emojis (ex.: 🔒). */
+function isWideCodePoint(cp: number): boolean {
+  return (
+    (cp >= 0x1100 && cp <= 0x11ff) ||
+    (cp >= 0x2600 && cp <= 0x27bf) ||
+    (cp >= 0x2e80 && cp <= 0x9fff) ||
+    (cp >= 0xac00 && cp <= 0xd7af) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe30 && cp <= 0xfe6f) ||
+    (cp >= 0xff01 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    cp >= 0x1f000
+  );
+}
+
+function measureTextWidth(s: string, narrowW: number): number {
+  let w = 0;
+  for (const ch of s) {
+    const cp = ch.codePointAt(0) ?? 0;
+    w += isWideCodePoint(cp) ? 15 : narrowW;
+  }
+  return w;
+}
+
+function chipMetaText(c: ChipCategory): string {
+  if (c.locked) return ' 🔒';
+  if (c.count !== undefined) return ` (${c.count})`;
+  return '';
+}
+
+function chipText(c: ChipCategory): string {
+  return c.name + chipMetaText(c);
+}
+
+/** Estima a largura do chip dando peso real a caracteres CJK/emoji e reservando espaço para a contagem. */
+export function estimateChipWidth(c: ChipCategory): number {
+  const meta = chipMetaText(c);
+  const nameW = measureTextWidth(c.name, 8.5);
+  const metaW = meta ? META_GAP_W + measureTextWidth(meta.trimStart(), 7.5) : 0;
+  return Math.max(MIN_CHIP_W, Math.min(MAX_CHIP_W, Math.ceil(CHIP_CHROME_W + nameW + metaW)));
+}
 
 /** Garante "Tudo" em primeiro e "Favoritos" logo depois, preservando a ordem das demais. */
 export function orderChipCategories(cats: readonly ChipCategory[]): ChipCategory[] {
@@ -34,17 +80,6 @@ export function orderChipCategories(cats: readonly ChipCategory[]): ChipCategory
   return ordered;
 }
 
-function chipText(c: ChipCategory): string {
-  if (c.locked) return `${c.name} 🔒`;
-  if (c.count !== undefined) return `${c.name} (${c.count})`;
-  return c.name;
-}
-
-function estimateChipWidth(c: ChipCategory): number {
-  const len = chipText(c).length;
-  return Math.max(76, Math.min(240, 28 + len * 8));
-}
-
 export class CategoryChipStrip {
   readonly el: HTMLElement;
   private readonly track: HTMLElement;
@@ -53,8 +88,10 @@ export class CategoryChipStrip {
   private widths: number[] = [];
   private totalWidth = 0;
   private selectedId = '';
+  private lastWidth = 0;
   private rendered = new Map<number, HTMLElement>();
   private pool: HTMLElement[] = [];
+  private labels = new WeakMap<HTMLElement, { name: HTMLElement; meta: HTMLElement }>();
 
   constructor(private readonly onPick: (index: number, cat: ChipCategory) => void) {
     this.el = document.createElement('div');
@@ -64,7 +101,7 @@ export class CategoryChipStrip {
     this.track.className = 'cat-strip-track';
     this.el.appendChild(this.track);
     this.el.addEventListener('scroll', () => this.renderWindow(), { passive: true });
-    if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.renderWindow()).observe(this.el);
+    if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.handleResize()).observe(this.el);
   }
 
   setData(cats: readonly ChipCategory[]): void {
@@ -95,11 +132,19 @@ export class CategoryChipStrip {
     this.renderWindow();
   }
 
+  private handleResize(): void {
+    const w = this.el.clientWidth;
+    if (w > 0 && this.lastWidth === 0) this.scrollToSelected();
+    this.lastWidth = w;
+    this.renderWindow();
+  }
+
   private viewportWidth(): number {
     return this.el.clientWidth || FALLBACK_VIEWPORT_W;
   }
 
   private scrollToSelected(): void {
+    if (this.el.clientWidth <= 0) return;
     const idx = this.cats.findIndex((c) => c.id === this.selectedId);
     if (idx < 0) return;
     const viewW = this.viewportWidth();
@@ -126,6 +171,13 @@ export class CategoryChipStrip {
     if (cached) return cached;
     const btn = document.createElement('button');
     btn.type = 'button';
+    const nameEl = document.createElement('span');
+    nameEl.className = 'cat-chip-name';
+    const metaEl = document.createElement('span');
+    metaEl.className = 'cat-chip-meta';
+    btn.appendChild(nameEl);
+    btn.appendChild(metaEl);
+    this.labels.set(btn, { name: nameEl, meta: metaEl });
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const idx = Number(btn.dataset.i);
@@ -179,7 +231,13 @@ export class CategoryChipStrip {
       const c = this.cats[i]!;
       const cur = c.id === this.selectedId;
       btn.className = 'chip cat-chip focusable' + (cur ? ' current' : '');
-      btn.textContent = chipText(c);
+      const labels = this.labels.get(btn);
+      if (labels) {
+        labels.name.textContent = c.name;
+        labels.meta.textContent = chipMetaText(c);
+      } else {
+        btn.textContent = chipText(c);
+      }
       btn.title = c.name;
       btn.dataset.i = String(i);
       btn.dataset.catId = c.id;
