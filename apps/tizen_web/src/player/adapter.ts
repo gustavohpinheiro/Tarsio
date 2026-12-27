@@ -43,6 +43,8 @@ export interface PlayerEvents {
   tracks: (tracks: TrackInfo[]) => void;
   subtitle: (cue: import('../core/subtitles').SubtitleCue) => void;
   frame: (url: string) => void;
+  /** Primeiro quadro visível do vídeo já desenhado (momento de ocultar "Conectando…"). */
+  firstFrame: () => void;
   /** O aparelho não conseguiu aplicar o filtro de imagem; `broken` = a reprodução parou e precisa reabrir. */
   filterOff: (broken: boolean) => void;
 }

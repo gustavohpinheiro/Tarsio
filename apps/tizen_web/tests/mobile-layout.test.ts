@@ -149,3 +149,124 @@ it('player móvel adapta cartão estacionado, status de reconexão, selo REC e p
   expect(css).toMatch(/html\.mobile\s+\.player-rec-badge\s*\{[^}]*font-size:\s*12px/);
   expect(css).toMatch(/html\.mobile\s+\.next-episode-card\s+\.btn\s*\{[^}]*min-height:\s*44px/);
 });
+
+it('player em pé coloca Voltar no canto superior esquerdo sobre o vídeo (>=44px, área segura) e controles numa única linha', () => {
+  const css = readFileSync(join(__dirname, '../src/ui/mobile.css'), 'utf8');
+  expect(css).toMatch(/html\.mobile-portrait\s+\.player\s*>\s*\.pbtn\.back\s*\{[^}]*position:\s*absolute[^}]*top:\s*calc\(48px\s*\+\s*env\(safe-area-inset-top[^}]*left:\s*calc\(10px\s*\+\s*env\(safe-area-inset-left[^}]*width:\s*44px[^}]*height:\s*44px/);
+  expect(css).toMatch(/html\.mobile-portrait\s+\.osd\s+\.ctl\s*\{[^}]*flex-wrap:\s*nowrap[^}]*overflow-x:\s*auto/);
+  expect(css).toMatch(/html\.mobile-portrait\s+\.osd\s+\.ctl\s+\.pbtn\s*\{[^}]*width:\s*44px[^}]*height:\s*44px/);
+  expect(css).toMatch(/html\.mobile-portrait\s+\.osd\s+\.ctl\s+\.pbtn-label\s*\{\s*display:\s*none;\s*\}/);
+});
+
+it('primeira abertura móvel alinha mascote e aviso com texto à esquerda, adapta deitado e separa grupos do idioma', () => {
+  const css = readFileSync(join(__dirname, '../src/ui/mobile.css'), 'utf8');
+  expect(css).toMatch(/html\.mobile\s+\.first-mascot\s*\{[^}]*text-align:\s*left/);
+  expect(css).toMatch(/html\.mobile\s+\.first-main\s+\.disclaimer\s*\{[^}]*text-align:\s*left/);
+  expect(css).toMatch(/html\.mobile-land\s+\.first-run\s*\{[^}]*flex-direction:\s*row[^}]*overflow-y:\s*auto/);
+  expect(css).toMatch(/html\.mobile\s+\.first-run::-webkit-scrollbar\s*\{/);
+  expect(css).toMatch(/html\.mobile\s+\.langs\s*\{[^}]*flex-wrap:\s*wrap/);
+});
+
+it('esconde o cartão "Conectando… 0%" ao chegar o primeiro quadro e move Voltar no modo em pé', async () => {
+  class El {
+    children: El[] = [];
+    parentElement: El | null = null;
+    className = ''; textContent = ''; innerHTML = ''; style: Record<string, string> = {}; dataset: Record<string, string> = {}; attributes: Record<string, string> = {};
+    classList = {
+      contains: (c: string) => this.className.split(/\s+/).includes(c),
+      toggle: (c: string, force?: boolean) => {
+        const set = new Set(this.className.split(/\s+/).filter(Boolean));
+        const on = force !== undefined ? force : !set.has(c);
+        if (on) set.add(c); else set.delete(c);
+        this.className = Array.from(set).join(' ');
+      },
+      add: (c: string) => this.classList.toggle(c, true),
+      remove: (c: string) => this.classList.toggle(c, false),
+    };
+    appendChild(c: El) {
+      if (c.parentElement) c.parentElement.removeChild(c);
+      this.children.push(c); c.parentElement = this; return c;
+    }
+    removeChild(c: El) { this.children = this.children.filter(x => x !== c); if (c.parentElement === this) c.parentElement = null; return c; }
+    insertBefore(c: El) { return this.appendChild(c); }
+    addEventListener() {}
+    removeAttribute(k: string) { delete this.attributes[k]; }
+    setAttribute(k: string, v: string) { this.attributes[k] = v; }
+    querySelector(sel: string): El | null {
+      const cls = sel.startsWith('.') ? sel.slice(1) : sel;
+      for (const c of this.children) {
+        if (c.classList.contains(cls)) return c;
+        const found = c.querySelector(sel);
+        if (found) return found;
+      }
+      return null;
+    }
+    getBoundingClientRect() { return { left: 0, top: 0, width: 360, height: 640 }; }
+    all(): El[] { return [this as El].concat(...this.children.map(c => c.all())); }
+  }
+  const classes = new Set<string>(['touch', 'mobile', 'mobile-portrait']);
+  vi.stubGlobal('document', {
+    documentElement: { classList: { contains: (c: string) => classes.has(c) } },
+    body: { classList: { toggle() {}, add() {}, remove() {} } },
+    createElement: () => new El(),
+    createTextNode: (s: string) => Object.assign(new El(), { textContent: s }),
+  });
+  vi.stubGlobal('window', {});
+  const listeners = new Map<string, ((...a: unknown[]) => void)[]>();
+  const adapter = {
+    name: 'android',
+    audioSupport: 'none',
+    init() {},
+    open: async () => {},
+    play() {}, pause() {}, stop() {}, seekTo() {},
+    position: () => 0, duration: () => 0, bufferPercent: () => 0, tracks: () => [],
+    setRect() {}, setAspect() {},
+    on: (ev: string, cb: (...a: unknown[]) => void) => {
+      const arr = listeners.get(ev) ?? []; arr.push(cb); listeners.set(ev, arr);
+    },
+    destroy() {},
+  };
+  const { PlaybackController } = await import('../src/ui/playback');
+  const { PlayerScreen } = await import('../src/ui/screens/player');
+  const pb = new PlaybackController({
+    core: { raw: { video_resolution: () => '', subtitle_delay: (ms: number) => ms, access_revision: () => '1', buffer_timeout_seconds: () => 15, subtitle_queue: () => ({ add() {}, text_at: () => '', clear() {}, free() {} }) }, snapshot: () => ({ settings: { buffer_ms: 2000 } }), item: () => null } as never,
+    net: { playbackUrl: (u: string) => u } as never,
+    adapter: adapter as never,
+    resume: { activeProfile: () => 'p1', get: () => undefined, set() {} } as never,
+    altServers: () => ({ servers: {}, hosts: {} }),
+    toScreen: r => r,
+    nowSec: () => 1000,
+    onProgressSaved() {},
+  });
+  const ctx = {
+    core: { raw: { t: (k: string) => k, video_resolution: () => '', subtitle_delay: (ms: number) => ms, sleep_due: () => false, sleep_warning: () => false, next_offer: () => false, next_episode_due: () => false, subtitle_queue: () => ({ add() {}, text_at: () => '', clear() {}, free() {} }) }, nowNext: () => ({}), item: () => null },
+    snap: () => ({ session: { id: 1, channel: { id: 'c1', name: 'Canal', live: true, catchup_days: 0 } }, entry: null, settings: {} }),
+    playback: pb,
+    prefs: () => ({}),
+    resume: { get: () => undefined },
+    modal: { open: false, confirm() {} },
+    nowSec: () => 1000,
+    toast() {}, dispatch() {}, savePrefs() {},
+  } as never;
+  const screen = new PlayerScreen(ctx);
+  const root = screen.el as unknown as El;
+  const statusEl = root.children.find(c => c.classList.contains('player-status'))!;
+  const backEl = root.all().find(c => c.classList.contains('back'))!;
+  expect(backEl.parentElement).toBe(root);
+
+  classes.delete('mobile-portrait');
+  screen.refresh();
+  const ctlEl = root.all().find(c => c.classList.contains('ctl'))!;
+  expect(backEl.parentElement).toBe(ctlEl);
+
+  pb.state = 'loading';
+  screen.refresh();
+  expect(statusEl.style.display).toBe('block');
+
+  for (const cb of listeners.get('firstFrame') ?? []) cb();
+  screen.refresh();
+  expect(pb.frameRendered).toBe(true);
+  expect(statusEl.style.display).toBe('none');
+
+  for (const cb of listeners.get('state') ?? []) cb('playing');
+  for (const cb of list

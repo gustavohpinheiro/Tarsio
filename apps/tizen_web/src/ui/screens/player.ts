@@ -63,6 +63,8 @@ export class PlayerScreen implements Screen {
   private btnFwd: HTMLElement;
   private btnUp: HTMLElement;
   private btnDown: HTMLElement;
+  private btnBack: HTMLElement;
+  private ctl: HTMLElement;
   private buttons: { el: HTMLElement; run: () => void; kind: 'vod' | 'live' | 'both' }[] = [];
   private focusedButton: HTMLElement | null = null;
   private timeline = false;
@@ -189,8 +191,8 @@ export class PlayerScreen implements Screen {
     this.btnCast.style.display = 'none';
     const btnMore = mk(tr('player.more'), 'more', () => this.moreMenu());
     btnMore.dataset.more = '1';
-    const btnBack = mk(tr('common.back'), 'back', () => this.onKey('back'), 'back');
-    const ctl = h('div', { class: 'ctl' }, this.btnRew, this.btnPlay, this.btnFwd, this.btnDown, this.btnUp, btnAudio, btnSub, btnNext, btnCatchup, btnFav, btnLast, this.btnMiniGuide, this.btnSkip, this.btnRecord, this.btnCast, this.btnRetry, btnMore, btnBack);
+    this.btnBack = mk(tr('common.back'), 'back', () => this.onKey('back'), 'back');
+    this.ctl = h('div', { class: 'ctl' }, this.btnRew, this.btnPlay, this.btnFwd, this.btnDown, this.btnUp, btnAudio, btnSub, btnNext, btnCatchup, btnFav, btnLast, this.btnMiniGuide, this.btnSkip, this.btnRecord, this.btnCast, this.btnRetry, btnMore, this.btnBack);
     // clique na barra = ir para aquele ponto (somente VOD)
     this.bar.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -202,7 +204,7 @@ export class PlayerScreen implements Screen {
     });
     if (isDesktopUi()) {
       decoratePlayer({
-        controls: ctl,
+        controls: this.ctl,
         bar: this.bar,
         fill: this.barFill,
         seekable: () => !ctx.playback.live,
@@ -216,7 +218,7 @@ export class PlayerScreen implements Screen {
       });
     }
     this.updateSeekLabels();
-    this.osd = h('div', { class: 'osd' }, h('div', { class: 'top' }, this.chNum, this.chName, this.quality), this.progLine, this.nextLine, this.bar, this.times, ctl, this.hints);
+    this.osd = h('div', { class: 'osd' }, h('div', { class: 'top' }, this.chNum, this.chName, this.quality), this.progLine, this.nextLine, this.bar, this.times, this.ctl, this.hints);
     this.osd.addEventListener('click', (e) => e.stopPropagation());
     this.nextNow.textContent = tr('series.play_now'); this.nextCancel.textContent = tr('common.cancel');
     this.nextNow.addEventListener('click', e => { e.stopPropagation(); this.playNext(); });
@@ -382,7 +384,18 @@ export class PlayerScreen implements Screen {
     el.textContent = text;
   }
 
+  /** Em pé, Voltar fica sobre o canto superior esquerdo do vídeo em vez de empurrar uma 2ª linha no rodapé. */
+  private syncPortraitBack(): void {
+    const portrait = typeof document !== 'undefined' && !!document.documentElement?.classList?.contains('mobile-portrait');
+    const target = portrait ? this.el : this.ctl;
+    if (this.btnBack.parentElement !== target) {
+      if (portrait) this.el.insertBefore(this.btnBack, this.osd);
+      else this.ctl.appendChild(this.btnBack);
+    }
+  }
+
   private draw(): void {
+    this.syncPortraitBack();
     const snap = this.ctx.snap();
     const pb = this.ctx.playback;
     const ch = snap.session?.channel;
@@ -405,7 +418,7 @@ export class PlayerScreen implements Screen {
       msg = saved === null ? tr('player.reconnecting', pb.reconnecting) : tr('player.reconnecting_saved', pb.reconnecting, fmtDuration(saved));
     }
     else if (st === 'error') msg = pb.errorMessage();
-    else if (st === 'loading' || st === 'buffering') {
+    else if ((st === 'loading' && !pb.frameRendered) || (st === 'buffering' && (pb.hasPlayed || !pb.frameRendered))) {
       const pct = this.pctThrottle.next(pb.adapter.bufferPercent?.() ?? null, Date.now());
       base = tr(st === 'loading' ? 'player.connecting' : 'player.buffering');
       msg = base + (pct == null ? '' : ' ' + pct + '%');
