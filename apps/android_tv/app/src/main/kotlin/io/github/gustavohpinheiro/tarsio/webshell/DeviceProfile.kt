@@ -4,12 +4,9 @@
 package io.github.gustavohpinheiro.tarsio.webshell
 
 import android.app.ActivityManager
-import android.app.UiModeManager
 import android.content.Context
-import android.content.pm.PackageManager
-import android.content.res.Configuration
 import io.github.gustavohpinheiro.tarsio.DeviceForm
-import io.github.gustavohpinheiro.tarsio.deviceForm
+import io.github.gustavohpinheiro.tarsio.deviceFormOf
 
 /** Perfil de memória do aparelho para a página web: `economy` (pouca RAM) ou `normal`. */
 object DeviceProfile {
@@ -30,17 +27,7 @@ object DeviceProfile {
     fun describe(profile: String, touch: Boolean, extra: String): String =
         profile + (if (touch) ";touch" else "") + extra.split(',').filter { it.isNotBlank() }.joinToString("") { ";$it" }
 
-    private fun formOf(context: Context): DeviceForm {
-        val mode = context.getSystemService(Context.UI_MODE_SERVICE) as UiModeManager
-        val features = context.packageManager
-        return deviceForm(
-            mode.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION,
-            context.resources.configuration.smallestScreenWidthDp,
-            features.hasSystemFeature(PackageManager.FEATURE_LEANBACK),
-            features.hasSystemFeature(PackageManager.FEATURE_TELEVISION),
-            features.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN),
-        )
-    }
+    private fun formOf(context: Context): DeviceForm = deviceFormOf(context)
 
     fun of(context: Context): String {
         override?.let { return it }
