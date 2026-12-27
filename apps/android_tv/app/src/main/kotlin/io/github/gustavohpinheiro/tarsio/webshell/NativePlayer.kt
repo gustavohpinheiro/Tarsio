@@ -356,17 +356,11 @@ class NativePlayer(
             val start = o.optLong("startMs", 0)
             if (start > 0) p.seekTo(start)
             p.playWhenReady = !o.optBoolean("startPaused", false)
-            // atribuído antes do `prepare()` para não perder transições iniciais de estado nem sobrescrevê-las
+            p.prepare()
+            // os primeiros avisos do ExoPlayer saem antes de `player` estar atribuído
             player = p
             updateScreen()
             state("loading")
-            p.prepare()
-            if (p.playbackState == Player.STATE_READY) {
-                emitEvent("ready", "\"x\":0")
-                state(if (p.playWhenReady) "playing" else "paused")
-            } else if (p.playbackState == Player.STATE_BUFFERING) {
-                state("buffering")
-            }
             main.postDelayed(ticker, 500)
     }
 
