@@ -1425,9 +1425,101 @@ fn live_hls_uses_one_connection_when_server_ignores_connection_close() {
         assert!(started.elapsed() < Duration::from_secs(20), "timed out waiting for playlist reloads: {:?}", lock(&server.log).paths);
         std::thread::sleep(Duration::from_millis(50));
     }
+    let stop_started = Instant::now();
     player.shutdown();
+    assert!(
+        stop_started.elapsed() < Duration::from_secs(2),
+        "shutdown took {:?} on never-closing server",
+        stop_started.elapsed()
+    );
     let log = lock(&server.log);
     assert!(log.paths.iter().filter(|p| *p == "/a.m3u8").count() >= 3, "{:?}", log.paths);
     assert_eq!(log.concurrent, 1, "opened {} connections: {:?}", log.concurrent, log.paths);
     assert!(log.range_requests.iter().all(|(_, off)| *off == 0), "live HLS seeked: {:?}", log.range_requests);
+}
+
+#[test]
+fn never_closing_server_keeps_one_connection_on_stop_and_preview_switches() {
+    let _turn = alone();
+    let server = serve_with(
+        |path, _| match path {
+            "/master.m3u8" => Some(TWO_QUALITIES.as_bytes().to_vec()),
+            "/a.m3u8" => Some(media_playlist(&SEGMENTS, true)),
+            "/long.ts" => Some(CLIP.repeat(12)),
+            p if p.starts_with("/s") && p.ends_with(".ts") => Some(CLIP.repeat(3)),
+            _ => None,
+        },
+        true,
+        true,
+    );
+    let (player, events) = player(&SILENT);
+    for (gen, path) in [
+        (1u64, "/a.m3u8"),
+        (2, "/a.m3u8"),
+        (3, "/master.m3u8"),
+        (4, "/master.m3u8"),
+        (5, "/long.ts"),
+        (6, "/long.ts"),
+    ] {
+        open(&player, gen, &format!("{}{path}", server.base), true);
+        let playing = move |e: &Value| e["g"].as_u64() == Some(gen) && e["v"] == "playing";
+        assert!(wait_for(&events, playing), "gen={gen} path={path}: {:?}", lock(&events));
+        let stop_t0 = Instant::now();
+        player.call("playerStop", &[]);
+        assert!(stop_t0.elapsed() < Duration::from_secs(2), "playerStop took {:?}", stop_t0.elapsed());
+    }
+    let shutdown_t0 = Instant::now();
+    player.shutdown();
+    assert!(shutdown_t0.elapsed() < Duration::from_secs(2), "shutdown took {:?}", shutdown_t0.elapsed());
+    let log = lock(&server.log);
+    assert_eq!(log.concurrent, 1, "opened {} connections: {:?}", log.concurrent, log.paths);
+    assert!(log.range_requests.iter().all(|(_, off)| *off == 0), "live seeked: {:?}", log.range_requests);
+}
+
+#[test]
+fn never_closing_server_keeps_one_connection_on_channel_changes_and_retry() {
+    let _turn = alone();
+    let server = serve_with(
+        |path, hit| match path {
+            "/master.m3u8" => Some(TWO_QUALITIES.as_bytes().to_vec()),
+            "/a.m3u8" | "/b.m3u8" => Some(media_playlist(&SEGMENTS, true)),
+            "/retry.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvar.m3u8\n".to_vec()),
+            "/var.m3u8" => if hit == 0 { None } else { Some(hls("/s0.ts")) },
+            "/long.ts" => Some(CLIP.repeat(12)),
+            p if p.starts_with("/s") && p.ends_with(".ts") => Some(CLIP.repeat(3)),
+            _ => None,
+        },
+        true,
+        true,
+    );
+    let (player, events) = player(&SILENT);
+    for (gen, path) in [
+        (1u64, "/a.m3u8"),
+        (2, "/b.m3u8"),
+        (3, "/long.ts"),
+        (4, "/master.m3u8"),
+        (5, "/retry.m3u8"),
+    ] {
+        open(&player, gen, &format!("{}{path}", server.base), true);
+        let playing = move |e: &Value| e["g"].as_u64() == Some(gen) && e["v"] == "playing";
+        assert!(wait_for(&events, playing), "gen={gen} path={path}: {:?}", lock(&events));
+        if gen == 1 {
+            assert_eq!(player.call("changeVolume", &[json!(-35)]), json!({ "muted": false, "volume": 65.0 }));
+            assert_eq!(player.call("toggleMute", &[]), json!({ "muted": true, "volume": 65.0 }));
+        }
+    }
+    // open failing stream -> error -> reopen another stream cleanly
+    open(&player, 6, &format!("{}/missing.m3u8", server.base), true);
+    assert!(wait_for(&events, |e| e["g"] == 6 && e["t"] == "error"), "{:?}", lock(&events));
+    open(&player, 7, &format!("{}/a.m3u8", server.base), true);
+    assert!(wait_for(&events, |e| e["g"] == 7 && e["v"] == "playing"), "{:?}", lock(&events));
+    assert_eq!(player.call("volumeState", &[]), json!({ "volume": 65.0 }));
+    assert!(player.current().expect("engine").flag("mute"), "mute state lost after mpv recreate");
+
+    let shutdown_t0 = Instant::now();
+    player.shutdown();
+    assert!(shutdown_t0.elapsed() < Duration::from_secs(2), "shutdown took {:?}", shutdown_t0.elapsed());
+    let log = lock(&server.log);
+    assert_eq!(log.concurrent, 1, "opened {} connections: {:?}", log.concurrent, log.paths);
+    assert!(log.range_requests.iter().all(|(_, off)| *off == 0), "live seeked: {:?}", log.range_requests);
 }

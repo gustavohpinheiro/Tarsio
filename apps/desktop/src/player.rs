@@ -75,15 +75,26 @@ struct Choices {
     tracks: Vec<(String, f64)>,
 }
 
+struct EngineInstance {
+    mpv: Arc<Mpv>,
+    thread: JoinHandle<()>,
+    discard: Arc<AtomicBool>,
+}
+
 pub struct Player {
     stage: Arc<dyn Stage>,
     exe_dir: PathBuf,
     session: Arc<Mutex<Session>>,
-    engine: Mutex<Option<(Arc<Mpv>, JoinHandle<()>)>>,
+    engine: Mutex<Option<EngineInstance>>,
+    retiring: Mutex<Option<JoinHandle<()>>>,
     closing: Arc<AtomicBool>,
     /// libmpv quit by itself (its own window was closed): a new instance is needed.
     quit: Arc<AtomicBool>,
+    /// Whether the current/last stream on `engine` used libcurl (which keeps an idle CURLM pool across `stop`).
+    curl_used: Arc<AtomicBool>,
     audio_filter: Mutex<String>,
+    /// `(volume, muted)` kept on the Player so recreating an idle libmpv preserves audio state.
+    audio_state: Mutex<(f64, bool)>,
     /// One open request at a time: resolving a master playlist is a connection of its own.
     opening: Mutex<()>,
     /// Set when the request being resolved is no longer wanted.
@@ -279,9 +290,12 @@ impl Player {
             exe_dir,
             session: Arc::default(),
             engine: Mutex::new(None),
+            retiring: Mutex::new(None),
             closing: Arc::default(),
             quit: Arc::default(),
+            curl_used: Arc::default(),
             audio_filter: Mutex::default(),
+            audio_state: Mutex::new((100.0, false)),
             opening: Mutex::default(),
             cancel: Mutex::default(),
             overrides: Vec::new(),
@@ -293,32 +307,72 @@ impl Player {
     }
 
     fn current(&self) -> Option<Arc<Mpv>> {
-        lock(&self.engine).as_ref().map(|(mpv, _)| Arc::clone(mpv))
+        lock(&self.engine).as_ref().map(|inst| Arc::clone(&inst.mpv))
+    }
+
+    fn finish_retiring(&self) {
+        if let Some(thread) = lock(&self.retiring).take() {
+            let _ = thread.join();
+        }
+    }
+
+    fn retire_sync(&self) {
+        self.finish_retiring();
+        if let Some(inst) = lock(&self.engine).take() {
+            inst.discard.store(true, Ordering::SeqCst);
+            let _ = inst.mpv.command(&["quit"]);
+            drop(inst.mpv);
+            let _ = inst.thread.join();
+        }
+    }
+
+    fn retire_async(&self) {
+        if let Some(inst) = lock(&self.engine).take() {
+            inst.discard.store(true, Ordering::SeqCst);
+            let _ = inst.mpv.command(&["quit"]);
+            let prev = lock(&self.retiring).take();
+            let handle = std::thread::spawn(move || {
+                if let Some(prev) = prev {
+                    let _ = prev.join();
+                }
+                let _ = inst.thread.join();
+                drop(inst.mpv);
+            });
+            *lock(&self.retiring) = Some(handle);
+        }
     }
 
     fn engine(&self) -> Result<Arc<Mpv>, String> {
+        self.finish_retiring();
         let mut engine = lock(&self.engine);
         if self.quit.swap(false, Ordering::SeqCst) {
-            if let Some((_, thread)) = engine.take() {
-                let _ = thread.join();
+            if let Some(inst) = engine.take() {
+                drop(inst.mpv);
+                let _ = inst.thread.join();
             }
         }
-        if let Some((mpv, _)) = engine.as_ref() {
-            return Ok(Arc::clone(mpv));
+        if let Some(inst) = engine.as_ref() {
+            return Ok(Arc::clone(&inst.mpv));
         }
         let candidates = mpv::library_candidates(&self.exe_dir);
         let mut settings = options(self.stage.video_window());
         settings.extend(self.overrides.iter().cloned());
         let mpv = Arc::new(Mpv::open(&candidates, &settings)?);
+        let (volume, muted) = *lock(&self.audio_state);
+        mpv.set("volume", &volume.to_string());
+        mpv.set("mute", if muted { "yes" } else { "no" });
+        let discard = Arc::new(AtomicBool::new(false));
         let events = EventLoop {
             mpv: Arc::clone(&mpv),
             stage: Arc::clone(&self.stage),
             session: Arc::clone(&self.session),
             closing: Arc::clone(&self.closing),
             quit: Arc::clone(&self.quit),
+            discard: Arc::clone(&discard),
+            curl_used: Arc::clone(&self.curl_used),
         };
         let thread = std::thread::spawn(move || events.run());
-        *engine = Some((Arc::clone(&mpv), thread));
+        *engine = Some(EngineInstance { mpv: Arc::clone(&mpv), thread, discard });
         Ok(mpv)
     }
 
@@ -357,23 +411,42 @@ impl Player {
                 session.choices.filter = Some(name);
             }
             "toggleMute" => {
+                let mut audio = lock(&self.audio_state);
                 if let Some(mpv) = self.current() {
                     let _ = mpv.command(&["cycle", "mute"]);
-                    return json!({ "muted": mpv.flag("mute"), "volume": mpv.number("volume") });
+                    audio.1 = mpv.flag("mute");
+                    if let Some(vol) = mpv.number("volume") {
+                        audio.0 = vol;
+                    }
+                    return json!({ "muted": audio.1, "volume": mpv.number("volume").unwrap_or(audio.0) });
                 }
+                audio.1 = !audio.1;
+                return json!({ "muted": audio.1, "volume": audio.0 });
             }
             "volumeState" => {
+                let mut audio = lock(&self.audio_state);
                 if let Some(mpv) = self.current() {
-                    return json!({ "volume": mpv.number("volume") });
+                    if let Some(vol) = mpv.number("volume") {
+                        audio.0 = vol;
+                        return json!({ "volume": vol });
+                    }
                 }
+                return json!({ "volume": audio.0 });
             }
             "changeVolume" => {
+                let mut audio = lock(&self.audio_state);
                 if let Some(mpv) = self.current() {
-                    let volume = (mpv.number("volume").unwrap_or(100.0) + number(0)).clamp(0.0, 130.0);
+                    let current = mpv.number("volume").unwrap_or(audio.0);
+                    let volume = (current + number(0)).clamp(0.0, 130.0);
+                    audio.0 = volume;
+                    audio.1 = false;
                     mpv.set("volume", &volume.to_string());
                     mpv.set("mute", "no");
                     return json!({ "muted": false, "volume": volume });
                 }
+                audio.0 = (audio.0 + number(0)).clamp(0.0, 130.0);
+                audio.1 = false;
+                return json!({ "muted": false, "volume": audio.0 });
             }
             "changeSpeed" => {
                 if let Some(mpv) = self.current() {
@@ -444,15 +517,24 @@ impl Player {
         if !self.wanted(generation) {
             return Ok(());
         }
-        let mpv = self.engine()?;
         self.stage.hold_background();
-        // the previous stream goes first, and is gone before anything else connects
-        let _ = mpv.command(&["stop"]);
-        let idle = wait_idle(&mpv, IDLE_LIMIT);
-        if idle {
-            // the connections of the demuxer are closed shortly after mpv reports it is idle
-            std::thread::sleep(SOCKET_GRACE);
-        }
+        let (mpv, idle) = if self.curl_used.swap(false, Ordering::SeqCst) {
+            // libcurl's CURLM pool inside libmpv survives `stop` and keeps keep-alive sockets open
+            // after finished or failed requests when the server never closes first. Destroy and
+            // recreate the instance so the old sockets are dropped before the next connection.
+            self.retire_sync();
+            (self.engine()?, true)
+        } else {
+            let mpv = self.engine()?;
+            // the previous stream goes first, and is gone before anything else connects
+            let _ = mpv.command(&["stop"]);
+            let idle = wait_idle(&mpv, IDLE_LIMIT);
+            if idle {
+                // the connections of the demuxer are closed shortly after mpv reports it is idle
+                std::thread::sleep(SOCKET_GRACE);
+            }
+            (mpv, idle)
+        };
         let agent = user_agent(options);
         // in doubt, `None`: the address is played as it is. So is it while the old stream lingers:
         // `loadfile replace` waits for it, a download of ours would not.
@@ -474,6 +556,9 @@ impl Player {
         session.choices.seek = None;
         for (name, value) in stream_settings_for(address, live, hls) {
             mpv.set(name, &value);
+        }
+        if !live || hls {
+            self.curl_used.store(true, Ordering::SeqCst);
         }
         mpv.command(&["loadfile", address, "replace"])?;
         session.entry = mpv.number("playlist/0/id").unwrap_or(0.0) as i64;
@@ -534,9 +619,13 @@ impl Player {
             session.active = false;
             session.generation += 1;
         }
-        self.with(|mpv| {
-            let _ = mpv.command(&["stop"]);
-        });
+        if self.curl_used.swap(false, Ordering::SeqCst) {
+            self.retire_async();
+        } else {
+            self.with(|mpv| {
+                let _ = mpv.command(&["stop"]);
+            });
+        }
         self.stage.set_video_visible(false);
         self.stage.set_awake(false);
     }
@@ -557,11 +646,7 @@ impl Player {
     pub fn shutdown(&self) {
         self.stop();
         self.closing.store(true, Ordering::SeqCst);
-        let engine = lock(&self.engine).take();
-        if let Some((mpv, thread)) = engine {
-            let _ = mpv.command(&["quit"]);
-            let _ = thread.join();
-        }
+        self.retire_sync();
     }
 }
 
@@ -571,6 +656,8 @@ struct EventLoop {
     session: Arc<Mutex<Session>>,
     closing: Arc<AtomicBool>,
     quit: Arc<AtomicBool>,
+    discard: Arc<AtomicBool>,
+    curl_used: Arc<AtomicBool>,
 }
 
 impl EventLoop {
@@ -585,7 +672,7 @@ impl EventLoop {
         // A fixed window, because a wait may also return empty before anything arrives.
         if error.is_some() {
             let until = Instant::now() + Duration::from_millis(300);
-            while Instant::now() < until {
+            while Instant::now() < until && !self.discard.load(Ordering::SeqCst) {
                 match self.mpv.wait(0.05) {
                     Event::Log(line) => session.http_error = http_status(&line).or(session.http_error),
                     Event::Shutdown => break,
@@ -593,11 +680,17 @@ impl EventLoop {
                 }
             }
         }
+        if self.discard.load(Ordering::SeqCst) || self.closing.load(Ordering::SeqCst) {
+            return;
+        }
         // the address of a variant may be good for one use only: ask for the master again, once
         let refused = if error.is_some() { session.http_error } else { None };
         if let Some(master) = retry_address(played, refused, &mut session.fallback) {
             for (name, value) in stream_settings(&master, session.live) {
                 self.mpv.set(name, &value);
+            }
+            if !session.live || iptv_core::hls::looks_like_hls(&master) {
+                self.curl_used.store(true, Ordering::SeqCst);
             }
             if self.mpv.command(&["loadfile", &master, "replace"]).is_ok() {
                 session.entry = self.mpv.number("playlist/0/id").unwrap_or(0.0) as i64;
@@ -620,10 +713,10 @@ impl EventLoop {
     fn run(self) {
         let mut last_time = Instant::now();
         let mut started = 0;
-        while !self.closing.load(Ordering::SeqCst) {
+        while !self.closing.load(Ordering::SeqCst) && !self.discard.load(Ordering::SeqCst) {
             let event = self.mpv.wait(0.2);
             if event == Event::Shutdown {
-                if !self.closing.load(Ordering::SeqCst) {
+                if !self.closing.load(Ordering::SeqCst) && !self.discard.load(Ordering::SeqCst) {
                     {
                         let mut session = lock(&self.session);
                         if session.active {
