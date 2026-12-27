@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 
 use crate::audio;
 use crate::filters;
+use crate::layout;
 use crate::mpv::{self, Event, Mpv};
 
 /// The window side of the player.
@@ -27,19 +28,8 @@ pub trait Stage: Send + Sync {
     fn set_video_visible(&self, visible: bool);
     /// Places the video, in CSS pixels of a viewport `css_width` wide.
     fn set_video_rect(&self, x: f64, y: f64, width: f64, height: f64, css_width: f64);
-    /// Places the video stretched to `(x, y, width, height)`, clipped to `(bx, by, bw, bh)` in CSS pixels.
-    fn set_video_rect_clipped(
-        &self,
-        x: f64,
-        y: f64,
-        width: f64,
-        height: f64,
-        bx: f64,
-        by: f64,
-        bw: f64,
-        bh: f64,
-        css_width: f64,
-    );
+    /// Places the video stretched to `surface`, clipped to `clip`, in CSS pixels of a viewport `css_width` wide.
+    fn set_video_rect_clipped(&self, surface: layout::Rect, clip: layout::Rect, css_width: f64);
     /// Runs JavaScript in the page.
     fn run_script(&self, script: String);
     /// Playback started or stopped (keeps the computer awake).
@@ -337,14 +327,8 @@ impl Player {
             "playerSeek" => self.seek(number(0).max(0.0) / 1000.0),
             "playerRect" => self.stage.set_video_rect(number(0), number(1), number(2), number(3), number(4)),
             "playerRectClipped" => self.stage.set_video_rect_clipped(
-                number(0),
-                number(1),
-                number(2),
-                number(3),
-                number(4),
-                number(5),
-                number(6),
-                number(7),
+                layout::Rect::new(number(0), number(1), number(2), number(3)),
+                layout::Rect::new(number(4), number(5), number(6), number(7)),
                 number(8),
             ),
             "playerSelectTrack" => self.select_track(text(0), number(1)),

@@ -341,19 +341,11 @@ impl Stage for Recorder {
     fn set_video_rect(&self, x: f64, y: f64, width: f64, height: f64, css_width: f64) {
         lock(&self.1.rects).push((false, [x, y, width, height, x, y, width, height, css_width]));
     }
-    fn set_video_rect_clipped(
-        &self,
-        x: f64,
-        y: f64,
-        width: f64,
-        height: f64,
-        bx: f64,
-        by: f64,
-        bw: f64,
-        bh: f64,
-        css_width: f64,
-    ) {
-        lock(&self.1.rects).push((true, [x, y, width, height, bx, by, bw, bh, css_width]));
+    fn set_video_rect_clipped(&self, surface: layout::Rect, clip: layout::Rect, css_width: f64) {
+        lock(&self.1.rects).push((
+            true,
+            [surface.x, surface.y, surface.width, surface.height, clip.x, clip.y, clip.width, clip.height, css_width],
+        ));
     }
     fn run_script(&self, script: String) {
         let start = script.rfind("onPlayer(").expect("event") + "onPlayer(".len();

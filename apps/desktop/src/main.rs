@@ -90,9 +90,9 @@ impl WindowStage {
         // copied out: no lock is held while windows move
         let rect = *self.rect.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(placed) = rect {
-            let ((cx, cy, cw, ch), (vx, vy, vw, vh)) = layout::place_clipped(placed, width, height);
-            surface::place(plane.clip, cx, cy, cw, ch);
-            surface::place(plane.video, vx, vy, vw, vh);
+            let pixels = layout::place_clipped(placed, width, height);
+            surface::place(plane.clip, pixels.clip.0, pixels.clip.1, pixels.clip.2, pixels.clip.3);
+            surface::place(plane.video, pixels.video.0, pixels.video.1, pixels.video.2, pixels.video.3);
         }
     }
 }
@@ -141,38 +141,16 @@ impl Stage for WindowStage {
     }
 
     fn set_video_rect(&self, x: f64, y: f64, width: f64, height: f64, css_width: f64) {
-        self.set_video_rect_clipped(x, y, width, height, x, y, width, height, css_width);
+        let rect = layout::Rect::new(x, y, width, height);
+        self.set_video_rect_clipped(rect, rect, css_width);
     }
 
-    fn set_video_rect_clipped(
-        &self,
-        x: f64,
-        y: f64,
-        width: f64,
-        height: f64,
-        bx: f64,
-        by: f64,
-        bw: f64,
-        bh: f64,
-        css_width: f64,
-    ) {
+    fn set_video_rect_clipped(&self, surface: layout::Rect, clip: layout::Rect, css_width: f64) {
         let Some((client_width, client_height)) = self.client_size() else { return };
         if css_width <= 0.0 {
             return;
         }
-        let placed = layout::clipped_shares(
-            x,
-            y,
-            width,
-            height,
-            bx,
-            by,
-            bw,
-            bh,
-            css_width,
-            f64::from(client_width),
-            f64::from(client_height),
-        );
+        let placed = layout::clipped_shares(surface, clip, css_width, f64::from(client_width), f64::from(client_height));
         *self.rect.lock().unwrap_or_else(|e| e.into_inner()) = Some(placed);
         let app = self.app.clone();
         self.on_window_thread(move || {
