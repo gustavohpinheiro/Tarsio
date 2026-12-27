@@ -122,6 +122,7 @@ open class WebShellActivity : ComponentActivity() {
 
                 override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                     trustedPage = isAppUri(Uri.parse(url))
+                    if (::windowBridge.isInitialized) windowBridge.resetImmersive()
                 }
 
                 // o renderizador foi morto (pouca memória): recria a tela em vez de derrubar o app

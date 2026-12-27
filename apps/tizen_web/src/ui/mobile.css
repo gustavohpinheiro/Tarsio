@@ -133,8 +133,9 @@ html.mobile .search-bar { padding: 0; margin-bottom: 6px; flex-wrap: wrap; }
 html.mobile .search-field, html.mobile .search-bar.big .search-field { height: 44px; padding: 0 14px; border-radius: 22px; max-width: none; }
 html.mobile .sf-icon { font-size: 18px; }
 html.mobile .sf-input { font-size: 16px; }
-html.mobile .sf-clear { font-size: 16px; min-width: 44px; height: 40px; }
-html.mobile .sf-input:not(:placeholder-shown) ~ .sf-clear { display: inline-flex; align-items: center; justify-content: center; }
+html.touch .sf-clear { min-width: 44px; min-height: 44px; }
+html.touch .sf-input:not(:placeholder-shown) ~ .sf-clear { display: inline-flex; align-items: center; justify-content: center; }
+html.mobile .sf-clear { font-size: 16px; min-width: 44px; min-height: 44px; height: 44px; padding: 0; }
 html.mobile .search-bar .chip { min-height: 44px; margin: 0 0 0 6px; padding: 0 12px; }
 html.mobile .bar-count { font-size: 11px; }
 html.mobile .empty-inline { font-size: 13px; padding: 12px; }
@@ -208,7 +209,8 @@ html.mobile .epg-card .epg-label, html.mobile .epg-card .epg-time, html.mobile .
 html.mobile .epg-card .epg-title { font-size: 14px; }
 html.mobile .epg-card .epg-next-label { margin-top: 6px; }
 html.mobile .epg-bind-meta { font-size: 11px; }
-html.mobile .epg-pick-btn { font-size: 13px; min-height: 40px; }
+html.touch .epg-pick-btn { min-height: 44px; }
+html.mobile .epg-pick-btn { font-size: 13px; min-height: 44px; }
 
 /* ---------- guia ---------- */
 html.mobile .screen-guide .content { display: flex; flex-direction: column; }

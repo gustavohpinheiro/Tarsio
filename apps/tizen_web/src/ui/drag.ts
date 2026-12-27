@@ -26,7 +26,15 @@ export function dragScroll(el: HTMLElement, axis: 'x' | 'y', on: DragHandlers): 
   let speed = 0;
   let dragging = false;
   let swallow = false;
+  let swallowTimer: ReturnType<typeof setTimeout> | undefined;
   let frame = 0;
+
+  const clearSwallowTimer = () => {
+    if (swallowTimer !== undefined) {
+      clearTimeout(swallowTimer);
+      swallowTimer = undefined;
+    }
+  };
 
   const stop = () => { if (frame) cancelAnimationFrame(frame); frame = 0; };
   // o palco pode estar escalado: o conteúdo anda em px dele, o dedo em px da tela
@@ -37,7 +45,13 @@ export function dragScroll(el: HTMLElement, axis: 'x' | 'y', on: DragHandlers): 
   };
 
   el.addEventListener('pointerdown', (e) => {
-    if (e.pointerType === 'mouse' || id !== null) return;
+    if (e.pointerType === 'mouse') {
+      clearSwallowTimer();
+      swallow = false;
+      return;
+    }
+    if (id !== null) return;
+    clearSwallowTimer();
     swallow = frame !== 0; // tocar para parar a inércia não abre o item
     stop();
     id = e.pointerId;
@@ -70,6 +84,8 @@ export function dragScroll(el: HTMLElement, axis: 'x' | 'y', on: DragHandlers): 
     id = null;
     if (!dragging) return;
     swallow = true;
+    clearSwallowTimer();
+    swallowTimer = setTimeout(() => { swallow = false; swallowTimer = undefined; }, 120);
     on.end?.(total);
     if (on.noFling || e.type === 'pointercancel') return;
     const step = () => {
@@ -81,6 +97,7 @@ export function dragScroll(el: HTMLElement, axis: 'x' | 'y', on: DragHandlers): 
   el.addEventListener('pointerup', finish);
   el.addEventListener('pointercancel', finish);
   el.addEventListener('click', (e) => {
+    clearSwallowTimer();
     if (!swallow) return;
     swallow = false;
     e.stopPropagation();

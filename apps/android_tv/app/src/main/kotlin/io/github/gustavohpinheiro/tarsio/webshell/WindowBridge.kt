@@ -40,6 +40,16 @@ class WindowBridge(
         }
     }
 
+    /** Recarregamento de página sai do modo imersivo para devolver as barras fora do player. */
+    fun resetImmersive() {
+        root.post {
+            immersive = false
+            apply()
+        }
+    }
+
+    internal fun isImmersive(): Boolean = immersive
+
     /** O sistema devolve as barras ao voltar de um diálogo ou de outro app. */
     fun onWindowFocus() {
         if (immersive) apply()

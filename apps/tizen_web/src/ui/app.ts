@@ -247,6 +247,7 @@ export class App implements Ctx {
     // blobs do IndexedDB comprimidos pelo núcleo (formato `TNZ`+gzip; os antigos continuam legíveis)
     this.blobs.setCodec(core.codec ?? null);
     clear(this.ui);
+    setImmersive(false);
     const bootIndicator = loadingIndicator(tr('boot.catalog_stage'));
     const bootOverlay = h('div', { class: 'splash boot-overlay' }, bootIndicator);
     this.stage.appendChild(bootOverlay);
