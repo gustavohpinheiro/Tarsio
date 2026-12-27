@@ -110,6 +110,7 @@ export class CatalogScreen extends MainScreen {
       const idx = this.cats.findIndex((x) => x.id === c.id);
       if (idx < 0) return;
       this.catView.setFocus(idx, false);
+      this.syncCatChipFocus();
       this.pickCategory();
     });
     this.grid = new VirtualView<Item>({
@@ -197,6 +198,7 @@ export class CatalogScreen extends MainScreen {
 
   private build(keys = readProfileKeys(this.ctx), sig = this.sigOf(keys.access), prompt = true): void {
     const profileChanged = keys.identity !== this.lastProfileKey;
+    const focusedId = profileChanged ? this.catId : (this.cats[this.catView.focusIndex]?.id ?? this.catId);
     this.lastProfileKey = keys.identity;
     this.sig = sig;
     this.scoped.invalidate();
@@ -214,8 +216,10 @@ export class CatalogScreen extends MainScreen {
       ...((names) => infos.map((c2, i) => ({ id: c2.id, name: names[i], count: c2.count, locked: c2.locked })))(displayCategoryNames(infos.map((c2) => c2.name))),
     ];
     if (!this.cats.some((c2) => c2.id === this.catId)) this.catId = '';
+    const targetFocus = this.cats.findIndex((c2) => c2.id === focusedId);
+    const selectedIdx = Math.max(0, this.cats.findIndex((c2) => c2.id === this.catId));
     this.catView.setData(this.cats.length, (i) => this.cats[i]);
-    this.catView.setFocus(Math.max(0, this.cats.findIndex((c2) => c2.id === this.catId)));
+    this.catView.setFocus(targetFocus >= 0 ? targetFocus : selectedIdx);
     this.catChips.setData(this.cats);
     this.catChips.setSelected(this.catId, true);
     clearTimeout(this.buildTimer);

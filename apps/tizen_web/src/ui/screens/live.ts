@@ -111,6 +111,7 @@ export class LiveScreen extends MainScreen {
       if (idx < 0) return;
       this.setSub('cats');
       this.catView.setFocus(idx, false);
+      this.syncCatChipFocus();
       this.pickCategory();
     });
     this.chView = new VirtualView<Item>({
@@ -268,9 +269,14 @@ export class LiveScreen extends MainScreen {
     this.sig = sig;
     this.epgCache.clear();
     this.scoped.invalidate();
+    const focusedId = identityChanged ? '' : (this.cats[this.catView.focusIndex]?.id ?? this.catId);
     this.buildCats();
     const targetCat = this.cats.some((c) => c.id === this.catId) ? this.catId : '';
+    const targetFocus = this.cats.findIndex((c) => c.id === focusedId);
+    const fallbackFocus = Math.max(0, this.cats.findIndex((c) => c.id === targetCat));
+    this.catView.setFocus(targetFocus >= 0 ? targetFocus : fallbackFocus, false);
     this.selectCategory(targetCat, !identityChanged, false);
+    this.syncCatChipFocus();
   }
 
   private selectCategory(id: string, keepFocus = false, prompt = true): void {
