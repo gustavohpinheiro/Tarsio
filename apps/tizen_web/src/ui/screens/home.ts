@@ -120,6 +120,27 @@ export function metaOf(it: Item): string {
   return [duration, year].filter(Boolean).join('  ·  ');
 }
 
+/** Restaura o índice de foco pela chave única do item na faixa (`entry.id` ou `card.id`); se ele saiu, escolhe o vizinho mais próximo. */
+function restoreRailFocusIndex(previousItems: RailItem[], previousIndex: number, nextItems: RailItem[]): number {
+  if (nextItems.length === 0) return 0;
+  const nextIndexById = new Map<string, number>();
+  for (let i = 0; i < nextItems.length; i++) nextIndexById.set(nextItems[i].entry?.id ?? nextItems[i].card.id, i);
+  const currentId = previousItems[previousIndex]?.entry?.id ?? previousItems[previousIndex]?.card.id;
+  if (currentId !== undefined) {
+    const exact = nextIndexById.get(currentId);
+    if (exact !== undefined) return exact;
+  }
+  for (let d = 1; d < previousItems.length; d++) {
+    for (const offset of [d, -d]) {
+      const item = previousItems[previousIndex + offset];
+      const id = item?.entry?.id ?? item?.card.id;
+      const idx = id !== undefined ? nextIndexById.get(id) : undefined;
+      if (idx !== undefined) return idx;
+    }
+  }
+  return Math.max(0, Math.min(previousIndex, nextItems.length - 1));
+}
+
 function railItemOfItem(ctx: Ctx, it: Item): RailItem {
   const card = cardOfItem(it, ctx.resume);
   return { card, item: it, kind: it.kind, name: card.name, meta: metaOf(it), hasDuration: !!it.dur && it.dur >= 60, rating: it.imdb?.r ?? it.rating, plot: it.plot ?? '', art: it.kind === 'live' ? it.logo : it.cover || it.logo };
@@ -167,6 +188,7 @@ export class HomeScreen extends MainScreen {
   private sig = '';
   private recommendationItems: Item[] = [];
   private recommendationProfile = '';
+  private lastAccessKey = '';
   private recommendationGeneration = 0;
   private newsGeneration = 0;
   private newsVersion = '';
@@ -206,14 +228,21 @@ export class HomeScreen extends MainScreen {
     const focused = this.rails[this.r];
     const focusedId = focused?.id;
     const focusedIndex = focused?.view.focusIndex ?? 0;
+    const focusedItems = focused?.items ?? [];
     this.sig = sig;
     if (keys.identity !== this.recommendationProfile) {
       this.recommendationProfile = keys.identity;
+      this.lastAccessKey = keys.access;
       this.recommendationItems = [];
       this.recommendationGeneration++;
       this.newsItems = [];
       this.newsGeneration++;
       this.newsVersion = '';
+    } else if (keys.access !== this.lastAccessKey) {
+      this.lastAccessKey = keys.access;
+      // Descarta já antes de desenhar títulos cuja categoria acabou de ser bloqueada no mesmo perfil.
+      this.recommendationItems = this.recommendationItems.filter((it) => !!this.ctx.core.item(it.id));
+      this.newsItems = this.newsItems.filter((it) => !!this.ctx.core.item(it.id));
     }
     const newsVersion = this.newsSignature(keys.access);
     if (this.newsVersion !== newsVersion) {
@@ -386,7 +415,10 @@ export class HomeScreen extends MainScreen {
     }
     const restored = this.rails.findIndex((rail) => rail.id === focusedId);
     this.r = restored >= 0 ? restored : Math.max(0, Math.min(this.r, this.rails.length - 1));
-    if (restored >= 0) this.rails[restored].view.setFocus(focusedIndex, true);
+    if (restored >= 0) {
+      const targetIndex = restoreRailFocusIndex(focusedItems, focusedIndex, this.rails[restored].items);
+      this.rails[restored].view.setFocus(targetIndex, true);
+    }
     this.paint();
     this.settleFocus();
   }
