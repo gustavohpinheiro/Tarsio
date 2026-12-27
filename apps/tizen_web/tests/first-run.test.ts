@@ -130,6 +130,13 @@ describe('primeira abertura', () => {
       vi.advanceTimersByTime(5000);
       expect(t.dispatch).not.toHaveBeenCalledWith({ type: 'onboarding_skip' });
 
+      // Mesmo com contagem no snapshot antes de fetched registrar o fim da carga, não anuncia sucesso
+      const counts = setup({ counts: { live: 5, vod: 2, series: 1 } });
+      counts.state.sources = [{ id: 's1', name: 'Teste' }];
+      counts.screen.refresh();
+      expect(counts.root.all().some(n => n.textContent === 'Lista cadastrada.')).toBe(false);
+      expect(counts.root.all().some(n => n.textContent === 'Carregando o conteúdo…')).toBe(true);
+
       t.store.save('fetched', { s1: 1000 });
       t.screen.refresh();
       t.screen.refresh();

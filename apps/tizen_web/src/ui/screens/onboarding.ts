@@ -81,8 +81,7 @@ export class OnboardingScreen implements Screen {
       this.phoneClosed = true;
       this.ctx.modal?.closeAll();
     }
-    const total = (snap.counts?.live ?? 0) + (snap.counts?.vod ?? 0) + (snap.counts?.series ?? 0);
-    const succeeded = snap.sources.some(s => (fetched[s.id] ?? 0) > 0) || (!failedSrc && total > 0);
+    const succeeded = snap.sources.some(s => (fetched[s.id] ?? 0) > 0);
     if (succeeded) {
       this.failed = null;
       this.loading = false;
