@@ -212,6 +212,7 @@ fn apply_track(mpv: &Mpv, kind: &str, index: f64) {
 /// The original playlist/URL to open again after a resolved variant or redirect failed:
 /// once, and before playback starts. Resolved addresses retry on any failure before first picture;
 /// unresolved streams keep the 401/403 rule.
+#[cfg(test)]
 fn retry_address(played: bool, status: Option<u32>, fallback: &mut Option<String>) -> Option<String> {
     retry_address_for(played, false, status, fallback)
 }
