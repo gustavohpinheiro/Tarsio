@@ -353,31 +353,28 @@ impl Player {
     }
 
     fn retire_sync(&self) {
-        self.finish_retiring();
-        let inst = lock(&self.engine).take();
-        if let Some(inst) = inst {
-            inst.discard.store(true, Ordering::SeqCst);
-            let _ = inst.mpv.command(&["quit"]);
-            drop(inst.mpv);
-            let _ = inst.thread.join();
+        loop {
+            let mut retiring = lock(&self.retiring);
+            if let Some(prev) = retiring.take() {
+                drop(retiring);
+                let _ = prev.join();
+                continue;
+            }
+            let inst = lock(&self.engine).take();
+            drop(retiring);
+            if let Some(inst) = inst {
+                inst.discard.store(true, Ordering::SeqCst);
+                let _ = inst.mpv.command(&["quit"]);
+                drop(inst.mpv);
+                let _ = inst.thread.join();
+                continue;
+            }
+            break;
         }
     }
 
     fn retire_async(&self) {
-        let inst = lock(&self.engine).take();
-        if let Some(inst) = inst {
-            inst.discard.store(true, Ordering::SeqCst);
-            let _ = inst.mpv.command(&["quit"]);
-            let prev = lock(&self.retiring).take();
-            let handle = std::thread::spawn(move || {
-                if let Some(prev) = prev {
-                    let _ = prev.join();
-                }
-                let _ = inst.thread.join();
-                drop(inst.mpv);
-            });
-            *lock(&self.retiring) = Some(handle);
-        }
+        retire_handover(&self.engine, &self.retiring, None);
     }
 
     fn engine(self: &Arc<Self>) -> Result<Arc<Mpv>, String> {
@@ -752,27 +749,39 @@ impl Player {
     }
 }
 
-fn retire_instance_async(
+fn retire_handover(
     engine: &Arc<Mutex<Option<EngineInstance>>>,
     retiring: &Arc<Mutex<Option<JoinHandle<()>>>>,
-    mpv: &Arc<Mpv>,
+    expected: Option<&Arc<Mpv>>,
 ) {
-    let mut guard = lock(engine);
-    let inst = if guard.as_ref().is_some_and(|i| Arc::ptr_eq(&i.mpv, mpv)) { guard.take() } else { None };
-    drop(guard);
+    let mut retiring_guard = lock(retiring);
+    let inst = {
+        let mut engine_guard = lock(engine);
+        match expected {
+            Some(mpv) if !engine_guard.as_ref().is_some_and(|i| Arc::ptr_eq(&i.mpv, mpv)) => None,
+            _ => engine_guard.take(),
+        }
+    };
     if let Some(inst) = inst {
         inst.discard.store(true, Ordering::SeqCst);
         let _ = inst.mpv.command(&["quit"]);
-        let prev = lock(retiring).take();
-        let handle = std::thread::spawn(move || {
+        let prev = retiring_guard.take();
+        *retiring_guard = Some(std::thread::spawn(move || {
             if let Some(prev) = prev {
                 let _ = prev.join();
             }
             let _ = inst.thread.join();
             drop(inst.mpv);
-        });
-        *lock(retiring) = Some(handle);
+        }));
     }
+}
+
+fn retire_instance_async(
+    engine: &Arc<Mutex<Option<EngineInstance>>>,
+    retiring: &Arc<Mutex<Option<JoinHandle<()>>>>,
+    mpv: &Arc<Mpv>,
+) {
+    retire_handover(engine, retiring, Some(mpv));
 }
 
 enum FinishAction {
@@ -1202,5 +1211,65 @@ mod tests {
             let _ = h.join();
         }
         assert!(session_free, "a control call held `session` while waiting for `engine`");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn retire_handover_holds_retiring_across_taking_engine() {
+        struct NoopStage;
+        impl Stage for NoopStage {
+            fn video_window(&self) -> Option<isize> { None }
+            fn set_video_visible(&self, _v: bool) {}
+            fn set_video_rect(&self, _x: f64, _y: f64, _w: f64, _h: f64, _c: f64) {}
+            fn set_video_rect_clipped(&self, _s: layout::Rect, _c: layout::Rect, _cw: f64) {}
+            fn run_script(&self, _s: String) {}
+            fn set_awake(&self, _a: bool) {}
+            fn filter_folder(&self) -> PathBuf { PathBuf::new() }
+            fn hls_variant(&self, _u: &str, _a: &str, _c: &AtomicBool) -> Option<HlsTarget> { None }
+            fn hold_background(&self) {}
+        }
+
+        let vendor = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vendor");
+        let open_mpv = || {
+            let mut opts = options(None);
+            opts.extend([("vo", "null".into()), ("ao", "null".into())]);
+            Arc::new(Mpv::open(&mpv::library_candidates(&vendor), &opts).expect("libmpv"))
+        };
+        let player = Arc::new(Player::new(Arc::new(NoopStage), vendor.clone()));
+
+        // Check both `retire_async` and `retire_instance_async`: neither may empty `engine`
+        // before acquiring `retiring`.
+        for use_instance_helper in [false, true] {
+            let mpv = open_mpv();
+            *lock(&player.engine) = Some(EngineInstance {
+                mpv: Arc::clone(&mpv),
+                discard: Arc::new(AtomicBool::new(true)),
+                thread: std::thread::spawn(|| {}),
+            });
+            let retiring_guard = lock(&player.retiring);
+            let p = Arc::clone(&player);
+            let entered = Arc::new(AtomicBool::new(false));
+            let e = Arc::clone(&entered);
+            let h = std::thread::spawn(move || {
+                e.store(true, Ordering::SeqCst);
+                if use_instance_helper {
+                    retire_instance_async(&p.engine, &p.retiring, &mpv);
+                } else {
+                    p.retire_async();
+                }
+            });
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !entered.load(Ordering::SeqCst) {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            let took_engine_early = player.engine.try_lock().is_ok_and(|g| g.is_none());
+            drop(retiring_guard);
+            let _ = h.join();
+            player.retire_sync();
+            assert!(!took_engine_early, "window existed where engine became None before retiring was held (helper={use_instance_helper})");
+        }
+        player.shutdown();
     }
 }
