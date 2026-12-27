@@ -39,6 +39,7 @@ export class OnboardingScreen implements Screen {
   private finished = false;
   private loading = false;
   private leftLoading = false;
+  private fromFailure = false;
   private failed: { id: string; error: string } | null = null;
   private dismissedError: string | null = null;
   private phoneClosed = false;
@@ -50,53 +51,62 @@ export class OnboardingScreen implements Screen {
     private readonly openEditSource?: (id: string) => void,
   ) {
     this.empty = !ctx.snap().sources?.length;
+    this.syncState();
     this.draw();
   }
 
   refresh(): void {
-    const snap = this.ctx.snap();
-    if (this.empty && !this.finished && snap.onboarding.step !== 'language') {
-      if (!snap.sources?.length) {
-        this.loading = false;
-        this.failed = null;
-        this.dismissedError = null;
-      } else {
-        // a lista chegou pelo celular com o formulário de digitação aberto: ele não tem mais o que fazer
-        if (this.cameFromPhone() && !this.phoneClosed) {
-          this.phoneClosed = true;
-          this.ctx.modal?.closeAll();
-        }
-        const fetched = this.ctx.store?.load<Record<string, number>>('fetched', {}) ?? {};
-        const errors = this.ctx.store?.load<Record<string, string>>('source_errors', {}) ?? {};
-        const failedSrc = snap.sources.find(s => typeof errors[s.id] === 'string' && errors[s.id].length > 0);
-        const total = (snap.counts?.live ?? 0) + (snap.counts?.vod ?? 0) + (snap.counts?.series ?? 0);
-        const succeeded = snap.sources.some(s => (fetched[s.id] ?? 0) > 0) || (!failedSrc && total > 0);
-        if (succeeded) {
-          this.failed = null;
-          this.loading = false;
-          this.finished = true;
-          // confirma só depois da primeira carga concluir; seguir leva à Início
-          setTimeout(() => this.ctx.dispatch({ type: 'onboarding_skip' }), CONFIRM_MS);
-        } else if (failedSrc) {
-          const err = errors[failedSrc.id];
-          const key = `${failedSrc.id}:${err}`;
-          if (this.dismissedError !== key) {
-            if (!this.failed || this.failed.id !== failedSrc.id || this.failed.error !== err) this.idx = 0;
-            this.failed = { id: failedSrc.id, error: err };
-          }
-          this.loading = false;
-        } else if (!this.leftLoading) {
-          if (snap.sources.every(s => !isListEnabled(this.ctx.core.raw, s.id))) {
-            this.leaveLoading();
-            return;
-          }
-          this.failed = null;
-          if (!this.loading) this.idx = 0;
-          this.loading = true;
-        }
-      }
-    }
+    if (this.syncState()) return;
     this.draw();
+  }
+
+  private syncState(): boolean {
+    const snap = this.ctx.snap();
+    if (this.finished || snap.onboarding.step === 'language') return false;
+    const fetched = this.ctx.store?.load<Record<string, number>>('fetched', {}) ?? {};
+    const errors = this.ctx.store?.load<Record<string, string>>('source_errors', {}) ?? {};
+    const failedSrc = snap.sources?.find(s => typeof errors[s.id] === 'string' && errors[s.id].length > 0);
+    if (!this.empty && !this.fromFailure) {
+      if (!failedSrc || snap.sources?.some(s => (fetched[s.id] ?? 0) > 0)) return false;
+      this.fromFailure = true;
+    }
+    if (!snap.sources?.length) {
+      this.loading = false;
+      this.failed = null;
+      this.dismissedError = null;
+      return false;
+    }
+    // a lista chegou pelo celular com o formulário de digitação aberto: ele não tem mais o que fazer
+    if (this.cameFromPhone() && !this.phoneClosed) {
+      this.phoneClosed = true;
+      this.ctx.modal?.closeAll();
+    }
+    const total = (snap.counts?.live ?? 0) + (snap.counts?.vod ?? 0) + (snap.counts?.series ?? 0);
+    const succeeded = snap.sources.some(s => (fetched[s.id] ?? 0) > 0) || (!failedSrc && total > 0);
+    if (succeeded) {
+      this.failed = null;
+      this.loading = false;
+      this.finished = true;
+      // confirma só depois da primeira carga concluir; seguir leva à Início
+      setTimeout(() => this.ctx.dispatch({ type: 'onboarding_skip' }), CONFIRM_MS);
+    } else if (failedSrc) {
+      const err = errors[failedSrc.id];
+      const key = `${failedSrc.id}:${err}`;
+      if (this.dismissedError !== key) {
+        if (!this.failed || this.failed.id !== failedSrc.id || this.failed.error !== err) this.idx = 0;
+        this.failed = { id: failedSrc.id, error: err };
+      }
+      this.loading = false;
+    } else if (!this.leftLoading) {
+      if (snap.sources.every(s => !isListEnabled(this.ctx.core.raw, s.id))) {
+        this.leaveLoading();
+        return true;
+      }
+      this.failed = null;
+      if (!this.loading) this.idx = 0;
+      this.loading = true;
+    }
+    return false;
   }
 
   private importErrorReason(rawErr: string): string {
@@ -198,7 +208,7 @@ export class OnboardingScreen implements Screen {
   private firstRun(): boolean {
     if (this.finished || this.loading || this.failed) return true;
     const step = this.ctx.snap().onboarding.step;
-    return this.empty && (step === 'welcome' || step === 'addsource');
+    return (this.empty || this.fromFailure) && (step === 'welcome' || step === 'addsource');
   }
 
   private actions(): Action[] {
