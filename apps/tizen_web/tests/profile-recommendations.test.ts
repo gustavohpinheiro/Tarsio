@@ -350,7 +350,7 @@ describe.skipIf(!available)('troca para perfil infantil não vaza recomendaçõe
     }
   }, 90_000);
 
-  it('troca na mesma instância (sem recommendation_revision) e descarta cálculo assíncrono em andamento', async () => {
+  it('guarda de regressão: troca na mesma instância (sem recommendation_revision) e descarta cálculo assíncrono em andamento', async () => {
     const dom = createDomHarness();
     vi.stubGlobal('document', dom.doc);
     vi.stubGlobal('window', { setTimeout, clearTimeout, addEventListener() {}, removeEventListener() {} });
@@ -552,6 +552,84 @@ describe.skipIf(!available)('troca para perfil infantil não vaza recomendaçõe
       screen.onHide();
     }
   });
+
+  it('mantém foco em recommended#5 quando recommendation_revision muda no mesmo perfil e reduz chamadas a profiles()', async () => {
+    const dom = createDomHarness();
+    vi.stubGlobal('document', dom.doc);
+    vi.stubGlobal('window', { setTimeout, clearTimeout, addEventListener() {}, removeEventListener() {} });
+
+    let recRev = '1';
+    let profileCalls = 0;
+    const recs = Array.from({ length: 8 }, (_, i) => ({ id: `r${i}`, kind: 'vod' as const, name: `Rec ${i}` }));
+    const updatedRecs = Array.from({ length: 8 }, (_, i) => ({ id: `r${i}`, kind: 'vod' as const, name: `Rec ${i}` }));
+
+    const raw = {
+      profiles: () => {
+        profileCalls++;
+        return JSON.stringify({ active: 'adult', profiles: [{ id: 'adult', name: 'Adulto', child: false, has_pin: false }] });
+      },
+      t: (k: string) => k,
+      anonymous: () => false,
+      access_revision: () => 1,
+      recommendation_revision: () => recRev,
+      can_access_resume: () => true,
+      toggle_favorite: () => false,
+      recommendations_begin: () => true,
+      recommendations_total: () => 1,
+      recommendations_step: () => 1,
+      recommendations_finish: () => JSON.stringify(recRev === '1' ? recs : updatedRecs),
+    } as unknown as EngineApi;
+
+    const store = new Store(new MemoryKV());
+    const resume = new ResumeStore(store, () => 1_700_000_000);
+    resume.setProfile('adult');
+    const core = new Core(raw, () => '');
+    core.snapshot = () =>
+      ({
+        screen: 'home', return_screen: 'home', onboarding: { step: '', title: '', body: '', last: false },
+        sources: [{ id: 's', name: 'TV', kind: 'xtream', url: 'http://tv.test' }],
+        settings: {
+          language: 'pt-BR', light_mode: false, show_logos: true, show_preview: false,
+          epg_shift_hours: 0, buffer_ms: 2500, audio_passthrough: false, onboarding_completed: true,
+          logos: true, preview: false, animations: true, allowed_cleartext_hosts: [],
+        },
+        notice: null, entry: null, session: null, sessions: 0, last_channel: null, now_ms: 0,
+        counts: { live: 0, vod: 8, series: 0, epg_channels: 0, epg_matched: 0 },
+        has_pin: false, unlocked: false,
+      });
+    core.favorites = () => [];
+    core.page = () => ({ total: 1, items: [{ id: 'm0', kind: 'vod', name: 'Filme 0' }] });
+
+    const ctx = makeCtx(core, store, resume);
+    const { HomeScreen } = await import('../src/ui/screens/home');
+    const screen = new HomeScreen(ctx);
+    try {
+      dom.ui.appendChild(screen.el);
+      await flushUi(10);
+
+      // Foca recommended#5
+      (screen as unknown as { focusRail(ri: number, i: number, scroll: boolean): void }).focusRail(0, 5, true);
+      const before = screen as unknown as { r: number; rails: { id: string; view: { focusIndex: number } }[] };
+      expect(before.rails[before.r].id).toBe('recommended');
+      expect(before.rails[before.r].view.focusIndex).toBe(5);
+
+      // Mesma conta, apenas recommendation_revision muda
+      recRev = '2';
+      profileCalls = 0;
+      screen.refresh();
+      const mid = screen as unknown as { r: number; rails: { id: string; view: { focusIndex: number } }[] };
+      expect(mid.rails[mid.r].id).toBe('recommended');
+      expect(mid.rails[mid.r].view.focusIndex).toBe(5);
+
+      await flushUi(10);
+      const after = screen as unknown as { r: number; rails: { id: string; view: { focusIndex: number } }[] };
+      expect(after.rails[after.r].id).toBe('recommended');
+      expect(after.rails[after.r].view.focusIndex).toBe(5);
+      expect(profileCalls).toBeLessThanOrEqual(8);
+    } finally {
+      screen.onHide();
+    }
+  });
 });
 
 describe('isolamento de caches por perfil em Busca, Filmes e Séries', () => {
@@ -680,6 +758,61 @@ describe('isolamento de caches por perfil em Busca, Filmes e Séries', () => {
 
       expect(dom.snapshots().find((t) => t.includes('Título Adulto Catálogo'))).toBeUndefined();
       expect(collectText(dom.ui)).toContain('Título Infantil Catálogo');
+    } finally {
+      screen.onHide();
+    }
+  });
+
+  it('Catálogo mantém foco no item 23 após refresh no mesmo perfil (ex.: favorito)', async () => {
+    vi.useFakeTimers();
+    const dom = createDomHarness();
+    vi.stubGlobal('document', dom.doc);
+    vi.stubGlobal('requestAnimationFrame', (cb: () => void) => setTimeout(cb, 0));
+    vi.stubGlobal('window', {
+      innerWidth: 1920,
+      innerHeight: 1080,
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      addEventListener() {},
+      removeEventListener() {},
+    });
+
+    const items = Array.from({ length: 30 }, (_, i) => ({ id: `m${i}`, kind: 'vod' as const, name: `Filme ${i}`, cat: 'c1' }));
+    let rev = 1;
+    const raw = {
+      profiles: () => JSON.stringify({ active: 'adult', profiles: [] }),
+      access_revision: () => 1,
+      anonymous: () => false,
+    } as unknown as EngineApi;
+    const store = new Store(new MemoryKV());
+    const resume = new ResumeStore(store, () => 1_700_000_000);
+    resume.setProfile('adult');
+    const core = new Core(raw, () => '');
+    core.snapshot = () =>
+      ({
+        screen: 'movies', return_screen: 'home', onboarding: { step: '', title: '', body: '', last: false },
+        sources: [], settings: { language: 'pt-BR', light_mode: false, show_logos: true, show_preview: false, epg_shift_hours: 0, buffer_ms: 2500, audio_passthrough: false, onboarding_completed: true, logos: true, preview: false, animations: true, allowed_cleartext_hosts: [] },
+        notice: null, entry: null, session: null, sessions: 0, last_channel: null, now_ms: 0,
+        counts: { live: 0, vod: items.length, series: 0, epg_channels: 0, epg_matched: 0 },
+        has_pin: false, unlocked: false,
+      });
+    core.categories = () => [{ id: 'c1', name: 'Filmes', count: items.length, locked: false }];
+    core.page = (_k, _c, o, l) => ({ total: items.length, items: items.slice(o, o + l) });
+
+    const ctx = makeCtx(core, store, resume, { stateRevision: () => rev });
+    const { CatalogScreen } = await import('../src/ui/screens/catalog');
+    const screen = new CatalogScreen(ctx, 'vod');
+    try {
+      dom.ui.appendChild(screen.el);
+      await vi.advanceTimersByTimeAsync(20);
+      const grid = (screen as unknown as { grid: { setFocus(i: number): void; focusIndex: number } }).grid;
+      grid.setFocus(23);
+      expect(grid.focusIndex).toBe(23);
+
+      rev++;
+      screen.refresh();
+      await vi.advanceTimersByTimeAsync(20);
+      expect(grid.focusIndex).toBe(23);
     } finally {
       screen.onHide();
     }

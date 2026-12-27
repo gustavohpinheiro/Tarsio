@@ -37,7 +37,7 @@ const RAIL_W = 1544;
 const DESKTOP_CARD_W = 160;
 const DESKTOP_GAP = 16;
 
-const recommendationCache = new WeakMap<object, Map<string, { signature: string; items: Item[] }>>();
+const recommendationCache = new WeakMap<object, { profile: string; signature: string; items: Item[] }>();
 
 type RailId = 'news' | 'recommended' | 'because' | 'continue' | 'favorites' | 'recent' | 'movies' | 'series';
 
@@ -174,7 +174,7 @@ export class HomeScreen extends MainScreen {
   }
 
   refresh(): void {
-    this.build();
+    this.build(profileAccessKey(this.ctx));
   }
 
   onHide(): void {
@@ -184,7 +184,7 @@ export class HomeScreen extends MainScreen {
     for (const r of this.rails) r.view.setItems([]);
   }
 
-  private signature(): string {
+  private signature(profileKey: string): string {
     const snap = this.ctx.snap();
     const c = snap.counts;
     const fetched = this.ctx.store.load<Record<string, number>>('fetched', {});
@@ -192,18 +192,17 @@ export class HomeScreen extends MainScreen {
     const cont = this.ctx.resume.continueList(12).map((e) => `${e.id}@${e.pos}`).join(',');
     const fav = this.ctx.core.favorites(12).map((i) => i.id).join(',');
     const rec = this.ctx.resume.recentLive(12).map((i) => i.id).join(',');
-    return [this.ctx.store.load<number>('source_news_revision', 0), Math.floor(this.ctx.nowSec() / 3600), snap.sources.length, c.live, c.vod, c.series, fetchSig, getLang(), this.ctx.isLoading() ? 1 : 0, this.ctx.isBootLoading?.() ? 1 : 0, this.ctx.isLight() ? 1 : 0, cont, fav, rec, profileAccessKey(this.ctx), this.ctx.stateRevision(), this.ctx.core.raw.cache_home_count?.() ?? 0, this.ctx.core.raw.recommendation_revision?.() ?? 0].join('|');
+    return [this.ctx.store.load<number>('source_news_revision', 0), Math.floor(this.ctx.nowSec() / 3600), snap.sources.length, c.live, c.vod, c.series, fetchSig, getLang(), this.ctx.isLoading() ? 1 : 0, this.ctx.isBootLoading?.() ? 1 : 0, this.ctx.isLight() ? 1 : 0, cont, fav, rec, profileKey, this.ctx.stateRevision(), this.ctx.core.raw.cache_home_count?.() ?? 0, this.ctx.core.raw.recommendation_revision?.() ?? 0].join('|');
   }
 
-  private build(): void {
+  private build(recProfile = profileAccessKey(this.ctx)): void {
     const snap = this.ctx.snap();
-    const sig = this.signature();
+    const sig = this.signature(recProfile);
     if (sig === this.sig && this.rails.length + (this.cta ? 1 : 0) > 0) return; // nada mudou
     const focused = this.rails[this.r];
     const focusedId = focused?.id;
     const focusedIndex = focused?.view.focusIndex ?? 0;
     this.sig = sig;
-    const recProfile = profileAccessKey(this.ctx);
     if (recProfile !== this.recommendationProfile) {
       this.recommendationProfile = recProfile;
       this.recommendationItems = [];
@@ -212,22 +211,19 @@ export class HomeScreen extends MainScreen {
       this.newsGeneration++;
       this.newsVersion = '';
     }
-    const newsVersion = this.newsSignature();
+    const newsVersion = this.newsSignature(recProfile);
     if (this.newsVersion !== newsVersion) {
       this.newsVersion = newsVersion;
-      void this.loadNews(newsVersion);
+      void this.loadNews(newsVersion, recProfile);
     }
     if (this.ctx.isBootLoading?.() && this.ctx.core.raw.cache_recommendations) {
       this.recommendationGeneration++;
       try { this.recommendationItems = JSON.parse(this.ctx.core.raw.cache_recommendations()) as Item[]; } catch { this.recommendationItems = []; }
     } else if (!this.skipRecommendationLoad) {
-      const recSig = this.recommendationSignature();
-      const cached = recommendationCache.get(this.ctx.core)?.get(recProfile);
-      if (cached?.signature === recSig) this.recommendationItems = cached.items;
-      else {
-        this.recommendationItems = [];
-        void this.loadRecommendations(recProfile, recSig);
-      }
+      const recSig = this.recommendationSignature(recProfile);
+      const cached = recommendationCache.get(this.ctx.core);
+      if (cached?.profile === recProfile && cached.signature === recSig) this.recommendationItems = cached.items;
+      else void this.loadRecommendations(recProfile, recSig);
     }
     if (this.heroTimer) clearTimeout(this.heroTimer);
     clear(this.content);
@@ -378,32 +374,34 @@ export class HomeScreen extends MainScreen {
     this.settleFocus();
   }
 
-  private newsSignature(): string {
+  private newsSignature(profileKey: string): string {
     const counts = this.ctx.snap().counts;
-    return `${profileAccessKey(this.ctx)}:${this.ctx.store.load<number>('source_news_revision', 0)}:${Math.floor(this.ctx.nowSec() / 3600)}:${counts.live}:${counts.vod}:${counts.series}`;
+    return `${profileKey}:${this.ctx.store.load<number>('source_news_revision', 0)}:${Math.floor(this.ctx.nowSec() / 3600)}:${counts.live}:${counts.vod}:${counts.series}`;
   }
 
-  private async loadNews(version: string): Promise<void> {
+  private async loadNews(version: string, profileKey: string): Promise<void> {
     const generation = ++this.newsGeneration;
     let items: Item[];
     try { items = await this.ctx.loader.recentNews(); } catch { items = []; }
-    if (generation !== this.newsGeneration || version !== this.newsSignature()) return;
+    const currentProfile = profileAccessKey(this.ctx);
+    if (generation !== this.newsGeneration || currentProfile !== profileKey || version !== this.newsSignature(currentProfile)) return;
     this.newsItems = items;
     this.sig = '';
-    this.buildWithoutRecommendationReload();
+    this.buildWithoutRecommendationReload(currentProfile);
   }
 
-  private recommendationSignature(): string {
-    return [profileAccessKey(this.ctx), this.ctx.core.raw.recommendation_revision?.() ?? '', this.ctx.resume.recommendationRevision()].join('|');
+  private recommendationSignature(profileKey: string): string {
+    return [profileKey, this.ctx.core.raw.recommendation_revision?.() ?? '', this.ctx.resume.recommendationRevision()].join('|');
   }
 
   private async loadRecommendations(profileKey: string, signature: string): Promise<void> {
     const raw = this.ctx.core.raw;
     const generation = ++this.recommendationGeneration;
-    const current = () =>
-      generation === this.recommendationGeneration &&
-      profileAccessKey(this.ctx) === profileKey &&
-      this.recommendationSignature() === signature;
+    const current = () => {
+      if (generation !== this.recommendationGeneration) return false;
+      const pk = profileAccessKey(this.ctx);
+      return pk === profileKey && this.recommendationSignature(pk) === signature;
+    };
     if (!raw.recommendations_begin || !raw.recommendations_total || !raw.recommendations_step || !raw.recommendations_finish) return;
     await yieldToUi();
     if (!current()) return;
@@ -422,22 +420,17 @@ export class HomeScreen extends MainScreen {
     }
     const items = hasSignals ? JSON.parse(raw.recommendations_finish()) as Item[] : [];
     if (!current()) return;
-    let byProfile = recommendationCache.get(this.ctx.core);
-    if (!byProfile) {
-      byProfile = new Map();
-      recommendationCache.set(this.ctx.core, byProfile);
-    }
-    byProfile.set(profileKey, { signature, items });
+    recommendationCache.set(this.ctx.core, { profile: profileKey, signature, items });
     this.recommendationItems = items;
     if (!this.ctx.isBootLoading?.() && raw.cache_recommendations_set?.(JSON.stringify(items.map(item => item.id)))) this.ctx.persistUser();
     this.sig = '';
-    this.buildWithoutRecommendationReload();
+    this.buildWithoutRecommendationReload(profileKey);
   }
 
-  private buildWithoutRecommendationReload(): void {
+  private buildWithoutRecommendationReload(profileKey = profileAccessKey(this.ctx)): void {
     // Reutiliza o resultado calculado sem iniciar outra varredura.
     this.skipRecommendationLoad = true;
-    this.build();
+    this.build(profileKey);
     this.skipRecommendationLoad = false;
   }
   private skipRecommendationLoad = false;

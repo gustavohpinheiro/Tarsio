@@ -66,6 +66,7 @@ export class CatalogScreen extends MainScreen {
   private results: Item[] | null = null;
   private scoped: ScopedSearch;
   private sig = '';
+  private lastProfileKey = '';
   private loading: CatalogLoading;
   private selecting = false;
   private selected = new Set<string>();
@@ -169,27 +170,33 @@ export class CatalogScreen extends MainScreen {
     this.build();
   }
 
-  private sigOf(): string {
+  private sigOf(profileKey = profileAccessKey(this.ctx)): string {
     const s = this.ctx.snap();
     const c = s.counts;
-    return `${profileAccessKey(this.ctx)}|${this.ctx.stateRevision()}|${c.vod}|${c.series}|${this.ctx.isLight() ? 1 : 0}|${s.versions_ready ? 1 : 0}`;
+    return `${profileKey}|${this.ctx.stateRevision()}|${c.vod}|${c.series}|${this.ctx.isLight() ? 1 : 0}|${s.versions_ready ? 1 : 0}`;
   }
 
   refresh(): void {
-    if (this.sigOf() === this.sig) return;
-    this.build();
+    const profileKey = profileAccessKey(this.ctx);
+    const sig = this.sigOf(profileKey);
+    if (sig === this.sig) return;
+    this.build(profileKey, sig);
   }
 
   onHide(): void { clearTimeout(this.buildTimer); this.loading.dispose(); }
 
-  private build(): void {
-    this.sig = this.sigOf();
+  private build(profileKey = profileAccessKey(this.ctx), sig = this.sigOf(profileKey)): void {
+    const profileChanged = profileKey !== this.lastProfileKey;
+    this.lastProfileKey = profileKey;
+    this.sig = sig;
     this.scoped.invalidate();
-    this.cache = null;
-    this.results = null;
-    this.grid.setData(0, () => undefined);
-    this.countEl.textContent = '';
-    this.empty.style.display = 'none';
+    if (profileChanged) {
+      this.cache = null;
+      this.results = null;
+      this.grid.setData(0, () => undefined);
+      this.countEl.textContent = '';
+      this.empty.style.display = 'none';
+    }
     const infos = this.ctx.core.categories(this.kind);
     this.cats = [
       { id: '', name: tr('common.all') },
