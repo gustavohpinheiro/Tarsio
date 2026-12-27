@@ -119,6 +119,7 @@ describe('CategoryChipStrip (retrato mobile)', () => {
     expect(css).toMatch(/\.cat-strip\s*\{\s*display:\s*none;\s*\}/);
     expect(css).toMatch(/html\.mobile-portrait\s+\.cat-strip\s*\{[^}]*height:\s*44px/);
     expect(css).toMatch(/html\.mobile-portrait\s+\.cat-chip\s*\{[^}]*height:\s*44px/);
+    expect(css).toMatch(/html\.mobile-portrait\s+\.cat-chip\.current\s*\{[^}]*color:\s*#05100f/);
     expect(css).toMatch(/html\.mobile-portrait\s+\.screen-live\s+\.col:first-child/);
     expect(css).toMatch(/html\.mobile-portrait\s+\.screen-movies\s+\.cols\s*>\s*\.col:first-child/);
     expect(css).toMatch(/html\.mobile-portrait\s+\.screen-series\s+\.cols\s*>\s*\.col:first-child/);

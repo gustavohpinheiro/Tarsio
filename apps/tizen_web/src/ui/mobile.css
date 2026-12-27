@@ -317,7 +317,8 @@ html.mobile-portrait .cat-strip { display: block; position: relative; width: 100
 html.mobile-portrait .cat-strip::-webkit-scrollbar { display: none; }
 html.mobile-portrait .cat-strip-track { position: relative; height: 44px; }
 html.mobile-portrait .cat-chip { position: absolute; top: 0; height: 44px; margin: 0; padding: 0 12px; box-sizing: border-box; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; line-height: 42px; text-align: center; }
-html.mobile-portrait .cat-chip.current { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+html.mobile-portrait .cat-chip.current { background: var(--accent); border-color: var(--accent); color: #05100f; font-weight: 600; }
+html.mobile-portrait body.theme-light .cat-chip.current { background: var(--badge-bg); border-color: var(--badge-bg); color: var(--badge-text); }
 html.mobile-portrait .screen-live .col:nth-child(3) { flex: 1 1 0; min-height: 0; }
 html.mobile-portrait .col.col-grid { flex: 1 1 0; min-height: 0; margin-top: 6px; }
 /* a prévia do Ao vivo vem primeiro */
