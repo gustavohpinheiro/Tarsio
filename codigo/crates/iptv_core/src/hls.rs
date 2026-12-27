@@ -198,6 +198,14 @@ pub struct HlsTarget {
     pub same_origin: bool,
 }
 
+/// Resultado da inspeção de rede no runtime: inclui o status HTTP visto pelo núcleo caso a
+/// playlist ou a variante responda erro sem que o player emita código próprio (ex.: `401` no FFmpeg).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HlsProbe {
+    pub target: Option<HlsTarget>,
+    pub status: Option<u16>,
+}
+
 /// Se `a` e `b` têm o mesmo esquema, host e porta (incluindo porta padrão de http/https).
 pub fn same_origin(a: &str, b: &str) -> bool {
     let (Ok(a), Ok(b)) = (Url::parse(a), Url::parse(b)) else { return false };

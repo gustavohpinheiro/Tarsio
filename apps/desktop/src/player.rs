@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use iptv_core::hls::HlsTarget;
+use iptv_core::hls::HlsProbe;
 use serde_json::{json, Value};
 
 use crate::audio;
@@ -37,9 +37,9 @@ pub trait Stage: Send + Sync {
     fn set_awake(&self, awake: bool);
     /// A writable folder for the shader files of the picture filters.
     fn filter_folder(&self) -> PathBuf;
-    /// The playlist/variant target for `url` (`None` = unreadable or not HLS). Blocks while it
-    /// downloads (a few seconds at most, less once `cancel` is set) and leaves no connection open.
-    fn hls_variant(&self, url: &str, user_agent: &str, live: bool, cancel: &AtomicBool) -> Option<HlsTarget>;
+    /// The playlist/variant target and HTTP probe status for `url`. Blocks while it downloads
+    /// (a few seconds at most, less once `cancel` is set) and leaves no connection open.
+    fn hls_variant(&self, url: &str, user_agent: &str, live: bool, cancel: &AtomicBool) -> HlsProbe;
     /// Closes the background downloads from the provider (guide, lists) before the stream connects.
     fn hold_background(&self);
 }
@@ -57,6 +57,8 @@ struct Session {
     subtitle: String,
     size: (u32, u32),
     http_error: Option<u32>,
+    /// HTTP status observed by the core playlist probe, used when libmpv reports none.
+    probe_error: Option<u32>,
     /// Address currently open in mpv, and options/fallback for a one-time retry on refusal.
     current_url: String,
     options: Value,
@@ -590,8 +592,8 @@ impl Player {
         let agent = user_agent(options);
         // in doubt, `None`: the address is played as it is. So is it while the old stream lingers:
         // `loadfile replace` waits for it, a download of ours would not.
-        let target = if idle { self.stage.hls_variant(url, agent, live, cancel) } else { None };
-        let target = target.filter(|t| playable_url(&t.url));
+        let probe = if idle { self.stage.hls_variant(url, agent, live, cancel) } else { HlsProbe::default() };
+        let target = probe.target.filter(|t| playable_url(&t.url));
         if !self.wanted(generation) {
             return Ok(());
         }
@@ -614,6 +616,7 @@ impl Player {
         }
         mpv.command(&["loadfile", address, "replace"])?;
         session.entry = mpv.number("playlist/0/id").unwrap_or(0.0) as i64;
+        session.probe_error = probe.status.map(u32::from);
         session.current_url = address.to_string();
         session.options = options.clone();
         let can_retry = target.as_ref().is_some_and(|t| t.url != url);
@@ -838,7 +841,7 @@ impl EventLoop {
             return FinishAction::Done;
         }
         // the address of a variant/redirected playlist may be good for one use only: ask for the original again, once
-        let refused = if error.is_some() { session.http_error } else { None };
+        let refused = if error.is_some() { session.http_error.or(session.probe_error) } else { None };
         let resolved = session.resolved;
         if let Some(master) = retry_address_for(played, resolved, refused, &mut session.fallback) {
             session.resolved = false;
@@ -870,7 +873,7 @@ impl EventLoop {
         match error {
             None => emit(&*self.stage, generation, json!({ "t": "state", "v": "ended" })),
             Some(error) => {
-                let status = session.http_error.map(|c| format!(" HTTP {c}")).unwrap_or_default();
+                let status = session.http_error.or(session.probe_error).map(|c| format!(" HTTP {c}")).unwrap_or_default();
                 emit(&*self.stage, generation, json!({ "t": "state", "v": "error" }));
                 emit(&*self.stage, generation, json!({ "t": "error", "msg": format!("{error}{status}") }));
             }
@@ -919,6 +922,7 @@ impl EventLoop {
                 }
                 Event::FileLoaded if started == session.entry => {
                     session.loaded = true;
+                    session.probe_error = None;
                     if let Some(seconds) = session.choices.seek.take() {
                         seek_to(&self.mpv, seconds);
                     }
@@ -1130,7 +1134,7 @@ mod tests {
             fn run_script(&self, _s: String) {}
             fn set_awake(&self, _a: bool) {}
             fn filter_folder(&self) -> PathBuf { PathBuf::new() }
-            fn hls_variant(&self, _u: &str, _a: &str, _l: bool, _c: &AtomicBool) -> Option<HlsTarget> { None }
+            fn hls_variant(&self, _u: &str, _a: &str, _l: bool, _c: &AtomicBool) -> HlsProbe { HlsProbe::default() }
             fn hold_background(&self) {}
         }
 
@@ -1197,7 +1201,7 @@ mod tests {
             fn run_script(&self, _s: String) {}
             fn set_awake(&self, _a: bool) {}
             fn filter_folder(&self) -> PathBuf { PathBuf::new() }
-            fn hls_variant(&self, _u: &str, _a: &str, _l: bool, _c: &AtomicBool) -> Option<HlsTarget> { None }
+            fn hls_variant(&self, _u: &str, _a: &str, _l: bool, _c: &AtomicBool) -> HlsProbe { HlsProbe::default() }
             fn hold_background(&self) {}
         }
 
@@ -1245,7 +1249,7 @@ mod tests {
             fn run_script(&self, _s: String) {}
             fn set_awake(&self, _a: bool) {}
             fn filter_folder(&self) -> PathBuf { PathBuf::new() }
-            fn hls_variant(&self, _u: &str, _a: &str, _l: bool, _c: &AtomicBool) -> Option<HlsTarget> { None }
+            fn hls_variant(&self, _u: &str, _a: &str, _l: bool, _c: &AtomicBool) -> HlsProbe { HlsProbe::default() }
             fn hold_background(&self) {}
         }
 

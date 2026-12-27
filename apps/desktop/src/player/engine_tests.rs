@@ -503,7 +503,7 @@ impl Stage for Recorder {
     fn set_awake(&self, awake: bool) {
         lock(&self.1.awake).push(awake);
     }
-    fn hls_variant(&self, url: &str, user_agent: &str, live: bool, cancel: &AtomicBool) -> Option<iptv_core::hls::HlsTarget> {
+    fn hls_variant(&self, url: &str, user_agent: &str, live: bool, cancel: &AtomicBool) -> iptv_core::hls::HlsProbe {
         if let Some(mpv) = self.1.player.get().and_then(std::sync::Weak::upgrade).and_then(|p| p.current()) {
             lock(&self.1.open_paths).push(mpv.get("path"));
         }
@@ -1710,31 +1710,48 @@ fn live_hls_with_curl_fetches_aes128_key_and_handles_drop_and_timeout() {
 fn live_hls_with_curl_preserves_http_error_classes() {
     let _turn = alone();
     let server = serve_with(
-        |path, _| match path {
+        |path, hit| match path {
+            "/e401.m3u8" | "/v401.m3u8" => Some(b"STATUS 401".to_vec()),
+            "/e403.m3u8" | "/v403.m3u8" => Some(b"STATUS 403".to_vec()),
+            "/e404.m3u8" | "/v404.m3u8" => Some(b"STATUS 404".to_vec()),
+            "/e503.m3u8" | "/v503.m3u8" => Some(b"STATUS 503".to_vec()),
             "/m401.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv401.m3u8\n".to_vec()),
             "/m403.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv403.m3u8\n".to_vec()),
             "/m404.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv404.m3u8\n".to_vec()),
             "/m503.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv503.m3u8\n".to_vec()),
-            "/v401.m3u8" => Some(b"STATUS 401".to_vec()),
-            "/v403.m3u8" => Some(b"STATUS 403".to_vec()),
-            "/v404.m3u8" => Some(b"STATUS 404".to_vec()),
-            "/v503.m3u8" => Some(b"STATUS 503".to_vec()),
+            "/mc401.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvc401.m3u8\n".to_vec()),
+            "/mc403.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvc403.m3u8\n".to_vec()),
+            "/mc404.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvc404.m3u8\n".to_vec()),
+            "/mc503.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvc503.m3u8\n".to_vec()),
+            "/vc401.m3u8" => Some(if hit == 0 { media_playlist(&SEGMENTS, true) } else { b"STATUS 401".to_vec() }),
+            "/vc403.m3u8" => Some(if hit == 0 { media_playlist(&SEGMENTS, true) } else { b"STATUS 403".to_vec() }),
+            "/vc404.m3u8" => Some(if hit == 0 { media_playlist(&SEGMENTS, true) } else { b"STATUS 404".to_vec() }),
+            "/vc503.m3u8" => Some(if hit == 0 { media_playlist(&SEGMENTS, true) } else { b"STATUS 503".to_vec() }),
             _ => None,
         },
         false,
         true,
     );
     let (player, events) = player(&SILENT);
-    for (gen, code) in [(1u64, 401), (2, 403), (3, 404), (4, 503)] {
-        open(&player, gen, &format!("{}/m{code}.m3u8", server.base), true);
-        assert!(wait_for(&events, |e| e["g"] == gen && e["t"] == "error"), "code={code}: {:?}", lock(&events));
-        let msg = lock(&events)
-            .iter()
-            .find(|e| e["g"] == gen && e["t"] == "error")
-            .and_then(|e| e["msg"].as_str())
-            .unwrap_or("")
-            .to_string();
-        assert!(msg.contains(&format!("HTTP {code}")), "code={code}, msg={msg:?}");
+    let mut gen = 1u64;
+    for prefix in ["e", "m", "mc"] {
+        for code in [401, 403, 404, 503] {
+            let g = gen;
+            gen += 1;
+            open(&player, g, &format!("{}/{prefix}{code}.m3u8", server.base), true);
+            assert!(
+                wait_for(&events, |e| e["g"] == g && e["t"] == "error"),
+                "{prefix}{code}: {:?}",
+                lock(&events)
+            );
+            let msg = lock(&events)
+                .iter()
+                .find(|e| e["g"] == g && e["t"] == "error")
+                .and_then(|e| e["msg"].as_str())
+                .unwrap_or("")
+                .to_string();
+            assert!(msg.contains(&format!("HTTP {code}")), "{prefix}{code}, msg={msg:?}");
+        }
     }
     player.shutdown();
 }

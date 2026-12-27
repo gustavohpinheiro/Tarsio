@@ -174,10 +174,13 @@ impl Stage for WindowStage {
         self.data.join("filters")
     }
 
-    fn hls_variant(&self, url: &str, user_agent: &str, live: bool, cancel: &AtomicBool) -> Option<iptv_core::hls::HlsTarget> {
+    fn hls_variant(&self, url: &str, user_agent: &str, live: bool, cancel: &AtomicBool) -> iptv_core::hls::HlsProbe {
         // no larger than the screen the window is on
         let height = self.window().and_then(|w| w.current_monitor().ok().flatten()).map_or(0, |m| m.size().height);
-        self.app.try_state::<Shell>()?.engine.hls_target(url, user_agent, height, live, cancel)
+        let Some(shell) = self.app.try_state::<Shell>() else {
+            return iptv_core::hls::HlsProbe::default();
+        };
+        shell.engine.hls_target(url, user_agent, height, live, cancel)
     }
 
     fn hold_background(&self) {

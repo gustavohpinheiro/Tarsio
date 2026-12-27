@@ -4902,7 +4902,7 @@ impl Engine {
         max_height: u32,
         live: bool,
         cancel: &AtomicBool,
-    ) -> Option<iptv_core::hls::HlsTarget> {
+    ) -> iptv_core::hls::HlsProbe {
         self.rt.hls_target(url, user_agent, None, max_height, live, cancel)
     }
 }
