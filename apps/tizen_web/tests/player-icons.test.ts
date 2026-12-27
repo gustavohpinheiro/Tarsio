@@ -13,7 +13,7 @@ describe('ícones do player', () => {
     const drawings = buttons.map(name => ICONS[name]);
     expect(drawings.every(Boolean)).toBe(true);
     expect(new Set(drawings).size).toBe(drawings.length);
-    expect(source).toMatch(/this\.btnRetry, btnMore, btnBack\)/);
+    expect(source).toMatch(/this\.btnRetry, btnMore, this\.btnBack\)/);
   });
   it('mantém desenhos diferentes nos controles Android e estatísticas antes de fechar', () => {
     const source = readFileSync(new URL('../../android_tv/app/src/main/kotlin/io/github/gustavohpinheiro/tarsio/ui/screens/DetailPlayerScreens.kt', import.meta.url), 'utf8');
