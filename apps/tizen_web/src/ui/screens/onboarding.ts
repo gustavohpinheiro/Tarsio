@@ -319,8 +319,8 @@ export class OnboardingScreen implements Screen {
       this.el.appendChild(this.firstRunView(acts, btns));
       return;
     }
-    const langBtns = btns.filter((_, i) => acts[i].group === 'lang');
-    const navBtns = btns.filter((_, i) => acts[i].group !== 'lang');
+    const langBtns = isTouchUi() ? btns.filter((_, i) => acts[i].group === 'lang') : [];
+    const navBtns = langBtns.length ? btns.filter((_, i) => acts[i].group !== 'lang') : btns;
     this.el.appendChild(
       h(
         'div',
