@@ -39,7 +39,7 @@ pub trait Stage: Send + Sync {
     fn filter_folder(&self) -> PathBuf;
     /// The playlist/variant target for `url` (`None` = unreadable or not HLS). Blocks while it
     /// downloads (a few seconds at most, less once `cancel` is set) and leaves no connection open.
-    fn hls_variant(&self, url: &str, user_agent: &str, cancel: &AtomicBool) -> Option<HlsTarget>;
+    fn hls_variant(&self, url: &str, user_agent: &str, live: bool, cancel: &AtomicBool) -> Option<HlsTarget>;
     /// Closes the background downloads from the provider (guide, lists) before the stream connects.
     fn hold_background(&self);
 }
@@ -584,7 +584,7 @@ impl Player {
         let agent = user_agent(options);
         // in doubt, `None`: the address is played as it is. So is it while the old stream lingers:
         // `loadfile replace` waits for it, a download of ours would not.
-        let target = if idle { self.stage.hls_variant(url, agent, cancel) } else { None };
+        let target = if idle { self.stage.hls_variant(url, agent, live, cancel) } else { None };
         let target = target.filter(|t| playable_url(&t.url));
         if !self.wanted(generation) {
             return Ok(());
@@ -1110,7 +1110,7 @@ mod tests {
             fn run_script(&self, _s: String) {}
             fn set_awake(&self, _a: bool) {}
             fn filter_folder(&self) -> PathBuf { PathBuf::new() }
-            fn hls_variant(&self, _u: &str, _a: &str, _c: &AtomicBool) -> Option<HlsTarget> { None }
+            fn hls_variant(&self, _u: &str, _a: &str, _l: bool, _c: &AtomicBool) -> Option<HlsTarget> { None }
             fn hold_background(&self) {}
         }
 
@@ -1177,7 +1177,7 @@ mod tests {
             fn run_script(&self, _s: String) {}
             fn set_awake(&self, _a: bool) {}
             fn filter_folder(&self) -> PathBuf { PathBuf::new() }
-            fn hls_variant(&self, _u: &str, _a: &str, _c: &AtomicBool) -> Option<HlsTarget> { None }
+            fn hls_variant(&self, _u: &str, _a: &str, _l: bool, _c: &AtomicBool) -> Option<HlsTarget> { None }
             fn hold_background(&self) {}
         }
 
@@ -1225,7 +1225,7 @@ mod tests {
             fn run_script(&self, _s: String) {}
             fn set_awake(&self, _a: bool) {}
             fn filter_folder(&self) -> PathBuf { PathBuf::new() }
-            fn hls_variant(&self, _u: &str, _a: &str, _c: &AtomicBool) -> Option<HlsTarget> { None }
+            fn hls_variant(&self, _u: &str, _a: &str, _l: bool, _c: &AtomicBool) -> Option<HlsTarget> { None }
             fn hold_background(&self) {}
         }
 

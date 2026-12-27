@@ -673,29 +673,40 @@ impl Runtime {
         self.snapshot().settings.allowed_cleartext_hosts.clone()
     }
 
-    fn fetch_hls(&self, url: &str, user_agent: &str, referer: Option<&str>, cancel: &AtomicBool) -> Option<(String, Vec<u8>)> {
-        /// Prazo do pedido inteiro, redirecionamentos incluídos: a reprodução espera por ele.
-        const MASTER_DEADLINE: Duration = Duration::from_secs(5);
+    fn fetch_hls(
+        &self,
+        url: &str,
+        user_agent: &str,
+        referer: Option<&str>,
+        deadline: Duration,
+        cancel: &AtomicBool,
+    ) -> std::result::Result<(String, Vec<u8>), iptv_net::NetError> {
         /// Uma playlist mestre tem poucos KiB; acima disso não é o caso que se quer resolver.
         const MASTER_LIMIT: u64 = 1024 * 1024;
         if !iptv_core::hls::looks_like_hls(url) {
-            return None;
+            return Err(iptv_net::NetError::Parse("not hls".into()));
         }
-        let sources = lock(&self.inner.reader).sources().ok()?;
+        let sources = lock(&self.inner.reader)
+            .sources()
+            .map_err(|_| iptv_net::NetError::Timeout)?;
         let cfg = self.inner.net_cfg.clone();
         let limit = cfg.max_decoded.for_kind(iptv_core::limits::ResourceKind::M3u).min(MASTER_LIMIT);
         let mut http = iptv_net::HttpClient::new(&sources, cfg);
         // pedido explícito de reprodução: o host do endereço está liberado, como no guia por URL
-        http.allow_host(url::Url::parse(url).ok()?.host_str()?);
-        for host in self.allowed_hosts() {
-            http.allow_host(&host);
+        let host = url::Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .ok_or_else(|| iptv_net::NetError::Parse("bad url".into()))?;
+        http.allow_host(&host);
+        for allowed in self.allowed_hosts() {
+            http.allow_host(&allowed);
         }
         let opts = RequestOpts {
             user_agent: Some(user_agent.to_string()),
             referer: referer.map(str::to_string),
             ..RequestOpts::default()
         };
-        http.fetch_playlist(url, &opts, limit, MASTER_DEADLINE, cancel).ok()
+        http.fetch_playlist(url, &opts, limit, deadline, cancel)
     }
 
     /// Endereço da variante a reproduzir quando `url` é uma playlist mestre HLS (ver
@@ -710,22 +721,64 @@ impl Runtime {
         max_height: u32,
         cancel: &AtomicBool,
     ) -> Option<String> {
-        let (address, body) = self.fetch_hls(url, user_agent, referer, cancel)?;
+        const MASTER_DEADLINE: Duration = Duration::from_secs(5);
+        let (address, body) = self.fetch_hls(url, user_agent, referer, MASTER_DEADLINE, cancel).ok()?;
         iptv_core::hls::select_variant(&body, &address, max_height)
     }
 
-    /// Inspeção da playlist HLS em `url` (endereço final após redirecionamentos ou variante da
-    /// mestre, além da origem dos segmentos para decidir `libcurl`), sem requisição adicional.
+    /// Inspeção da playlist HLS em `url`: lê a playlist inicial e, em fluxos ao vivo cuja mestre
+    /// escolhe uma variante, lê sequencialmente também a variante escolhida dentro do mesmo prazo
+    /// total (fechando cada conexão ao terminar) para verificar redirecionamentos e origem dos
+    /// segmentos antes de ligar `libcurl`. Filmes (`!live`) continuam em pedido único.
     pub fn hls_target(
         &self,
         url: &str,
         user_agent: &str,
         referer: Option<&str>,
         max_height: u32,
+        live: bool,
         cancel: &AtomicBool,
     ) -> Option<iptv_core::hls::HlsTarget> {
-        let (address, body) = self.fetch_hls(url, user_agent, referer, cancel)?;
-        iptv_core::hls::inspect_target(&body, &address, max_height)
+        const MASTER_DEADLINE: Duration = Duration::from_secs(5);
+        let started = std::time::Instant::now();
+        let (address, body) = self.fetch_hls(url, user_agent, referer, MASTER_DEADLINE, cancel).ok()?;
+        let target = iptv_core::hls::inspect_target(&body, &address, max_height)?;
+        if !live || !target.master || target.url == address {
+            return Some(target);
+        }
+        if cancel.load(Ordering::SeqCst) {
+            return None;
+        }
+        let left = MASTER_DEADLINE.saturating_sub(started.elapsed());
+        let chosen = target.url;
+        if left.is_zero() {
+            return Some(iptv_core::hls::HlsTarget { url: chosen, master: true, segments: Vec::new(), same_origin: false });
+        }
+        match self.fetch_hls(&chosen, user_agent, Some(&address), left, cancel) {
+            Ok((var_address, var_body)) => {
+                if cancel.load(Ordering::SeqCst) {
+                    return None;
+                }
+                if let Some(inspected) = iptv_core::hls::inspect_target(&var_body, &var_address, max_height) {
+                    if !inspected.master {
+                        return Some(iptv_core::hls::HlsTarget {
+                            url: inspected.url,
+                            master: true,
+                            segments: inspected.segments,
+                            same_origin: inspected.same_origin,
+                        });
+                    }
+                }
+                Some(iptv_core::hls::HlsTarget { url: var_address, master: true, segments: Vec::new(), same_origin: false })
+            }
+            Err(_) if cancel.load(Ordering::SeqCst) => None,
+            Err(_) => Some(iptv_core::hls::HlsTarget {
+                url: chosen,
+                master: true,
+                segments: Vec::new(),
+                same_origin: false,
+            }),
+        }
     }
 
     /// Fontes em atualização neste momento.

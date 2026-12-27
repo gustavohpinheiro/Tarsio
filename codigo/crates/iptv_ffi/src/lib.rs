@@ -4900,9 +4900,10 @@ impl Engine {
         url: &str,
         user_agent: &str,
         max_height: u32,
+        live: bool,
         cancel: &AtomicBool,
     ) -> Option<iptv_core::hls::HlsTarget> {
-        self.rt.hls_target(url, user_agent, None, max_height, cancel)
+        self.rt.hls_target(url, user_agent, None, max_height, live, cancel)
     }
 }
 

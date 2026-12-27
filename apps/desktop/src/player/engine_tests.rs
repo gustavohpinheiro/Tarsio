@@ -502,11 +502,11 @@ impl Stage for Recorder {
     fn set_awake(&self, awake: bool) {
         lock(&self.1.awake).push(awake);
     }
-    fn hls_variant(&self, url: &str, user_agent: &str, cancel: &AtomicBool) -> Option<iptv_core::hls::HlsTarget> {
+    fn hls_variant(&self, url: &str, user_agent: &str, live: bool, cancel: &AtomicBool) -> Option<iptv_core::hls::HlsTarget> {
         if let Some(mpv) = self.1.player.get().and_then(std::sync::Weak::upgrade).and_then(|p| p.current()) {
             lock(&self.1.open_paths).push(mpv.get("path"));
         }
-        core().hls_target(url, user_agent, SCREEN, cancel)
+        core().hls_target(url, user_agent, SCREEN, live, cancel)
     }
     fn filter_folder(&self) -> PathBuf {
         std::env::temp_dir().join(format!("tarsio-test-filters-{}", std::process::id()))
@@ -1525,7 +1525,8 @@ fn never_closing_server_keeps_one_connection_on_channel_changes_and_retry() {
             "/master.m3u8" => Some(TWO_QUALITIES.as_bytes().to_vec()),
             "/a.m3u8" | "/b.m3u8" => Some(media_playlist(&SEGMENTS, true)),
             "/retry.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvar.m3u8\n".to_vec()),
-            "/var.m3u8" => if hit == 0 { None } else { Some(hls("/s0.ts")) },
+            // hit 0: pre-read by hls_target; hit 1: mpv open refused (triggers retry); hit 2: retry plays
+            "/var.m3u8" => if hit == 1 { None } else { Some(hls("/s0.ts")) },
             "/long.ts" => Some(CLIP.repeat(12)),
             p if p.starts_with("/s") && p.ends_with(".ts") => Some(CLIP.repeat(3)),
             _ => None,
@@ -1654,7 +1655,7 @@ fn live_hls_with_curl_fetches_aes128_key_and_handles_drop_and_timeout() {
             "/drop_seg.ts" => Some(drop_seg.clone()),
             "/retry_master.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvar_retry.m3u8\n".to_vec()),
             "/var_retry.m3u8" => {
-                if hit == 0 {
+                if hit == 1 {
                     Some(b"STATUS 403".to_vec())
                 } else {
                     Some(media_playlist(&SEGMENTS, true))
@@ -2024,4 +2025,63 @@ fn without_libcurl_property_player_does_not_recreate_mpv_instance() {
     assert!(Arc::ptr_eq(&first, &second), "mpv instance was recreated even though libcurl was absent");
     assert!(!player.curl_used.load(Ordering::SeqCst), "curl_used must stay false without libcurl");
     player.shutdown();
+}
+
+#[test]
+fn live_hls_master_variant_redirect_or_split_segments_keeps_one_connection() {
+    let _turn = alone();
+    let shared = Arc::new(Mutex::new(Log::default()));
+
+    let cdn = serve_shared(
+        Arc::clone(&shared),
+        |path, _| match path {
+            "/c0.ts" | "/c1.ts" => Some(CLIP.repeat(3)),
+            _ => None,
+        },
+        true,
+        false,
+    );
+    let edge = serve_shared(
+        Arc::clone(&shared),
+        |path, _| match path {
+            "/edge_var.m3u8" => Some(media_playlist(&["/e0.ts", "/e1.ts"], true)),
+            "/e0.ts" | "/e1.ts" => Some(CLIP.repeat(3)),
+            _ => None,
+        },
+        true,
+        false,
+    );
+    let cdn_base = cdn.base.clone();
+    let edge_base = edge.base.clone();
+    let panel = serve_shared(
+        Arc::clone(&shared),
+        move |path, _| match path {
+            "/m_split.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvar_split.m3u8\n".to_vec()),
+            "/var_split.m3u8" => Some(
+                format!(
+                    "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n\
+                     #EXTINF:1,\n{cdn_base}/c0.ts\n#EXTINF:1,\n{cdn_base}/c1.ts\n"
+                )
+                .into_bytes(),
+            ),
+            "/m_redir_var.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvar_redir.m3u8\n".to_vec()),
+            "/var_redir.m3u8" => Some(format!("REDIRECT {edge_base}/edge_var.m3u8").into_bytes()),
+            _ => None,
+        },
+        true,
+        false,
+    );
+
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/m_split.m3u8", panel.base), true);
+    assert!(wait_for(&events, |e| e["g"] == 1 && e["v"] == "playing"), "{:?}", lock(&events));
+
+    open(&player, 2, &format!("{}/m_redir_var.m3u8", panel.base), true);
+    assert!(wait_for(&events, |e| e["g"] == 2 && e["v"] == "playing"), "{:?}", lock(&events));
+    player.shutdown();
+
+    let log = lock(&shared);
+    assert!(log.paths.iter().any(|p| p == "/c0.ts"), "{:?}", log.paths);
+    assert!(log.paths.iter().any(|p| p == "/edge_var.m3u8"), "{:?}", log.paths);
+    assert_eq!(log.concurrent, 1, "opened {} connections across panel+edge+cdn: {:?}", log.concurrent, log.paths);
 }

@@ -270,7 +270,7 @@ pub fn inspect_target(bytes: &[u8], final_url: &str, max_height: u32) -> Option<
         }
         HlsKind::Master => {
             if let Some(variant) = select_variant(bytes, final_url, max_height) {
-                return Some(HlsTarget { url: variant, master: true, segments: Vec::new(), same_origin: true });
+                return Some(HlsTarget { url: variant, master: true, segments: Vec::new(), same_origin: false });
             }
             let (segments, same_origin) = collect_refs(&text, &base, true);
             Some(HlsTarget { url: final_url.to_string(), master: true, segments, same_origin })
