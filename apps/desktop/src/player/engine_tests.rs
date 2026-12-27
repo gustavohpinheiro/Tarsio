@@ -27,6 +27,7 @@ struct Log {
     range_requests: Vec<(String, usize)>,
     user_agents: Vec<String>,
     cookies: Vec<String>,
+    custom_headers: Vec<String>,
     /// Most connections open at the moment a request arrived, itself included.
     concurrent: usize,
     /// Most bodies being sent at the same time.
@@ -41,6 +42,7 @@ struct Request {
     close: bool,
     user_agent: Option<String>,
     cookie: Option<String>,
+    custom_header: Option<String>,
 }
 
 struct Server {
@@ -69,7 +71,7 @@ fn still_open(socket: &TcpStream) -> bool {
 /// afterwards; `None` = the client left, `stop` fired, or the socket stayed idle too long.
 fn read_request(reader: &mut BufReader<TcpStream>, stop: &AtomicBool) -> Option<Request> {
     let (mut path, mut offset, mut close) = (String::new(), None, false);
-    let (mut user_agent, mut cookie) = (None, None);
+    let (mut user_agent, mut cookie, mut custom_header) = (None, None, None);
     let mut line = String::new();
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
@@ -86,7 +88,7 @@ fn read_request(reader: &mut BufReader<TcpStream>, stop: &AtomicBool) -> Option<
             Err(_) => return None,
         }
         if line.len() <= 2 {
-            return Some(Request { path, offset, close, user_agent, cookie });
+            return Some(Request { path, offset, close, user_agent, cookie, custom_header });
         }
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if let Some(rest) = trimmed.strip_prefix("GET ") {
@@ -101,6 +103,8 @@ fn read_request(reader: &mut BufReader<TcpStream>, stop: &AtomicBool) -> Option<
                 user_agent = Some(v.trim().to_string());
             } else if k.eq_ignore_ascii_case("cookie") {
                 cookie = Some(v.trim().to_string());
+            } else if k.eq_ignore_ascii_case("x-tarsio-test") {
+                custom_header = Some(v.trim().to_string());
             }
         }
     }
@@ -155,10 +159,19 @@ fn answer(socket: &mut TcpStream, body: Option<&[u8]>, offset: Option<usize>, sl
         done();
         return false;
     }
+    let (extra_header, body) = match body.strip_prefix(b"SET_COOKIE ") {
+        Some(rest) => {
+            let split = rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len());
+            let cookie = String::from_utf8_lossy(&rest[..split]);
+            let rest = if split < rest.len() { &rest[split + 1..] } else { b"" };
+            (format!("Set-Cookie: {cookie}\r\n"), rest)
+        }
+        None => (String::new(), body),
+    };
     let from = offset.unwrap_or(0).min(body.len());
     let status = if offset.is_some() { "206 Partial Content" } else { "200 OK" };
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {from}-{}/{}\r\n\r\n",
+        "HTTP/1.1 {status}\r\n{extra_header}Content-Length: {}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {from}-{}/{}\r\n\r\n",
         body.len() - from,
         body.len().saturating_sub(1),
         body.len()
@@ -253,6 +266,9 @@ where
                         }
                         if let Some(cookie) = req.cookie {
                             log.cookies.push(cookie);
+                        }
+                        if let Some(custom) = req.custom_header {
+                            log.custom_headers.push(custom);
                         }
                         let count = log.paths.iter().filter(|p| *p == &req.path).count();
                         log.paths.push(req.path.clone());
@@ -1522,4 +1538,172 @@ fn never_closing_server_keeps_one_connection_on_channel_changes_and_retry() {
     let log = lock(&server.log);
     assert_eq!(log.concurrent, 1, "opened {} connections: {:?}", log.concurrent, log.paths);
     assert!(log.range_requests.iter().all(|(_, off)| *off == 0), "live seeked: {:?}", log.range_requests);
+}
+
+#[test]
+fn live_hls_with_curl_follows_redirects_and_sends_headers() {
+    let _turn = alone();
+    let abs_base = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let abs_base_cb = Arc::clone(&abs_base);
+    let server2 = serve_with(
+        move |path, _| {
+            let base = lock(&abs_base_cb).clone();
+            match path {
+                "/dest.m3u8" => Some(
+                    format!(
+                        "SET_COOKIE sid=abc123; Path=/\n\
+                         #EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n\
+                         #EXTINF:1,\nrel.ts\n#EXTINF:1,\n{base}/abs.ts\n"
+                    )
+                    .into_bytes(),
+                ),
+                "/rel.ts" => Some(b"REDIRECT /real_rel.ts".to_vec()),
+                "/real_rel.ts" | "/abs.ts" => Some(CLIP.repeat(2)),
+                _ => None,
+            }
+        },
+        false,
+        true,
+    );
+    *lock(&abs_base) = server2.base.clone();
+    let server1_target = format!("{}/dest.m3u8", server2.base);
+    let server1 = serve_with(
+        move |path, _| match path {
+            "/entry301.m3u8" => Some(format!("PERM_REDIRECT {server1_target}").into_bytes()),
+            "/entry302.m3u8" => Some(format!("REDIRECT {server1_target}").into_bytes()),
+            _ => None,
+        },
+        false,
+        true,
+    );
+
+    let (player, events) = player(&[
+        ("vo", "null"),
+        ("ao", "null"),
+        ("http-header-fields", "X-Tarsio-Test: ok-42,Cookie: sid=today"),
+    ]);
+    for (gen, path) in [(1u64, "/entry301.m3u8"), (2, "/entry302.m3u8")] {
+        let opts = json!({ "live": true, "userAgent": "CustomTarsio/9.9" }).to_string();
+        player.call("playerOpen", &[json!(gen), json!(format!("{}{path}", server1.base)), json!(opts)]);
+        let playing = move |e: &Value| e["g"].as_u64() == Some(gen) && e["v"] == "playing";
+        assert!(wait_for(&events, playing), "gen={gen}: {:?}", lock(&events));
+    }
+    let until = Instant::now() + Duration::from_secs(10);
+    while !lock(&server2.log).paths.iter().any(|p| p == "/abs.ts") {
+        assert!(Instant::now() < until, "never reached /abs.ts: {:?}", lock(&server2.log).paths);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    player.shutdown();
+
+    let log1 = lock(&server1.log);
+    let log2 = lock(&server2.log);
+    assert!(log1.user_agents.iter().all(|ua| ua == "CustomTarsio/9.9"), "{:?}", log1.user_agents);
+    assert!(log2.user_agents.iter().all(|ua| ua == "CustomTarsio/9.9"), "{:?}", log2.user_agents);
+    assert!(!log2.custom_headers.is_empty(), "custom headers not sent");
+    assert!(log2.custom_headers.iter().all(|h| h == "ok-42"), "{:?}", log2.custom_headers);
+    assert!(log2.paths.iter().any(|p| p == "/real_rel.ts"), "{:?}", log2.paths);
+    assert!(log2.paths.iter().any(|p| p == "/abs.ts"), "{:?}", log2.paths);
+    assert!(log2.range_requests.iter().all(|(_, off)| *off == 0), "live seeked: {:?}", log2.range_requests);
+    assert!(log2.cookies.iter().any(|c| c == "sid=today"), "Cookie header not forwarded by curl: {:?}", log2.cookies);
+}
+
+#[test]
+fn live_hls_with_curl_fetches_aes128_key_and_handles_drop_and_timeout() {
+    let _turn = alone();
+    let encrypted = include_bytes!("../../tests/fixtures/clip-aes128.m2t").to_vec();
+    let key: Vec<u8> = (0..16).collect();
+    let playlist = format!(
+        "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n\
+         #EXT-X-KEY:METHOD=AES-128,URI=\"/key.ts\",IV=0x{:032x}\n\
+         #EXTINF:1,\n/enc.ts\n#EXTINF:1,\n/enc.ts\n",
+        0
+    )
+    .into_bytes();
+    let drop_seg: Vec<u8> = [b"DROP ".as_slice(), &CLIP[..2048]].concat();
+    let server = serve_with(
+        move |path, hit| match path {
+            "/aes.m3u8" => Some(playlist.clone()),
+            "/key.ts" => Some(key.clone()),
+            "/enc.ts" => Some(encrypted.clone()),
+            "/drop.m3u8" => Some(media_playlist(&["drop_seg.ts", "s1.ts", "s2.ts"], true)),
+            "/drop_seg.ts" => Some(drop_seg.clone()),
+            "/retry_master.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvar_retry.m3u8\n".to_vec()),
+            "/var_retry.m3u8" => {
+                if hit == 0 {
+                    Some(b"STATUS 403".to_vec())
+                } else {
+                    Some(media_playlist(&SEGMENTS, true))
+                }
+            }
+            "/s0.ts" | "/s1.ts" | "/s2.ts" => Some(CLIP.repeat(2)),
+            "/stall_master.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvar_stall.m3u8\n".to_vec()),
+            "/var_stall.m3u8" => Some(b"STALL".to_vec()),
+            _ => None,
+        },
+        false,
+        true,
+    );
+
+    let (player, events) = player(&[("vo", "null"), ("ao", "null"), ("network-timeout", "1")]);
+    // 1. AES-128 key fetch on live HLS
+    open(&player, 1, &format!("{}/aes.m3u8", server.base), true);
+    assert!(wait_for(&events, |e| e["g"] == 1 && e["v"] == "playing"), "{:?}", lock(&events));
+    assert!(lock(&server.log).paths.iter().any(|p| p == "/key.ts"), "{:?}", lock(&server.log).paths);
+
+    // 2. Drop in the middle of a live HLS segment with curl -> recovers/finishes cleanly without hanging
+    open(&player, 2, &format!("{}/drop.m3u8", server.base), true);
+    assert!(
+        wait_for(&events, |e| e["g"] == 2 && (e["v"] == "playing" || e["t"] == "error")),
+        "{:?}",
+        lock(&events)
+    );
+
+    // 3. App retry from variant refusal (403 -> master -> variant -> playing) with curl on
+    open(&player, 3, &format!("{}/retry_master.m3u8", server.base), true);
+    assert!(wait_for(&events, |e| e["g"] == 3 && e["v"] == "playing"), "{:?}", lock(&events));
+
+    // 4. Stalled server (accepts TCP, withholds HTTP reply for 6s -> reports error cleanly; also stops promptly if interrupted)
+    let stall_t0 = Instant::now();
+    open(&player, 4, &format!("{}/stall_master.m3u8", server.base), true);
+    assert!(wait_for(&events, |e| e["g"] == 4 && e["t"] == "error"), "{:?}", lock(&events));
+    assert!(stall_t0.elapsed() < Duration::from_secs(8), "stalled stream took {:?}", stall_t0.elapsed());
+
+    open(&player, 5, &format!("{}/stall_master.m3u8", server.base), true);
+    let until = Instant::now() + Duration::from_secs(10);
+    while lock(&server.log).paths.iter().filter(|p| *p == "/var_stall.m3u8").count() < 2 {
+        assert!(Instant::now() < until, "second stall never arrived: {:?}", lock(&server.log).paths);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let stop_t0 = Instant::now();
+    player.shutdown();
+    assert!(stop_t0.elapsed() < Duration::from_secs(2), "shutdown while stalled took {:?}", stop_t0.elapsed());
+}
+
+#[test]
+fn live_hls_with_curl_preserves_http_error_classes() {
+    let _turn = alone();
+    let server = serve_with(
+        |path, _| match path {
+            "/e401.m3u8" => Some(b"STATUS 401".to_vec()),
+            "/e403.m3u8" => Some(b"STATUS 403".to_vec()),
+            "/e404.m3u8" => Some(b"STATUS 404".to_vec()),
+            "/e503.m3u8" => Some(b"STATUS 503".to_vec()),
+            _ => None,
+        },
+        false,
+        true,
+    );
+    let (player, events) = player(&SILENT);
+    for (gen, code) in [(1u64, 401), (2, 403), (3, 404), (4, 503)] {
+        open(&player, gen, &format!("{}/e{code}.m3u8", server.base), true);
+        assert!(wait_for(&events, |e| e["g"] == gen && e["t"] == "error"), "code={code}: {:?}", lock(&events));
+        let msg = lock(&events)
+            .iter()
+            .find(|e| e["g"] == gen && e["t"] == "error")
+            .and_then(|e| e["msg"].as_str())
+            .unwrap_or("")
+            .to_string();
+        assert!(msg.contains(&format!("HTTP {code}")), "code={code}, msg={msg:?}");
+    }
+    player.shutdown();
 }
