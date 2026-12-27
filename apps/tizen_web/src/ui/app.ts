@@ -49,7 +49,7 @@ import { AltOfferGate, enabledOnly, isListEnabled, nextVersion } from '../core/s
 import { profileIdentityKey, type Ctx, type Route, type Screen } from './ctx';
 import { clear, h } from './dom';
 import { loadingIndicator, LoadingStages, setLoadingLabel, withLoading } from './loading';
-import { applyStage, keepForKeyboard, rectMapperFor, viewportSize } from './layout';
+import { applyStage, rectMapperFor, shouldKeepStageForKeyboard, viewportSize } from './layout';
 import { isDesktopUi } from './desktopmode';
 import { isFluidUi, isMobileUi, isTouchUi, setImmersive } from './touch';
 import { FULLSCREEN } from '../player/adapter';
@@ -65,7 +65,7 @@ import { LiveScreen } from './screens/live';
 import { OnboardingScreen } from './screens/onboarding';
 import { PlayerScreen } from './screens/player';
 import { SearchScreen } from './screens/search';
-import { APP_VERSION, SettingsScreen } from './screens/settings';
+import { APP_VERSION, canPickLocalFile, SettingsScreen } from './screens/settings';
 import { WatchedScreen } from './screens/watched';
 import { RecordingsScreen } from './screens/recordings';
 import { recordingEndKey, RecordingController } from '../core/recorder';
@@ -888,11 +888,16 @@ export class App implements Ctx {
     if (key === this.fitKey) return;
     const a = document.activeElement as HTMLElement | null;
     const typing = !!a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable);
-    if (!isDesktopUi() && keepForKeyboard(this.fitSize, v, typing)) return;
+    if (shouldKeepStageForKeyboard(this.fitSize, v, typing, isDesktopUi(), isFluidUi())) {
+      if (isTouchUi()) this.modal?.repositionForViewport(v.h);
+      return;
+    }
+    this.modal?.repositionForViewport(0);
     this.fitKey = key;
     this.fitSize = v;
     const wasMobile = isMobileUi();
     applyStage(this.stage, v.w, v.h);
+    if (isFluidUi() && typing) this.modal?.keepFocusVisible();
     // computador e celular: o vídeo em tela cheia acompanha a janela
     if (isFluidUi() && this.playback && this.core.snapshot().screen === 'player') this.playback.setRect(FULLSCREEN);
     else this.playback?.refitRect();
@@ -2378,13 +2383,15 @@ export class App implements Ctx {
 
   private chooseSourceType(): void {
     const helper = new SettingsScreen(this);
+    const opts: { label: string; value: 'm3u' | 'xt' | 'file' }[] = [
+      { label: tr('set.add_m3u_url'), value: 'm3u' },
+      { label: tr('set.add_xtream'), value: 'xt' },
+    ];
+    if (canPickLocalFile()) opts.push({ label: tr('set.add_m3u_file'), value: 'file' });
     this.modal.choose(
       tr('empty.cta'),
-      [
-        { label: tr('set.add_m3u_url'), value: 'm3u' },
-        { label: tr('set.add_xtream'), value: 'xt' },
-      ],
-      (v) => (v === 'm3u' ? helper.addM3u() : helper.addXtream()),
+      opts,
+      (v) => (v === 'm3u' ? helper.addM3u() : v === 'xt' ? helper.addXtream() : helper.addM3uFile()),
     );
   }
 

@@ -120,3 +120,12 @@ it('telas da Conta e recuperação adaptam código, QR, LGPD, resumo e rótulos 
   expect(css).toMatch(/html\.mobile\s+\.account-diff\s*\{[^}]*font-size:\s*1[4-9]px/);
   expect(css).toMatch(/\.field\s*>\s*span[^}]*font-size:\s*1[4-9]px/);
 });
+
+it('avisos, estado vazio e gravações têm rolagem, texto >= 14px e botão apagar >= 44px', () => {
+  const css = readFileSync(join(__dirname, '../src/ui/mobile.css'), 'utf8');
+  expect(css).toMatch(/html\.mobile\s+\.news-body\s*\{[^}]*overflow-y:\s*auto[^}]*font-size:\s*1[4-9]px/);
+  expect(css).toMatch(/html\.mobile\s+\.rec-del\s*\{[^}]*min-width:\s*44px[^}]*min-height:\s*44px/);
+  expect(css).toMatch(/html\.mobile\s+\.rec-title\s*\{[^}]*font-size:\s*1[4-9]px/);
+  expect(css).toMatch(/html\.mobile\s+\.empty-art\s*\{[^}]*font-size:\s*64px/);
+  expect(css).toMatch(/html\.mobile\s+\.empty-state\s+p\s*\{[^}]*font-size:\s*1[4-9]px/);
+});

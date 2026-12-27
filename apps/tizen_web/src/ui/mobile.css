@@ -66,7 +66,9 @@ html.mobile .center-box p { font-size: 14px; }
 html.mobile .disclaimer { font-size: 14px; line-height: 1.4; margin-top: 12px; padding: 10px 14px; }
 
 /* ---------- diálogos e avisos ---------- */
+html.mobile .modal-bg { padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); box-sizing: border-box; }
 html.mobile .modal, html.mobile .news-modal { width: 94vw; max-width: 560px; max-height: 92%; overflow: auto; touch-action: pan-y; -webkit-overflow-scrolling: touch; padding: 14px 16px; border-radius: 12px; }
+html.mobile .news-body { max-height: 55vh; overflow-y: auto; touch-action: pan-y; -webkit-overflow-scrolling: touch; margin-bottom: 14px; font-size: 14px; line-height: 1.45; }
 html.mobile .modal h2 { font-size: 18px; }
 html.mobile .modal .modal-body, html.mobile .note.note-title, html.mobile .news-body { font-size: 14px; }
 html.mobile .field-warn, html.mobile .modal .hint, html.mobile .modal .warn, html.mobile .note { font-size: 14px; line-height: 1.4; }
@@ -157,12 +159,28 @@ html.mobile .sf-clear { font-size: 16px; min-width: 44px; min-height: 44px; heig
 html.mobile .search-bar .chip { min-height: 44px; margin: 0 0 0 6px; padding: 0 12px; }
 html.mobile .bar-count { font-size: 11px; }
 html.mobile .empty-inline { font-size: 13px; padding: 12px; }
-html.mobile .empty-state { font-size: 14px; margin-top: 32px; }
+html.mobile .empty-state { font-size: 14px; margin: 20px auto; padding: 0 16px; }
+html.mobile .content > .empty-state { overflow-y: auto; max-height: 100%; touch-action: pan-y; }
+html.mobile .empty-art { font-size: 64px; }
+html.mobile-land .empty-art { font-size: 48px; }
 html.mobile .empty-mascot .brand-mascot { width: 96px; height: 96px; }
+html.mobile-land .empty-state { margin-top: 8px; }
+html.mobile-land .empty-mascot .brand-mascot { width: 64px; height: 64px; }
 html.mobile .empty-state h2 { font-size: 18px; margin-top: 8px; }
-html.mobile .empty-state p { font-size: 13px; }
+html.mobile .empty-state p { font-size: 14px; }
 html.mobile .hint-line { font-size: 12px; margin: 4px 0 6px; }
 html.mobile .key { height: 44px; font-size: 16px; }
+html.mobile .recordings-summary { font-size: 14px; margin-bottom: 8px; }
+html.mobile .rec-active-banner { padding: 10px 12px; margin-bottom: 10px; flex-wrap: wrap; }
+html.mobile .rec-active-banner > * + * { margin-left: 8px; }
+html.mobile .rec-dot, html.mobile .rec-active-text { font-size: 14px; }
+html.mobile .rec-row { padding: 8px 10px; }
+html.mobile .rec-row > * + * { margin-left: 8px; }
+html.mobile .rec-thumb { width: 56px; height: 40px; }
+html.mobile .rec-title { font-size: 14px; }
+html.mobile .rec-meta { font-size: 13px; }
+html.mobile .rec-badge { font-size: 12px; padding: 3px 8px; }
+html.mobile .rec-del { min-width: 44px; min-height: 44px; padding: 0; display: inline-flex; align-items: center; justify-content: center; font-size: 16px; }
 
 /* ---------- início ---------- */
 html.mobile .hrail-track .rcard.pcard .pc-cap.pc-cap { font-size: 12px; line-height: 16px; padding: 4px 6px 0; }

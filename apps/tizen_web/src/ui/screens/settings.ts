@@ -62,7 +62,7 @@ import { fmtBytes, RECORDING_LIMIT_OPTIONS_MB } from '../../core/recorder';
 import type { Ctx } from '../ctx';
 import type { FormField } from '../modal';
 import { EQ_PRESETS, GAIN_STEPS, NORMALIZATIONS, type AudioPrefs } from '../../core/audio';
-import type { ModalBase } from '../modal';
+import { keepFieldVisible, type ModalBase } from '../modal';
 import { clear, h, ICONS } from '../dom';
 import tmdbLogoUrl from '../../assets/brand/tmdb-logo.svg';
 import { avatarImage, type Avatar } from '../avatar';
@@ -1614,7 +1614,7 @@ export class SettingsScreen extends MainScreen {
   }
 
   /** Arquivo local: em DEV por caminho do disco; fora da TV também por seletor de arquivo do navegador. */
-  private addM3uFile(): void {
+  addM3uFile(): void {
     // no computador a casca abre o diálogo do sistema e importa a lista
     if (isDesktopUi()) {
       shellCall('openPlaylist');
@@ -2416,7 +2416,19 @@ export class SettingsScreen extends MainScreen {
     const focusables: HTMLElement[] = [];
     const wrapField = (label: string, input: HTMLInputElement): HTMLElement => {
       input.classList.add('focusable');
+      const fi = focusables.length;
       focusables.push(input);
+      input.addEventListener('focus', () => {
+        if (idx !== fi) {
+          focusables[idx]?.classList.remove('focus');
+          idx = fi;
+          input.classList.add('focus');
+        }
+        if (isTouchUi()) {
+          keepFieldVisible(el, input, submitBtn);
+          window.setTimeout(() => keepFieldVisible(el, input, submitBtn), 250);
+        }
+      });
       return h('label', { class: 'field' }, h('span', { text: label }), input);
     };
     const bodyChildren: (HTMLElement | null)[] = [h('h2', { text: title })];
@@ -2441,19 +2453,23 @@ export class SettingsScreen extends MainScreen {
 
     const el = h('div', { class: 'modal' }, ...bodyChildren);
     let idx = 0;
-    const setFocus = (next: number): void => {
+    const setFocus = (next: number, focusInput = true): void => {
       if (focusables[idx]) focusables[idx].classList.remove('focus');
       idx = Math.max(0, Math.min(focusables.length - 1, next));
       const cur = focusables[idx];
       if (cur) {
         cur.classList.add('focus');
-        if (cur instanceof HTMLInputElement) cur.focus();
+        if (focusInput && cur instanceof HTMLInputElement) cur.focus();
       }
     };
-    setFocus(0);
+    setFocus(0, !isTouchUi());
 
     this.ctx.modal.show({
       el,
+      keepFocusVisible: () => {
+        const cur = focusables[idx];
+        if (cur instanceof HTMLInputElement) keepFieldVisible(el, cur, submitBtn);
+      },
       onKey: (k) => {
         if (k === 'back') { this.ctx.modal.closeTop(); return true; }
         if (k === 'down' || k === 'right') { setFocus(idx + 1); return true; }

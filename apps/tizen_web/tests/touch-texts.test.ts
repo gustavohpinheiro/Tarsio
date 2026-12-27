@@ -30,6 +30,7 @@ describe('textos de toque', () => {
       'relay.pair', 'relay.scan', 'relay.device', 'relay.source',
       'account.via_phone', 'account.via_phone_sub', 'account.awaiting_tv', 'account.conflict_discarded',
       'account.phone_received', 'account.device_placeholder', 'account.tizen_storage_hint', 'cloud_backup.restore_hint',
+      'detail.trailer_no_youtube', 'subtitle.tv_limit', 'err.dns_tv', 'set.dns_tv_help1', 'set.dns_tv_help2', 'audio.none_help',
     ];
     for (const k of required) expect(TOUCH_STRINGS[k], k).toBeDefined();
     for (const k of required) {

@@ -58,6 +58,17 @@ export function keepForKeyboard(prev: { w: number; h: number } | null, next: { w
   return !!prev && typing && next.w === prev.w && next.h < prev.h;
 }
 
+/** No celular (`fluid`), o palco acompanha o encolhimento causado pelo teclado para que modais caibam acima dele. */
+export function shouldKeepStageForKeyboard(
+  prev: { w: number; h: number } | null,
+  next: { w: number; h: number },
+  typing: boolean,
+  desktop: boolean,
+  fluid: boolean,
+): boolean {
+  return !desktop && !fluid && keepForKeyboard(prev, next, typing);
+}
+
 /** Faixa reservada no alto do player em pé (relógio e aviso); o mesmo valor está em `mobile.css`. */
 export const PORTRAIT_VIDEO_TOP = 40;
 
