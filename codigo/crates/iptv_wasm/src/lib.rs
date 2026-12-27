@@ -223,8 +223,12 @@ impl Engine {
     pub fn player_error_kind(&self, message: &str, played: bool) -> String { iptv_core::retry::player_error_kind(message, played).to_owned() }
     /// Indica se o código de erro permite reconexão automática.
     pub fn retryable_player_error(&self, kind: &str) -> bool { iptv_core::retry::retryable_player_error(kind) }
-    /// Decide se há contexto e erro adequados para reconectar.
-    pub fn can_reconnect(&self, has_open: bool, played: bool, has_id: bool, kind: &str) -> bool { iptv_core::retry::can_reconnect(has_open, played, has_id, kind) }
+    /// Classe de uma falha de reprodução: rede, recusa ou permanente.
+    pub fn playback_error_class(&self, kind: &str, cause: &str) -> String { iptv_core::retry::playback_error_class(kind, cause).to_owned() }
+    /// Espera antes da próxima tentativa automática de recuperar a reprodução.
+    pub fn playback_recovery_delay(&self, class: &str, played: bool, attempt: u32, elapsed_ms: f64) -> Option<u32> {
+        iptv_core::retry::playback_recovery_delay(class, played, attempt, elapsed_ms)
+    }
     /// Conta as conexões além da sessão atual quando ela está incluída.
     pub fn other_connections(&self, active: f64, includes_self: bool) -> f64 { iptv_core::retry::other_connections(active, includes_self) }
     /// Indica se a medição de conexões tem até cinco minutos.
@@ -1443,6 +1447,12 @@ impl Engine {
             .set_progress(id, pos as i64, dur as i64, now as i64);
     }
 
+    pub fn set_tracked_ids(&mut self, json: &str) { self.inner.set_tracked_ids(json); }
+    pub fn take_rebound_ids(&mut self) -> String { self.inner.take_rebound_ids() }
+    pub fn pending_episode_series(&self) -> String { self.inner.pending_episode_series() }
+    pub fn drop_rebinding_aids(&mut self) { self.inner.drop_rebinding_aids(); }
+    pub fn history_series(&self) -> String { self.inner.history_series() }
+    pub fn remember_identities(&mut self) -> bool { self.inner.remember_identities() }
     pub fn remove_progress(&mut self, id: &str) { self.inner.remove_progress(id); }
     pub fn restore_progress(&mut self, id: &str, pos: f64, dur: f64, at: f64) { self.inner.restore_progress(id, pos as i64, dur as i64, at as i64); }
     pub fn restore_recommendation_history(&mut self, id: &str, pos: f64, dur: f64, at: f64) { self.inner.restore_recommendation_history(id, pos as i64, dur as i64, at as i64); }

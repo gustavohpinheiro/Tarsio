@@ -65,6 +65,7 @@ export class GuideScreen extends MainScreen {
   private scheduleWrap: HTMLElement;
   private topicWrap: HTMLElement;
   private tabsBar: HTMLElement;
+  private navBar: HTMLElement | null = null;
   private modBar: HTMLElement;
   private empty: HTMLElement;
   private topicEmpty: HTMLElement;
@@ -151,8 +152,27 @@ export class GuideScreen extends MainScreen {
     this.scheduleWrap = h('div', { class: 'guide' }, this.head, this.view.el);
     this.topicWrap = h('div', { class: 'guide-topics' }, this.topicEmpty, this.topicView.el);
 
+    let topBar: HTMLElement = this.tabsBar;
+    if (isDesktopUi()) {
+      const prevBtn = h('span', { class: 'chip', text: '‹ −1 h', attrs: { title: '−1 h' } });
+      const nowBtn = h('span', { class: 'chip', text: tr('live.now') });
+      const nextBtn = h('span', { class: 'chip', text: '+1 h ›', attrs: { title: '+1 h' } });
+      prevBtn.addEventListener('click', () => this.shiftWindow(-3600));
+      nowBtn.addEventListener('click', () => this.shiftWindow(null));
+      nextBtn.addEventListener('click', () => this.shiftWindow(3600));
+      this.navBar = h('div', { class: 'guide-nav' }, prevBtn, nowBtn, nextBtn);
+      topBar = h('div', { class: 'guide-top' }, this.tabsBar, this.navBar);
+      this.scheduleWrap.addEventListener('wheel', (e) => {
+        if (!e.shiftKey && Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+        const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+        if (!delta) return;
+        e.preventDefault();
+        this.shiftWindow(delta > 0 ? 3600 : -3600);
+      }, { passive: false });
+    }
+
     this.content.appendChild(h('h1', { text: tr('guide.title') }));
-    this.content.appendChild(this.tabsBar);
+    this.content.appendChild(topBar);
     this.content.appendChild(this.modBar);
     this.content.appendChild(this.empty);
     this.content.appendChild(this.scheduleWrap);
@@ -283,6 +303,7 @@ export class GuideScreen extends MainScreen {
     });
 
     clear(this.modBar);
+    if (this.navBar) this.navBar.style.display = this.mode === 'schedule' ? 'flex' : 'none';
     if (this.mode === 'sports' && this.availModalities.length > 0) {
       this.modBar.style.display = 'flex';
       const mods: { id: string | null; label: string }[] = [
@@ -327,6 +348,20 @@ export class GuideScreen extends MainScreen {
 
   private get ppm(): number {
     return this.slotsW / this.windowMin;
+  }
+
+  private shiftWindow(deltaSec: number | null): void {
+    const now = this.ctx.nowSec();
+    if (deltaSec === null) {
+      this.winStart = alignWindow(now);
+      this.cursor = now;
+    } else {
+      this.winStart += deltaSec;
+      const winEnd = this.winStart + WINDOW_MIN * 60 - 1;
+      if (this.cursor < this.winStart || this.cursor > winEnd) this.cursor = this.winStart + 1800;
+    }
+    this.drawHead();
+    this.view.refreshVisible();
   }
 
   private fitTimeline(): void {
@@ -396,6 +431,7 @@ export class GuideScreen extends MainScreen {
       );
       s.style.left = `${lay.left}px`;
       s.style.width = `${lay.width}px`;
+      if (isDesktopUi()) s.addEventListener('click', () => { this.cursor = Math.max(this.winStart, p.s); });
       slots.appendChild(s);
     }
     // um trecho por canal: assim a linha passa sob o texto e acaba no último canal

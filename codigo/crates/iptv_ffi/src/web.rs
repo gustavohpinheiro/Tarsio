@@ -2267,6 +2267,18 @@ impl Engine {
                 undef()
             }
 
+            "set_tracked_ids" => {
+                let tracked: Vec<(String, String, u32, u32)> = serde_json::from_str(&arg_str(a, 0)).map_err(|e| e.to_string())?;
+                let ids: Vec<String> = tracked.into_iter().map(|item| item.0).collect();
+                self.rt.write(|st| st.set_tracked_ids(&ids)).map_err(|e| e.to_string())?;
+                undef()
+            }
+            "take_rebound_ids" => s(self.rt.read(|st| st.pending_rebound_ids()).map_err(|e| e.to_string())?),
+            "ack_rebound_ids" => {
+                self.rt.write(|st| st.ack_rebound_ids(&arg_str(a, 0))).map_err(|e| e.to_string())?;
+                undef()
+            }
+
             // ---- EPG
             "now_next" => {
                 let ids = self.web_open_channel_ids(serde_json::from_str(&arg_str(a, 0)).unwrap_or_default());
@@ -2303,7 +2315,8 @@ impl Engine {
             "playback_retry_count" => n(f64::from(self.playback_retry_count())),
             "player_error_kind" => s(self.player_error_kind(arg_str(a, 0), arg_bool(a, 1))),
             "retryable_player_error" => b(self.retryable_player_error(arg_str(a, 0))),
-            "can_reconnect" => b(self.can_reconnect(arg_bool(a, 0), arg_bool(a, 1), arg_bool(a, 2), arg_str(a, 3))),
+            "playback_error_class" => s(self.playback_error_class(arg_str(a, 0), arg_str(a, 1))),
+            "playback_recovery_delay" => self.playback_recovery_delay(arg_str(a, 0), arg_bool(a, 1), arg_u32(a, 2), arg_f64(a, 3)).map_or_else(undef, |d| n(f64::from(d))),
             "other_connections" => n(self.other_connections(arg_f64(a, 0), arg_bool(a, 1))),
             "fresh_connection_info" => b(self.fresh_connection_info(arg_f64(a, 0), arg_f64(a, 1))),
             "connection_warning" => b(self.connection_warning(arg_bool(a, 0), arg_f64(a, 1), arg_f64(a, 2), arg_f64(a, 3), arg_f64(a, 4))),

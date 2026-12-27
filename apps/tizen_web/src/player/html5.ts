@@ -45,9 +45,8 @@ interface MpegtsLike {
 }
 
 /** Lê só o início do stream (até 1 KB) e identifica o tipo. `null` se não der (CORS, rede). */
-async function sniffUrl(url: string): Promise<'hls' | 'ts' | 'file' | null> {
+async function sniffUrl(url: string, ctl: AbortController | null): Promise<'hls' | 'ts' | 'file' | null> {
   if (typeof fetch === 'undefined') return null;
-  const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const t = setTimeout(() => ctl?.abort(), 6000);
   try {
     const r = await fetch(url, { headers: { range: 'bytes=0-1023' }, signal: ctl?.signal });
@@ -112,6 +111,8 @@ export class Html5Adapter implements PlayerAdapter {
   private started = false;
   private rect: Rect = { x: 0, y: 0, w: 1920, h: 1080 };
   private url = '';
+  /** Tipo já identificado de endereços sem extensão: reconectar não sonda o servidor de novo. */
+  private readonly sniffed = new Map<string, 'hls' | 'ts' | 'file'>();
   private aspect: AspectMode = 'auto';
   /** Evita que erros de uma abertura antiga (já trocada) contaminem a atual. */
   private gen = 0;
@@ -178,7 +179,12 @@ export class Html5Adapter implements PlayerAdapter {
     }
   }
 
+  /** A sondagem do tipo também é uma conexão: não pode correr ao lado da seguinte. */
+  private sniffAbort: AbortController | null = null;
+
   private teardown() {
+    this.sniffAbort?.abort();
+    this.sniffAbort = null;
     this.hls?.destroy();
     this.hls = null;
     this.ts?.destroy();
@@ -234,7 +240,12 @@ export class Html5Adapter implements PlayerAdapter {
     if (type === 'unknown') {
       // sem extensão: olha o conteúdo (HLS -> MPEG-TS -> nativo)
       type = o.live ? 'ts' : 'file';
-      const sniffed = await sniffUrl(url);
+      let sniffed = this.sniffed.get(url) ?? null;
+      if (!sniffed) {
+        this.sniffAbort = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        sniffed = await sniffUrl(url, this.sniffAbort);
+      }
+      if (sniffed) this.sniffed.set(url, sniffed);
       if (gen !== this.gen) return;
       if (sniffed) type = sniffed;
     }
@@ -284,7 +295,12 @@ export class Html5Adapter implements PlayerAdapter {
         v = this.gateAudio(true);
         const p = M.createPlayer({ type: 'mpegts', isLive: o.live, url }, { enableWorker: false, liveBufferLatencyChasing: o.live });
         this.ts = p;
-        p.on('error', (...a: unknown[]) => { if (gen === this.gen) this.fail(String(a[1] ?? 'erro MPEG-TS')); });
+        p.on('error', (...a: unknown[]) => {
+          if (gen !== this.gen) return;
+          // o código HTTP distingue um canal removido de uma queda
+          const code = (a[2] as { code?: number } | undefined)?.code;
+          this.fail(String(a[1] ?? 'erro MPEG-TS') + (code && code >= 400 ? ` HTTP ${code}` : ''));
+        });
         p.attachMediaElement(v);
         p.load();
         if (o.canStart && !o.canStart()) { this.stop(); return; }

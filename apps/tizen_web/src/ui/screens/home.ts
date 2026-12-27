@@ -19,6 +19,7 @@ import { appendCover } from '../cover';
 import { releaseImages } from '../img';
 import { loadingIndicator } from '../loading';
 import { DESKTOP_CAPTION_H } from '../virtual';
+import { isDesktopUi } from '../desktopmode';
 import { isFluidUi, isMobileUi, isTouchUi } from '../touch';
 import { dragScroll } from '../drag';
 import { HRail } from '../rail';
@@ -249,11 +250,14 @@ export class HomeScreen extends MainScreen {
     }
 
     const fetched = this.ctx.store.load<Record<string, number>>('fetched', {});
+    const syncText = formatHomeSync(snap.sources, fetched, getLang());
     const summaryBar = h(
       'div',
       { class: 'home-summary' },
       h('span', { class: 'home-counts', text: this.ctx.isBootLoading?.() ? '' : tr('home.counts', { live: snap.counts.live, vod: snap.counts.vod, series: snap.counts.series }) }),
-      h('span', { class: 'home-sync muted ell', text: '⟳  ' + formatHomeSync(snap.sources, fetched, getLang()) }),
+      isDesktopUi()
+        ? h('span', { class: 'home-sync muted ell' }, h('span', { class: 'home-sync-icon', html: ICONS.retry, attrs: { 'aria-hidden': 'true' } }), syncText)
+        : h('span', { class: 'home-sync muted ell', text: '⟳  ' + syncText }),
     );
     this.content.classList.add('home-has-summary');
     this.heroBg = h('div', { class: 'hero-bg' });
@@ -545,7 +549,8 @@ export class HomeScreen extends MainScreen {
       this.heroMeta.appendChild(h('span', { class: 'hero-rating' }, h('b', { class: 'imdb-star', html: ICONS.star }), ` ${it.rating}`));
     }
     this.heroPlot.textContent = it.plot;
-    appendCover(this.heroBg, this.ctx.isLight() ? '' : it.art, 360, 300, 'hero-photo', it.kind === 'live' ? 'live' : it.kind === 'series' ? 'series' : 'vod');
+    const desktop = isDesktopUi();
+    appendCover(this.heroBg, this.ctx.isLight() ? '' : it.art, desktop ? 960 : 360, desktop ? 540 : 300, 'hero-photo', it.kind === 'live' ? 'live' : it.kind === 'series' ? 'series' : 'vod');
   }
 
   private activate(): void {

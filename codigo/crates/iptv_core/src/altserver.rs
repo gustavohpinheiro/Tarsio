@@ -158,6 +158,18 @@ pub fn apply_alt_server_or_same(url: &str, alt: Option<&str>) -> String {
     }
 }
 
+/// Servidor e usuário de uma fonte: se mudarem, o alternativo guardado era de outra conta.
+pub fn owner(url: &str, username: Option<&str>) -> String {
+    let Ok(u) = url::Url::parse(url.trim()) else { return url.to_string() };
+    let user = username
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .or_else(|| Some(u.username().to_string()).filter(|name| !name.is_empty()))
+        .or_else(|| u.query_pairs().find(|(k, _)| k.eq_ignore_ascii_case("username") || k.eq_ignore_ascii_case("user")).map(|(_, v)| v.into_owned()))
+        .unwrap_or_default();
+    format!("{}\n{user}", u.origin().ascii_serialization())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

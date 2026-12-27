@@ -1113,3 +1113,29 @@ fn abertura_limpa_dados_do_tmdb_vencidos_ou_no_futuro_uma_vez_por_dia() {
     assert!(present(&rt, "velho2"), "a limpeza roda no máximo uma vez por dia");
     assert_eq!(rt.read(|st| st.get_setting("tmdb_purge_at").unwrap()), Some(stamp));
 }
+
+#[test]
+fn trocar_o_servidor_ou_o_usuario_apaga_o_alternativo() {
+    let srv = serve(|_| (200, M3U.to_string()));
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    let first = m3u_source("s1", &format!("{}/get.php?username=ana&password=1", srv.base));
+    rt.dispatch(Action::AddSource(first.clone()));
+    idle(&rt);
+    rt.set_alt_server("s1", Some("espelho.invalid:8080")).unwrap();
+
+    // só o nome e a senha mudaram: é o mesmo servidor e a mesma conta
+    rt.dispatch(Action::AddSource(Source { name: "Sala".into(), url: format!("{}/get.php?username=ana&password=2", srv.base), ..first.clone() }));
+    idle(&rt);
+    assert_eq!(rt.alt_server("s1").as_deref(), Some("espelho.invalid:8080"));
+
+    rt.dispatch(Action::AddSource(Source { url: format!("{}/get.php?username=bia&password=2", srv.base), ..first.clone() }));
+    idle(&rt);
+    assert!(rt.alt_server("s1").is_none(), "outro usuário");
+
+    rt.set_alt_server("s1", Some("espelho.invalid:8080")).unwrap();
+    let other = serve(|_| (200, M3U.to_string()));
+    rt.dispatch(Action::AddSource(Source { url: format!("{}/get.php?username=bia&password=2", other.base), ..first }));
+    assert!(rt.alt_server("s1").is_none(), "outro servidor");
+    idle(&rt);
+}

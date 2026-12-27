@@ -7,6 +7,7 @@ import type { LogicalKey } from '../input/keys';
 import { isDigit } from '../input/keys';
 import { focusForTyping } from '../input/dictation';
 import { h } from './dom';
+import { isDesktopUi } from './desktopmode';
 import { tr } from './strings';
 import { avatarImage, moveAvatarFocus, type Avatar } from './avatar';
 
@@ -29,6 +30,7 @@ export interface ModalBase {
   el: HTMLElement;
   onRawKey?(e: KeyboardEvent): boolean;
   close?: () => void;
+  cancel?: () => void;
 }
 
 export class ModalHost {
@@ -62,8 +64,29 @@ export class ModalHost {
     this.bg = null;
     const top = this.stack[this.stack.length - 1];
     if (!top) return;
+    if (isDesktopUi()) {
+      top.el.setAttribute('role', 'dialog');
+      top.el.setAttribute('aria-modal', 'true');
+    }
     this.bg = h('div', { class: 'modal-bg' }, top.el);
+    // Só diálogos de escolha fecham ao clicar fora; formulário não, para não perder o que foi digitado.
+    if (isDesktopUi() && top.cancel) {
+      let pressed = false;
+      this.bg.addEventListener('mousedown', (e) => { pressed = e.target === this.bg; });
+      this.bg.addEventListener('click', (e) => { if (pressed && e.target === this.bg) top.cancel?.(); });
+    }
     this.root.appendChild(this.bg);
+  }
+
+  private desktopHead(title: string, onClose: () => void): HTMLElement {
+    if (!isDesktopUi()) return h('h2', { text: title });
+    const close = h('button', {
+      class: 'modal-close',
+      text: '×',
+      attrs: { type: 'button', 'aria-label': tr('common.cancel'), title: tr('common.cancel') },
+    });
+    close.addEventListener('click', () => onClose());
+    return h('div', { class: 'modal-head' }, h('h2', { text: title }), close);
   }
 
   /** Encaminha a tecla ao modal do topo. Sempre consome quando há modal aberto. */
@@ -119,11 +142,12 @@ export class ModalHost {
   }
 
   /** Lista de opções (OK escolhe; clique também). */
-  choose<T>(title: string, options: { label: string; value: T; selected?: boolean; avatar?: Avatar | null; disabled?: boolean }[], onPick: (v: T) => void, onCancel?: () => void): void {
+  choose<T>(title: string, options: { label: string; value: T; selected?: boolean; avatar?: Avatar | null; disabled?: boolean; danger?: boolean; divider?: boolean }[], onPick: (v: T) => void, onCancel?: () => void): void {
     let idx = Math.max(0, options.findIndex((o) => o.selected));
     const list = h('div', { class: 'choose-list' });
     const rows = options.map((o, i) => {
-      const r = h('div', { class: 'setting focusable', text: (o.selected ? '● ' : '') + o.label });
+      if (o.divider && isDesktopUi()) list.appendChild(h('div', { class: 'choose-divider' }));
+      const r = h('div', { class: 'setting focusable' + (o.danger ? ' choose-danger' : ''), text: (o.selected ? '● ' : '') + o.label });
       if (o.disabled) { r.setAttribute('aria-disabled', 'true'); r.style.opacity = '0.5'; }
       if (o.avatar) r.insertBefore(avatarImage(o.avatar), r.firstChild);
       r.addEventListener('mouseenter', () => {
@@ -149,13 +173,18 @@ export class ModalHost {
       this.closeTop();
       onPick(options[idx].value);
     };
+    const cancel = () => {
+      this.closeTop();
+      onCancel?.();
+    };
     list.addEventListener('wheel', (e) => {
       e.preventDefault();
       list.scrollTop += (e as WheelEvent).deltaY;
     });
     paint();
     this.show({
-      el: h('div', { class: 'modal' }, h('h2', { text: title }), list),
+      el: h('div', { class: 'modal' }, this.desktopHead(title, cancel), list),
+      cancel,
       onKey: (k) => {
         if (k === 'up') idx = Math.max(0, idx - 1);
         else if (k === 'down') idx = Math.min(options.length - 1, idx + 1);
@@ -163,8 +192,7 @@ export class ModalHost {
           pick();
           return true;
         } else if (k === 'back') {
-          this.closeTop();
-          onCancel?.();
+          cancel();
           return true;
         }
         paint();
@@ -186,7 +214,7 @@ export class ModalHost {
       cells.push(cell); grid.appendChild(cell);
     }
     paint();
-    this.show({ el: h('div', { class: 'modal' }, h('h2', { text: tr('avatar.choose') }), grid), onKey: k => {
+    this.show({ el: h('div', { class: 'modal' }, this.desktopHead(tr('avatar.choose'), () => this.closeTop()), grid), onKey: k => {
       if (k === 'ok') { pick(); return true; }
       else if (k === 'back') { this.closeTop(); return true; }
       idx = moveAvatarFocus(idx, k);
@@ -419,10 +447,15 @@ export class ModalHost {
       button.addEventListener('mouseenter', () => { idx = i; paint(); });
       button.addEventListener('click', () => { idx = i; press(keys[i]); paint(); });
     });
-    const el = h('div', { class: 'modal pin-modal' }, h('h2', { text: title }), box, msg, h('div', { class: 'numpad' }, ...buttons), h('div', { class: 'hint', text: tr('pin.hint') }));
+    const cancel = () => {
+      this.closeTop();
+      onCancel?.();
+    };
+    const el = h('div', { class: 'modal pin-modal' }, this.desktopHead(title, cancel), box, msg, h('div', { class: 'numpad' }, ...buttons), h('div', { class: 'hint', text: tr('pin.hint') }));
     paint();
     this.show({
       el,
+      cancel,
       // o OK que abriu o diálogo, ainda segurado, não pode digitar
       onRawKey: (e) => e.repeat && e.keyCode === 13,
       onKey: (k) => {

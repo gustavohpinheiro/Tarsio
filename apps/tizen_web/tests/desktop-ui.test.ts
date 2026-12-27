@@ -4,10 +4,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { FULLSCREEN } from '../src/player/adapter';
-import { DESKTOP_STRINGS, releaseAfterUse } from '../src/ui/desktop';
+import { DESKTOP_STRINGS, isTabStop, releaseAfterUse } from '../src/ui/desktop';
 import { ignoreCarriedClicks, isDesktopUi, shellCall } from '../src/ui/desktopmode';
+import { GuideScreen } from '../src/ui/screens/guide';
 import { LiveScreen } from '../src/ui/screens/live';
 import { applyStage } from '../src/ui/layout';
+import { ModalHost } from '../src/ui/modal';
 import { overrideStrings, setLang, tr } from '../src/ui/strings';
 import { fitGrid } from '../src/ui/virtual';
 
@@ -115,12 +117,129 @@ describe('interface de computador', () => {
     expect(screen.schedulePreview).toHaveBeenCalledTimes(3);
   });
 
+  it('a prévia no computador mantém fundo opaco quando o vídeo não está tocando', () => {
+    computer();
+    const classes = new Set(['preview']);
+    const placeholder = { textContent: '' };
+    const screen = {
+      focused: () => ({ id: 'c1' }),
+      previewBox: {
+        classList: { toggle: (name: string, on?: boolean) => (on ? classes.add(name) : classes.delete(name)) },
+        querySelector: () => placeholder,
+      },
+      ctx: { playback: { currentId: 'c1', state: 'error' } },
+    };
+    (LiveScreen.prototype as unknown as { paintPreview(this: unknown): void }).paintPreview.call(screen);
+    expect(classes.has('preview-opaque')).toBe(true);
+    screen.ctx.playback = { currentId: 'c1', state: 'playing' };
+    (LiveScreen.prototype as unknown as { paintPreview(this: unknown): void }).paintPreview.call(screen);
+    expect(classes.has('preview-opaque')).toBe(false);
+  });
+
   it('fora do app do computador não há chamada à casca', () => {
     expect(shellCall('toggleMaximize')).toBeNull();
     const call = vi.fn(() => 'ok');
     vi.stubGlobal('window', { TarsioShell: { call } });
     expect(shellCall('minimizeWindow', 1)).toBe('ok');
     expect(call).toHaveBeenCalledWith('minimizeWindow', [1]);
+  });
+
+  it('a ordem do Tab ignora botões ocultos da barra, desabilitados e o contêiner duplicado da busca', () => {
+    vi.stubGlobal('getComputedStyle', () => ({ visibility: 'visible' }));
+    const make = (opts: { rects?: number; titlebar?: boolean; tabindex?: string; disabled?: boolean; ariaDisabled?: string; searchInput?: boolean } = {}) => ({
+      getClientRects: () => Array.from({ length: opts.rects ?? 1 }),
+      closest: (sel: string) => (sel === '.tn-titlebar' && opts.titlebar ? {} : null),
+      getAttribute: (name: string) => (name === 'tabindex' ? opts.tabindex ?? null : name === 'aria-disabled' ? opts.ariaDisabled ?? null : null),
+      tabIndex: opts.tabindex === '-1' ? -1 : 0,
+      classList: { contains: (name: string) => (name === 'disabled' && !!opts.disabled) || (name === 'search-field' && !!opts.searchInput) },
+      querySelector: (sel: string) => (sel === '.sf-input' && opts.searchInput ? {} : null),
+    }) as unknown as HTMLElement;
+
+    expect(isTabStop(make())).toBe(true);
+    expect(isTabStop(make({ rects: 0 }))).toBe(false);
+    expect(isTabStop(make({ titlebar: true }))).toBe(false);
+    expect(isTabStop(make({ tabindex: '-1' }))).toBe(false);
+    expect(isTabStop(make({ disabled: true }))).toBe(false);
+    expect(isTabStop(make({ ariaDisabled: 'true' }))).toBe(false);
+    expect(isTabStop(make({ searchInput: true }))).toBe(false);
+  });
+
+  it('diálogos no computador oferecem botão de fechar e saída pelo fundo', () => {
+    computer();
+    const listeners: Record<string, ((e?: any) => void)[]> = {};
+    const makeEl = (tag: string, props: any = {}, ...children: any[]) => {
+      const node: any = {
+        tagName: tag.toUpperCase(),
+        textContent: props.text ?? '',
+        children: children.filter(Boolean),
+        style: {},
+        attrs: props.attrs ?? {},
+        className: props.class ?? '',
+        classList: { toggle() {} },
+        setAttribute(k: string, v: string) { this.attrs[k] = v; },
+        addEventListener(type: string, fn: (e?: any) => void) { (listeners[type] ??= []).push(fn); },
+        insertBefore(child: any) { this.children.unshift(child); },
+        appendChild(child: any) { this.children.push(child); },
+        remove() {},
+      };
+      return node;
+    };
+    const root = makeEl('div');
+    const host = new ModalHost(root as unknown as HTMLElement);
+    const origCreate = globalThis.document;
+    vi.stubGlobal('document', {
+      ...origCreate,
+      createElement: (tag: string) => makeEl(tag),
+      createTextNode: (text: string) => ({ textContent: text }),
+    });
+    const cancel = vi.fn();
+    host.choose('Opções', [{ label: 'A', value: 'a' }, { label: 'Remover', value: 'r', danger: true, divider: true }], () => {}, cancel);
+    expect(host.open).toBe(true);
+    const bg = root.children[0];
+    expect(bg.children[0].attrs.role).toBe('dialog');
+    const last = (type: string) => (listeners[type] ?? [])[(listeners[type] ?? []).length - 1];
+    // seleção iniciada dentro e solta fora chega como clique no fundo: não fecha
+    last('mousedown')({ target: bg.children[0] });
+    last('click')({ target: bg });
+    expect(host.open).toBe(true);
+    // clique fora fecha
+    last('mousedown')({ target: bg });
+    last('click')({ target: bg });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(host.open).toBe(false);
+    // diálogo sem saída por escolha (formulário) não fecha pelo fundo
+    const pressHandlers = listeners.mousedown.length;
+    host.show({ el: makeEl('div') as unknown as HTMLElement, onKey: () => true });
+    expect(listeners.mousedown.length).toBe(pressHandlers);
+    expect(host.open).toBe(true);
+  });
+
+  it('o guia no computador permite avançar, voltar e centralizar a janela de horário', () => {
+    const drawHead = vi.fn();
+    const refreshVisible = vi.fn();
+    const screen = {
+      winStart: 3600,
+      cursor: 4000,
+      ctx: { nowSec: () => 5400 },
+      drawHead,
+      view: { refreshVisible },
+    };
+    const shift = (GuideScreen.prototype as unknown as { shiftWindow(d: number | null): void }).shiftWindow;
+    shift.call(screen, 3600);
+    expect(screen.winStart).toBe(7200);
+    expect(screen.cursor).toBe(9000);
+    shift.call(screen, null);
+    expect(screen.winStart).toBe(3600);
+    expect(screen.cursor).toBe(5400);
+    expect(drawHead).toHaveBeenCalledTimes(2);
+    expect(refreshVisible).toHaveBeenCalledTimes(2);
+  });
+
+  it('os textos de computador não expõem avisos de TV nem sufixo (dev)', () => {
+    overrideStrings(DESKTOP_STRINGS);
+    setLang('pt-BR');
+    expect(tr('set.add_m3u_file')).not.toContain('(dev)');
+    expect(tr('set.dns_tv_help1')).not.toContain('Samsung');
   });
 });
 

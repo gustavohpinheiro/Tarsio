@@ -433,7 +433,8 @@ export interface EngineApi {
   remember_live_format(formats: string, id: string, format: string, account: string): string;
   player_error_kind(message: string, played: boolean): string;
   retryable_player_error(kind: string): boolean;
-  can_reconnect(hasOpen: boolean, played: boolean, hasId: boolean, kind: string): boolean;
+  playback_error_class(kind: string, cause: string): string;
+  playback_recovery_delay(errorClass: string, played: boolean, attempt: number, elapsedMs: number): number | undefined;
   other_connections(active: number, includesSelf: boolean): number;
   fresh_connection_info(checkedAt: number, now: number): boolean;
   connection_warning(shown: boolean, max: number, active: number, checkedAt: number, now: number): boolean;
@@ -800,6 +801,13 @@ export interface EngineApi {
   account_tv_bind_device?(envelopeJson: string, dekB64: string, deviceId: string, deviceName: string, nowSecs: number, pin?: string): string;
   account_tv_seal_drawer?(dekB64: string, drawerId: string, deviceName: string, logicalClock: number, updatedAt: number, playerPrefsJson: string, secretsJson: string, pin?: string): string;
   account_tv_preview_drawer?(dekB64: string, drawerId: string, blobB64: string, pin?: string): string;
+  set_tracked_ids?(json: string): void;
+  drop_rebinding_aids?(): void;
+  history_series?(): string;
+  remember_identities?(): boolean;
+  ack_rebound_ids?(json: string): void;
+  take_rebound_ids?(): string;
+  pending_episode_series?(): string;
   account_tv_apply_drawer?(dekB64: string, drawerId: string, blobB64: string, pin?: string, deletions?: string): string;
   account_deletions_published?(): void;
   account_deletions_bind?(owner: string): void;

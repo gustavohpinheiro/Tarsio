@@ -73,15 +73,16 @@ it('sem prévia (modo economia), sair da tela cheia para o Ao vivo fecha o víde
   } finally { setEconomy(false); }
 });
 
-it('expira prévia sem resposta e tenta novamente em tela cheia', () => {
+it('expira prévia sem resposta, insiste pouco e tenta novamente em tela cheia', () => {
   vi.useFakeTimers();
   try {
     const api = { open: vi.fn(), close: vi.fn(), stop: vi.fn(), play: vi.fn(), setStreamingProperty: vi.fn(), setBufferingParam: vi.fn(), setListener: vi.fn(), setDisplayRect: vi.fn(), setDisplayMethod: vi.fn(), prepareAsync: vi.fn(), getTotalTrackInfo: () => [] } as unknown as AvPlayApi;
     const req = { url: 'http://example.invalid/a', headers: {} };
-    const deps = { adapter: new AvPlayAdapter(api, videoCore), core: { raw: {}, playbackRequest: () => req, snapshot: () => ({ session: { channel: { id: 'a', name: 'A', live: true } }, settings: { buffer_ms: 1000 } }) }, net: { playbackUrl: (url: string) => url }, toScreen: (r: unknown) => r, nowSec: () => 0, resume: { setLastLive: vi.fn() }, altServers: () => ({ servers: {}, hosts: {} }) } as unknown as PlaybackDeps;
+    const deps = { adapter: new AvPlayAdapter(api, videoCore), core: { raw: { player_error_kind: videoCore.player_error_kind.bind(videoCore), playback_error_class: videoCore.playback_error_class.bind(videoCore), playback_recovery_delay: videoCore.playback_recovery_delay.bind(videoCore) }, playbackRequest: () => req, snapshot: () => ({ session: { channel: { id: 'a', name: 'A', live: true } }, settings: { buffer_ms: 1000 } }) }, net: { playbackUrl: (url: string) => url }, toScreen: (r: unknown) => r, nowSec: () => 0, resume: { setLastLive: vi.fn() }, altServers: () => ({ servers: {}, hosts: {} }) } as unknown as PlaybackDeps;
     const p = new PlaybackController(deps); p.preview('a', { x: 0, y: 0, w: 300, h: 200 });
-    vi.advanceTimersByTime(15_000); expect(p.state).toBe('error');
-    p.play(1, req.url, {}, 'a'); expect(api.open).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(15_000); expect(p.state).toBe('loading');
+    vi.advanceTimersByTime(3000 + 15_000 + 10_000 + 15_000); expect(p.state).toBe('error'); expect(api.open).toHaveBeenCalledTimes(3);
+    p.play(1, req.url, {}, 'a'); expect(api.open).toHaveBeenCalledTimes(4);
     p.stopAll();
   } finally { vi.useRealTimers(); }
 });
@@ -126,7 +127,7 @@ function setup() {
   const adapter = { position: () => 100000, duration: () => 1000000, seekTo, selectTrack };
   let hasNext = false;
   const nextEpisodeOf = vi.fn(async () => hasNext ? { id: 'next' } : null);
-  const playback = { live: false, state: 'playing', reconnecting: 0, currentId: 'id', adapter, tracks: () => tracks, stepEpisodeCached: (id: string, dir: 1 | -1) => { const ids = ['ep:series:1', 'ep:series:2', 'ep:series:3']; const j = ids.indexOf(id) + dir; return j < 0 ? { item: null, edge: 'first' } : j >= ids.length ? { item: null, edge: 'last' } : { item: { id: ids[j] }, edge: null }; }, nextEpisodeCached: () => hasNext ? { id: 'next' } : null, providerBusy: () => ['playing', 'paused', 'buffering', 'loading'].includes(playback.state), nextEpisodeOf: nextEpisodeOf, onChange: () => () => {}, onFinished: () => () => {}, videoFilters: () => ['normal'], videoFilter: 'normal', togglePause: vi.fn(), seekBy, saveProgress: vi.fn(), stopAll: vi.fn() };
+  const playback = { position: () => adapter.position(), live: false, state: 'playing', reconnecting: 0, currentId: 'id', adapter, seekTo, tracks: () => tracks, stepEpisodeCached: (id: string, dir: 1 | -1) => { const ids = ['ep:series:1', 'ep:series:2', 'ep:series:3']; const j = ids.indexOf(id) + dir; return j < 0 ? { item: null, edge: 'first' } : j >= ids.length ? { item: null, edge: 'last' } : { item: { id: ids[j] }, edge: null }; }, nextEpisodeCached: () => hasNext ? { id: 'next' } : null, providerBusy: () => ['playing', 'paused', 'buffering', 'loading'].includes(playback.state), nextEpisodeOf: nextEpisodeOf, onChange: () => () => {}, onFinished: () => () => {}, videoFilters: () => ['normal'], videoFilter: 'normal', togglePause: vi.fn(), seekBy, saveProgress: vi.fn(), stopAll: vi.fn() };
   const ctx = { playback, modal, dispatch, core: { raw: seekEngine, item: (id: string) => id === 'series' ? {} : null }, playItem: vi.fn(), prefs: () => prefs, savePrefs, snap: () => ({ session: { channel: { id: 'id', name: 'Filme', live: false, catchup_days: 0 } } }), nowSec: () => 0, resume: { get: () => undefined }, toast: vi.fn() } as unknown as Ctx;
   const screen = new PlayerScreen(ctx); screen.onShow();
   const key = (k: Parameters<PlayerScreen['onKey']>[0]) => { if (modal.open) { screen.modalKey(); modal.onKey(k); } else screen.onKey(k); };
@@ -416,25 +417,26 @@ describe('reconexão com adaptador falso', () => {
     let calls = 0; const saved = vi.fn();
     const adapter = { name: 'fake', on: (key: string, cb: (...args: any[]) => void) => { events[key] = cb; }, setAspect: vi.fn(), setRect: vi.fn(), position: () => 0, duration: () => 0, stop: vi.fn(),
       open: vi.fn(async () => { calls++; if (calls > 1 && calls <= fails + 1) { events.error('network'); throw new Error('network'); } events.state('playing'); }) };
-    const core = { raw: { playback_retry_delay: videoCore.playback_retry_delay.bind(videoCore), playback_retry_count: videoCore.playback_retry_count.bind(videoCore), can_reconnect: videoCore.can_reconnect.bind(videoCore), player_error_kind: videoCore.player_error_kind.bind(videoCore), retryable_player_error: videoCore.retryable_player_error.bind(videoCore), alternate_live_format: videoCore.alternate_live_format.bind(videoCore), xtream_live_format: (url: string, format: string) => xtream ? url.replace(/\.(ts|m3u8)$/, format === 'hls' ? '.m3u8' : '.ts') : undefined }, snapshot: () => ({ session: { channel: { id: 's:1', name: 'Canal', live: true } }, settings: { buffer_ms: 2500, audio_passthrough: false } }) };
+    const core = { raw: { playback_recovery_delay: videoCore.playback_recovery_delay.bind(videoCore), playback_error_class: videoCore.playback_error_class.bind(videoCore), player_error_kind: videoCore.player_error_kind.bind(videoCore), retryable_player_error: videoCore.retryable_player_error.bind(videoCore), alternate_live_format: videoCore.alternate_live_format.bind(videoCore), xtream_live_format: (url: string, format: string) => xtream ? url.replace(/\.(ts|m3u8)$/, format === 'hls' ? '.m3u8' : '.ts') : undefined }, snapshot: () => ({ session: { channel: { id: 's:1', name: 'Canal', live: true } }, settings: { buffer_ms: 2500, audio_passthrough: false } }) };
     const deps = { adapter, core, net: { playbackUrl: (url: string) => url }, toScreen: (r: unknown) => r, nowSec: () => 0, resume: { setLastLive: vi.fn() }, altServers: () => ({ servers: {}, hosts: {} }), formatFor: () => xtream ? 'ts' : null, onFormatWorking: saved } as unknown as PlaybackDeps;
     const p = new PlaybackController(deps); p.play(1, 'http://example.invalid/live/u/p/1.ts', {});
     return { p, adapter, events, saved };
   }
-  it('faz três tentativas em 1, 3 e 6 segundos e apresenta erro após esgotar', async () => {
+  it('espera 1, 3, 6 e 10 segundos entre as tentativas depois de uma queda', async () => {
     const t = player(3); t.events.error('network');
     await vi.advanceTimersByTimeAsync(999); expect(t.adapter.open).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1); expect(t.adapter.open).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(3000); expect(t.adapter.open).toHaveBeenCalledTimes(3);
     await vi.advanceTimersByTimeAsync(6000); expect(t.adapter.open).toHaveBeenCalledTimes(4);
-    expect(t.p.state).toBe('error'); expect(t.p.reconnecting).toBe(0); t.p.stopAll();
+    await vi.advanceTimersByTimeAsync(10_000); expect(t.adapter.open).toHaveBeenCalledTimes(5);
+    expect(t.p.state).toBe('playing'); t.p.stopAll();
   });
   it('encerra após sucesso na segunda tentativa', async () => {
     const t = player(1); t.events.error('network');
     await vi.advanceTimersByTimeAsync(1000); expect(t.p.reconnecting).toBe(2);
     await vi.advanceTimersByTimeAsync(3000); expect(t.p.state).toBe('playing'); expect(t.p.reconnecting).toBe(0); t.p.stopAll();
   });
-  it.each(['HTTP 401', 'HTTP 403', 'HTTP 404'])('não repete erro permanente %s após reprodução', async message => {
+  it.each(['HTTP 404', 'HTTP 410'])('não repete erro permanente %s após reprodução', async message => {
     const t = player(0); t.events.error(message);
     await vi.advanceTimersByTimeAsync(20000);
     expect(t.adapter.open).toHaveBeenCalledTimes(1);
@@ -464,21 +466,6 @@ describe('reconexão com adaptador falso', () => {
     await vi.advanceTimersByTimeAsync(1000); expect(t.p.currentFormat).toBe('hls');
     t.events.error('network'); await vi.advanceTimersByTimeAsync(1000);
     expect(t.adapter.open).toHaveBeenLastCalledWith(expect.stringMatching(/\.m3u8$/), expect.anything()); t.p.stopAll();
-  });
-  it('aguarda a rede voltar sem gastar tentativas', async () => {
-    const net = { onLine: false }; const handlers: Record<string, () => void> = {};
-    vi.stubGlobal('navigator', net); vi.stubGlobal('window', { addEventListener: (k: string, f: () => void) => { handlers[k] = f; }, removeEventListener: (k: string) => { delete handlers[k]; } });
-    const t = player(0); t.events.error('erro de mídia 4');
-    await vi.advanceTimersByTimeAsync(10000); expect(t.adapter.open).toHaveBeenCalledTimes(1); expect(t.p.reconnectTotal).toBe(0);
-    net.onLine = true; handlers.online(); await vi.advanceTimersByTimeAsync(999); expect(t.adapter.open).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1); expect(t.adapter.open).toHaveBeenCalledTimes(2); expect(t.p.state).toBe('playing'); t.p.stopAll();
-  });
-  it('aguarda se a rede cai durante a espera sem gastar tentativa', async () => {
-    const net = { onLine: true }; const handlers: Record<string, () => void> = {};
-    vi.stubGlobal('navigator', net); vi.stubGlobal('window', { addEventListener: (k: string, f: () => void) => { handlers[k] = f; }, removeEventListener: (k: string) => { delete handlers[k]; } });
-    const t = player(0); t.events.error('network'); net.onLine = false;
-    await vi.advanceTimersByTimeAsync(1000); expect(t.adapter.open).toHaveBeenCalledTimes(1); expect(t.p.reconnectTotal).toBe(0);
-    net.onLine = true; handlers.online(); await vi.advanceTimersByTimeAsync(1000); expect(t.adapter.open).toHaveBeenCalledTimes(2); t.p.stopAll();
   });
   it('troca manual cancela a tentativa agendada', async () => {
     const t = player(0, true); t.events.error('network'); t.p.reopenFormat();

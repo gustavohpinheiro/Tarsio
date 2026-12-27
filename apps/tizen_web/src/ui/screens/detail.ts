@@ -20,6 +20,7 @@ import { parseQuality } from '../../core/quality';
 import { toggleWatched } from '../watched';
 import { ratingText, votesText } from '../../core/imdb';
 import { fmtDuration, getLang, tr } from '../strings';
+import { isDesktopUi } from '../desktopmode';
 import { moveInGrid, VirtualView } from '../virtual';
 import { cardOfItem, fillCard, sizePosterCell } from '../cards';
 import { verticalElement } from '../spatial';
@@ -936,6 +937,10 @@ export class DetailScreen implements Screen {
     ev.setData(this.episodes.length, (i) => this.episodes[i]);
     ev.setFocus(Math.min(this.epFocus, Math.max(0, this.episodes.length - 1)));
     ev.setActive(this.zone === 'episodes');
+    if (isDesktopUi()) {
+      const epRowH = hasRichEps ? 84 : 44;
+      ev.el.style.height = Math.min(Math.max(160, this.episodes.length * epRowH), Math.max(240, window.innerHeight - 220)) + 'px';
+    }
     this.epView = ev;
 
     if (seasonMeta?.overview) {

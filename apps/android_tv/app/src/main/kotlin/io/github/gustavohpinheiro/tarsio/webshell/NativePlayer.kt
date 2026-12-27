@@ -4,6 +4,7 @@
 package io.github.gustavohpinheiro.tarsio.webshell
 
 import android.content.Context
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.view.SurfaceView
@@ -18,6 +19,8 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.text.CueGroup
+import androidx.media3.common.util.Util
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.effect.Presentation
@@ -25,7 +28,17 @@ import androidx.media3.effect.RgbMatrix
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.hls.playlist.DefaultHlsPlaylistParserFactory
+import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
+import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
+import androidx.media3.exoplayer.hls.playlist.HlsPlaylist
+import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParserFactory
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.ParsingLoadable
 import io.github.gustavohpinheiro.tarsio.player.AudioPlan
 import io.github.gustavohpinheiro.tarsio.player.TarsioAudioProcessor
 import io.github.gustavohpinheiro.tarsio.player.TarsioRenderersFactory
@@ -67,6 +80,8 @@ class NativePlayer(
         emitEvent(type, body)
     }
     private var player: ExoPlayer? = null
+    /** Sockets do [player] atual; fechados junto com ele, antes de qualquer outra abertura. */
+    private var connections: PlayerConnections? = null
     /** O item atual foi aberto com o processamento de vídeo (filtro de imagem) montado. */
     private var effectsOn = false
     private var filterName = ""
@@ -129,12 +144,42 @@ class NativePlayer(
         }
     }
 
-    private val listener = object : Player.Listener {
-        override fun onIsPlayingChanged(isPlaying: Boolean) {
-            // sem isto a tela apaga (ou o protetor de tela entra) no meio do vídeo
-            surface.keepScreenOn = isPlaying
-        }
+    /** A página pediu a tela acesa (espera de reconexão). */
+    private var pageHold = false
+    /** O vídeo acabou sozinho: a tela espera o próximo episódio. */
+    private var endedHold = false
+    private val dropPageHold = Runnable { pageHold = false; updateScreen() }
+    private val dropEndedHold = Runnable { endedHold = false; updateScreen() }
 
+    /** Sem isto a tela apaga (ou o protetor de tela entra) no meio do vídeo. */
+    private fun updateScreen() {
+        val p = player
+        surface.keepScreenOn = pageHold || endedHold || (p != null && keepsScreenOn(p.playWhenReady, p.playbackState))
+    }
+
+    internal fun screenFollows(playWhenReady: Boolean, playbackState: Int) {
+        val ended = playWhenReady && playbackState == Player.STATE_ENDED
+        main.removeCallbacks(dropEndedHold)
+        if (ended) main.postDelayed(dropEndedHold, BETWEEN_ITEMS_MS)
+        endedHold = ended
+        updateScreen()
+    }
+
+    private fun holdForPage(on: Boolean) {
+        if (!on) main.removeCallbacks(dropPageHold)
+        // o prazo conta do primeiro pedido: um fluxo morto não segura a tela para sempre
+        else if (!pageHold) main.postDelayed(dropPageHold, PAGE_HOLD_MAX_MS)
+        pageHold = on
+        updateScreen()
+    }
+
+    @JavascriptInterface
+    fun playerKeepAwake(on: Boolean) {
+        if (!trusted()) return
+        main.post { holdForPage(on) }
+    }
+
+    private val listener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
             val p = player ?: return
             when (playbackState) {
@@ -146,11 +191,13 @@ class NativePlayer(
                 Player.STATE_ENDED -> state("ended")
                 else -> {}
             }
+            screenFollows(p.playWhenReady, playbackState)
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             val p = player ?: return
             if (p.playbackState == Player.STATE_READY) state(if (playWhenReady) "playing" else "paused")
+            screenFollows(playWhenReady, p.playbackState)
         }
 
         override fun onRenderedFirstFrame() {
@@ -159,6 +206,7 @@ class NativePlayer(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            screenFollows(playWhenReady = false, Player.STATE_IDLE)
             // o aparelho não deu conta do filtro: a página o desliga e reabre sem ele
             if (effectsOn && (error.errorCode == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSOR_INIT_FAILED ||
                     error.errorCode == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED)
@@ -272,8 +320,9 @@ class NativePlayer(
             val ua = o.optString("userAgent", "").ifEmpty { "Tarsio/0.1" }
             val live = o.optBoolean("live", false)
             val bufMs = o.optInt("bufferMs", 0).coerceIn(0, 60_000)
-            val okHttpFactory = OkHttpDataSource.Factory(http).setUserAgent(ua)
-            val factory = DefaultMediaSourceFactory(recorder.wrapDataSourceFactory(okHttpFactory))
+            val own = PlayerConnections(http).also { connections = it }
+            val okHttpFactory = OkHttpDataSource.Factory(own).setUserAgent(ua)
+            val factory = buildMediaSourceFactory(recorder.wrapDataSourceFactory(okHttpFactory))
             val minBuf = if (live && bufMs > 0) bufMs.coerceAtLeast(1500) else DefaultLoadControl.DEFAULT_MIN_BUFFER_MS
             val load = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(minBuf, maxOf(minBuf, DefaultLoadControl.DEFAULT_MAX_BUFFER_MS), 1000, 2000)
@@ -305,6 +354,8 @@ class NativePlayer(
             p.playWhenReady = !o.optBoolean("startPaused", false)
             p.prepare()
             player = p
+            // os primeiros avisos do ExoPlayer saem antes de `player` estar atribuído
+            updateScreen()
             state("loading")
             main.postDelayed(ticker, 500)
     }
@@ -511,6 +562,9 @@ class NativePlayer(
 
     fun releaseAll() {
         recorder.stop("stopped", "app_closed")
+        main.removeCallbacks(dropEndedHold)
+        endedHold = false
+        holdForPage(false)
         release(keepFrame = false)
     }
 
@@ -530,9 +584,103 @@ class NativePlayer(
             it.removeListener(listener)
             it.release()
         }
-        surface.keepScreenOn = false
+        connections?.close()
+        connections = null
         player = null
+        updateScreen()
         effectsOn = false
         audioProcessor = null
+    }
+}
+
+/** Tocando ou enchendo o buffer para tocar: a tela fica acesa; pausado, parado ou em erro, não. */
+internal fun keepsScreenOn(playWhenReady: Boolean, playbackState: Int): Boolean =
+    playWhenReady && (playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_READY)
+
+/** Um pouco além do tempo total de tentativas de reconexão da página. */
+internal const val PAGE_HOLD_MAX_MS = 11 * 60_000L
+internal const val BETWEEN_ITEMS_MS = 60_000L
+
+/**
+ * Desliga `CAN-BLOCK-RELOAD` em playlists LL-HLS: o recarregamento bloqueante seguraria a requisição da
+ * playlist e impediria o carregamento dos segmentos sob a trava de conexão única do reprodutor.
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal class NonBlockingHlsPlaylistParserFactory(
+    private val delegate: HlsPlaylistParserFactory = DefaultHlsPlaylistParserFactory(),
+) : HlsPlaylistParserFactory {
+    override fun createPlaylistParser(): ParsingLoadable.Parser<HlsPlaylist> =
+        wrap(delegate.createPlaylistParser())
+
+    override fun createPlaylistParser(
+        multivariantPlaylist: HlsMultivariantPlaylist,
+        previousMediaPlaylist: HlsMediaPlaylist?,
+    ): ParsingLoadable.Parser<HlsPlaylist> =
+        wrap(delegate.createPlaylistParser(multivariantPlaylist, previousMediaPlaylist))
+
+    private fun wrap(inner: ParsingLoadable.Parser<HlsPlaylist>) = ParsingLoadable.Parser { uri, inputStream ->
+        val parsed = inner.parse(uri, inputStream)
+        if (parsed is HlsMediaPlaylist && parsed.serverControl.canBlockReload) {
+            val sc = parsed.serverControl
+            HlsMediaPlaylist(
+                parsed.playlistType,
+                parsed.baseUri,
+                parsed.tags,
+                parsed.startOffsetUs,
+                parsed.preciseStart,
+                parsed.startTimeUs,
+                parsed.hasDiscontinuitySequence,
+                parsed.discontinuitySequence,
+                parsed.mediaSequence,
+                parsed.version,
+                parsed.targetDurationUs,
+                parsed.partTargetDurationUs,
+                parsed.hasIndependentSegments,
+                parsed.hasEndTag,
+                parsed.hasProgramDateTime,
+                parsed.protectionSchemes,
+                parsed.segments,
+                parsed.trailingParts,
+                HlsMediaPlaylist.ServerControl(
+                    sc.skipUntilUs,
+                    sc.canSkipDateRanges,
+                    sc.holdBackUs,
+                    C.TIME_UNSET,
+                    false,
+                ),
+                parsed.renditionReports,
+            )
+        } else {
+            parsed
+        }
+    }
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun buildMediaSourceFactory(dataSourceFactory: DataSource.Factory): MediaSource.Factory {
+    val defaultFactory = DefaultMediaSourceFactory(dataSourceFactory)
+    val hlsFactory = HlsMediaSource.Factory(dataSourceFactory)
+        .setPlaylistParserFactory(NonBlockingHlsPlaylistParserFactory())
+    return object : MediaSource.Factory {
+        override fun setDrmSessionManagerProvider(drmSessionManagerProvider: DrmSessionManagerProvider): MediaSource.Factory {
+            defaultFactory.setDrmSessionManagerProvider(drmSessionManagerProvider)
+            hlsFactory.setDrmSessionManagerProvider(drmSessionManagerProvider)
+            return this
+        }
+
+        override fun setLoadErrorHandlingPolicy(loadErrorHandlingPolicy: LoadErrorHandlingPolicy): MediaSource.Factory {
+            defaultFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+            hlsFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+            return this
+        }
+
+        override fun getSupportedTypes(): IntArray = defaultFactory.supportedTypes
+
+        override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+            val local = mediaItem.localConfiguration
+            val type = Util.inferContentTypeForUriAndMimeType(local?.uri ?: Uri.EMPTY, local?.mimeType)
+            return if (type == C.CONTENT_TYPE_HLS) hlsFactory.createMediaSource(mediaItem)
+            else defaultFactory.createMediaSource(mediaItem)
+        }
     }
 }

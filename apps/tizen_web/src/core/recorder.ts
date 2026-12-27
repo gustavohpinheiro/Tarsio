@@ -1162,6 +1162,19 @@ export class RecordingController {
   }
 }
 
+/** Chave do aviso de fim de gravação. */
+export function recordingEndKey(entry: { status: string }, reason?: string): string {
+  if (reason === 'storage_full' || reason === 'storage_limit_reached') return 'rec.stopped_space';
+  if (reason === 'drm_protected') return 'rec.err_drm';
+  if (reason === 'hls_separate_audio') return 'rec.err_hls_separate_audio';
+  if (reason === 'hls_variant_changed') return 'rec.err_hls_variant_changed';
+  if (reason === 'fmp4_unsupported') return 'rec.err_fmp4';
+  if (entry.status !== 'failed' && (reason === 'interrupted' || reason === 'network_interrupted')) return 'rec.interrupted';
+  if (reason === 'scheduled_end' || entry.status === 'completed') return 'rec.completed';
+  if (entry.status === 'failed') return 'rec.failed';
+  return 'rec.stopped';
+}
+
 export function sourceIdForRecording(sources: { id: string }[], itemId: string): string {
   const ordered = [...sources].sort((a, b) => b.id.length - a.id.length);
   for (const s of ordered) {

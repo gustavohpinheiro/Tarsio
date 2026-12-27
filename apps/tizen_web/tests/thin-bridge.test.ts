@@ -36,14 +36,14 @@ const ELSEWHERE = ['subtitle_queue', 'subtitle_add', 'subtitle_text', 'device_pr
 /** Faltas aceitas. Cada grupo diz por que o usuário não fica sem resposta. */
 const ACCEPTED: Record<string, RegExp> = {
   'carga e cache do catálogo da página; no casco fino quem baixa e guarda é o nativo':
-    /^(load_(m3u|xtream|cached|series|vod)|cached_|parsed_cache_|cache_|source_diff_|abort_source_staging|trust_current_m3u|accept_m3u_shrink|xtream_(stage|trust|accept)|prepare_search|remove_source_items|counts$)/,
+    /^(load_(m3u|xtream|cached|series|vod)|cached_|parsed_cache_|cache_|source_diff_|abort_source_staging|trust_current_m3u|accept_m3u_shrink|xtream_(stage|trust|accept)|prepare_search|remove_source_items|counts$|history_series$|remember_identities$|pending_episode_series$)/,
   'importação e casamento do guia pela página; no casco fino é o nativo':
     /^(epg_(import|stream|source_page|adopt|binding_page|restore|clear_bindings|channels_for|match|memory|rematch|pruned|register|infer|dismissed|rewrite|set_source_error|topic_index)|import_xmltv)/,
   'notas e dados de capas: ainda não há no casco fino, e os ajustes dizem isso':
     /^(imdb_|tmdb_|metadata_|actor_credits_match|ratings_auto_plan)/,
   'manutenção agendada pela página, que o casco fino não roda': /^(refresh_(due|retry_due|in_window)|maintenance_notes_due)$/,
   'o nativo persiste sozinho; a página só usa estes para gravar no armazenamento dela':
-    /^(user_json|load_user_json|settings_json|sources_json)$/,
+    /^(user_json|load_user_json|settings_json|sources_json|drop_rebinding_aids)$/,
   // Limite conhecido: desfazer "não assistido" não traz a posição de volta no casco fino (depende de user_json).
   'sem efeito visível: a página tem valor de reserva': /^(recommendation_revision|xtream_preferred_format)$/,
   'gaveta da conta montada pela página, fora do casco fino': /^account_(create_bundle|unlock_|rewrap_|rotate_|seal_|open_|transfer_|send_)/,

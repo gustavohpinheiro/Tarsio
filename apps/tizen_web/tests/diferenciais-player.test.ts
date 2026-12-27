@@ -126,9 +126,8 @@ describe('2. reconexão silenciosa sem conexão paralela, TS/HLS por canal e buf
     };
     const core = {
       raw: {
-        playback_retry_delay: wasmCore.playback_retry_delay.bind(wasmCore),
-        playback_retry_count: wasmCore.playback_retry_count.bind(wasmCore),
-        can_reconnect: wasmCore.can_reconnect.bind(wasmCore),
+        playback_recovery_delay: wasmCore.playback_recovery_delay.bind(wasmCore),
+        playback_error_class: wasmCore.playback_error_class.bind(wasmCore),
         player_error_kind: wasmCore.player_error_kind.bind(wasmCore),
         retryable_player_error: wasmCore.retryable_player_error.bind(wasmCore),
         alternate_live_format: wasmCore.alternate_live_format.bind(wasmCore),
@@ -197,6 +196,7 @@ describe('3. legendas: estilo, atraso e encaminhamento do casco Android', () => 
     let pos = 1000;
     let emitSub: ((c: { text: string; startMs: number; endMs: number }) => void) | undefined;
     const playback = {
+      position() { return (this as any).adapter.position(); },
       live: false,
       state: 'playing',
       reconnecting: 0,
@@ -242,11 +242,13 @@ describe('4. pular abertura manual configurável e exportação/backup de prefer
     const seekBy = vi.fn();
     const seekTo = vi.fn();
     const playback = {
+      position() { return (this as any).adapter.position(); },
       live: false,
       state: 'playing',
       reconnecting: 0,
       currentId: 'ep:ser:1',
       adapter: { name: 'html5', position: () => 20_000, duration: () => 1_200_000, seekTo },
+      seekTo,
       tracks: () => [],
       nextEpisodeCached: () => null,
       providerBusy: () => true,
@@ -285,6 +287,7 @@ describe('4. pular abertura manual configurável e exportação/backup de prefer
     let pos = 700_000;
     let currentId = 'ep:ser:1';
     const playback = {
+      position() { return (this as any).adapter.position(); },
       live: false,
       state: 'playing',
       reconnecting: 0,
@@ -418,9 +421,8 @@ describe('5. aviso de limite de conexões e estatísticas da reprodução', () =
           diagnostic_key: wasmCore.diagnostic_key.bind(wasmCore),
           connection_limit_explains: wasmCore.connection_limit_explains.bind(wasmCore),
           alternate_live_format: wasmCore.alternate_live_format.bind(wasmCore),
-          can_reconnect: wasmCore.can_reconnect.bind(wasmCore),
-          playback_retry_delay: wasmCore.playback_retry_delay.bind(wasmCore),
-          playback_retry_count: wasmCore.playback_retry_count.bind(wasmCore),
+          playback_recovery_delay: wasmCore.playback_recovery_delay.bind(wasmCore),
+          playback_error_class: wasmCore.playback_error_class.bind(wasmCore),
           buffer_timeout_seconds: wasmCore.buffer_timeout_seconds.bind(wasmCore),
         },
         snapshot: () => ({ session: { channel: { id: 's1:v1', name: 'Filme', live: false } }, settings: { buffer_ms: 2500, audio_passthrough: false } }),
@@ -489,6 +491,7 @@ describe('5. aviso de limite de conexões e estatísticas da reprodução', () =
     const root = new FakeElement();
     const modal = new ModalHost(root as unknown as HTMLElement);
     const playback = {
+      position() { return (this as any).adapter.position(); },
       live: true,
       state: 'playing',
       reconnecting: 0,
@@ -541,6 +544,7 @@ describe('6. ergonomia do ao vivo: mini guia sobre o vídeo', () => {
       { id: 'c3', kind: 'live' as const, name: 'Canal 3', n: 3 },
     ];
     const playback = {
+      position() { return (this as any).adapter.position(); },
       live: true,
       state: 'playing',
       reconnecting: 0,

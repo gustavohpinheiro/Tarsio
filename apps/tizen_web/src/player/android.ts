@@ -42,6 +42,8 @@ export interface NativeBridge {
   playerAudio?(planJson: string): void;
   /** Troca o filtro de imagem de um vídeo já aberto com filtro (`normal` = sem efeito). Cascos antigos não têm. */
   playerFilter?(filter: string): void;
+  /** Segura a tela acordada durante a espera de reconexão. Cascos antigos não têm. */
+  playerKeepAwake?(on: boolean): void;
   /** Ponte de gravação nativa (`TeeDataSource` no player ativo ou 1 conexão OkHttp em segundo plano). */
   recStorages?(): string;
   recStartActive?(id: string, storageId: string, titleHint: string, maxWriteBytes: number, reserveBytes: number): string;
@@ -270,6 +272,10 @@ export class AndroidPlayerAdapter implements PlayerAdapter {
 
   play(): void { try { this.bridge.playerPlay(); } catch { /* ignorado */ } }
   pause(): void { try { this.bridge.playerPause(); } catch { /* ignorado */ } }
+  keepAwake(on: boolean): void {
+    try { this.bridge.playerKeepAwake?.(on); } catch { /* sem ponte */ }
+  }
+
   stop(): void { this.close(); }
   isOpened(): boolean { return this.opened; }
   suspend(): void {
