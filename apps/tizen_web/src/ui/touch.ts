@@ -26,6 +26,11 @@ function has(name: string): boolean {
 export const isTouchUi = (): boolean => has('touch');
 export const isMobileUi = (): boolean => has('mobile');
 export const isPortraitMobileUi = (): boolean => has('mobile-portrait');
+export const isTabletUi = (): boolean => {
+  if (!isTouchUi()) return false;
+  if (has('tablet') || !isMobileUi()) return true;
+  return typeof window !== 'undefined' && (window.innerWidth || 0) >= 600 && (has('mobile-portrait') || (window.innerHeight || 0) >= 600);
+};
 /** Vistas que medem o contêiner em vez de usar as medidas fixas do palco. */
 export const isFluidUi = (): boolean => isDesktopUi() || isMobileUi();
 

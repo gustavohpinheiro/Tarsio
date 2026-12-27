@@ -872,5 +872,12 @@ describe('TV preparada pelo painel', () => {
     expect(defaultDeviceName()).toBe('Phone');
     setLang('es');
     expect(defaultDeviceName()).toBe('Móvil');
+    setLang('pt-BR');
+    vi.stubGlobal('document', { documentElement: { classList: { contains: (c: string) => c === 'touch' || c === 'mobile' || c === 'mobile-portrait' } } });
+    vi.stubGlobal('window', { innerWidth: 800, innerHeight: 1196 });
+    expect(defaultDeviceName()).toBe('Tablet');
+    vi.stubGlobal('window', { innerWidth: 412, innerHeight: 915 });
+    expect(defaultDeviceName()).toBe('Celular');
+    vi.unstubAllGlobals();
   });
 });

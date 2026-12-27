@@ -72,7 +72,7 @@ import { TMDB_SITE } from '../../core/tmdb';
 import { epgErrorText, getLang, resolveSourceErrorMessage, setLang, storageName, tr, browserDeviceLang, mapLocaleToLang, readTizenLocale, type Lang } from '../strings';
 import { applyTheme, THEME_PREFS, type ThemePref } from '../theme';
 import { isDesktopUi, shellCall } from '../desktopmode';
-import { isFluidUi, isMobileUi, isTouchUi } from '../touch';
+import { isFluidUi, isTabletUi, isTouchUi } from '../touch';
 import { VirtualView } from '../virtual';
 import QRCode from 'qrcode';
 import { isRelayConfigured } from '../../core/relay';
@@ -190,7 +190,7 @@ export function defaultDeviceName(): string {
   const lang = getLang();
   if (isDesktopUi()) return lang === 'en' ? 'Computer' : lang === 'es' ? 'Equipo' : 'Computador';
   if (isTouchUi()) {
-    if (!isMobileUi()) return 'Tablet';
+    if (isTabletUi()) return 'Tablet';
     return lang === 'en' ? 'Phone' : lang === 'es' ? 'Móvil' : 'Celular';
   }
   return 'TV';
