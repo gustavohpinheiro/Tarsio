@@ -22,17 +22,37 @@ struct Log {
     paths: Vec<String>,
     /// Total TCP connections accepted by the test server.
     accepted: usize,
+    /// Number of requests that carried a `Range:` header, and `(path, offset)` details.
+    ranges: usize,
+    range_requests: Vec<(String, usize)>,
+    user_agents: Vec<String>,
+    cookies: Vec<String>,
     /// Most connections open at the moment a request arrived, itself included.
     concurrent: usize,
     /// Most bodies being sent at the same time.
     transfers: usize,
     sending: usize,
-    sockets: Vec<TcpStream>,
+    sockets: Vec<(u64, TcpStream)>,
+}
+
+struct Request {
+    path: String,
+    offset: Option<usize>,
+    close: bool,
+    user_agent: Option<String>,
+    cookie: Option<String>,
 }
 
 struct Server {
     base: String,
     log: Arc<Mutex<Log>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 fn still_open(socket: &TcpStream) -> bool {
@@ -46,40 +66,94 @@ fn still_open(socket: &TcpStream) -> bool {
 }
 
 /// One request of a connection: its path, the start of its `Range` and whether it asks to close
-/// afterwards; `None` = the client left.
-fn read_request(reader: &mut BufReader<TcpStream>) -> Option<(String, Option<usize>, bool)> {
+/// afterwards; `None` = the client left, `stop` fired, or the socket stayed idle too long.
+fn read_request(reader: &mut BufReader<TcpStream>, stop: &AtomicBool) -> Option<Request> {
     let (mut path, mut offset, mut close) = (String::new(), None, false);
+    let (mut user_agent, mut cookie) = (None, None);
     let mut line = String::new();
+    let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        line.clear();
-        if reader.read_line(&mut line).ok()? == 0 {
+        if stop.load(std::sync::atomic::Ordering::SeqCst) || Instant::now() >= deadline {
             return None;
         }
-        if line.len() <= 2 {
-            return Some((path, offset, close));
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => return None,
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                continue;
+            }
+            Err(_) => return None,
         }
-        if let Some(rest) = line.strip_prefix("GET ") {
+        if line.len() <= 2 {
+            return Some(Request { path, offset, close, user_agent, cookie });
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if let Some(rest) = trimmed.strip_prefix("GET ") {
             path = rest.split(' ').next().unwrap_or("").to_string();
         }
-        close |= line.to_ascii_lowercase().starts_with("connection: close");
-        if let Some(rest) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+        let lower = trimmed.to_ascii_lowercase();
+        close |= lower.starts_with("connection: close");
+        if let Some(rest) = lower.strip_prefix("range: bytes=") {
             offset = rest.split('-').next().and_then(|n| n.parse::<usize>().ok());
+        } else if let Some((k, v)) = trimmed.split_once(':') {
+            if k.eq_ignore_ascii_case("user-agent") {
+                user_agent = Some(v.trim().to_string());
+            } else if k.eq_ignore_ascii_case("cookie") {
+                cookie = Some(v.trim().to_string());
+            }
         }
     }
 }
 
 /// Answers one request; `false` when the connection is gone. `done` runs before the last bytes go out:
 /// from then on the client may rightfully ask for something else.
-fn answer(socket: &mut TcpStream, body: Option<&[u8]>, offset: Option<usize>, slow: bool, done: impl FnOnce()) -> bool {
+fn answer(socket: &mut TcpStream, body: Option<&[u8]>, offset: Option<usize>, slow: bool, stop: &AtomicBool, done: impl FnOnce()) -> bool {
     let Some(body) = body else {
         done();
         return socket.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").is_ok();
     };
+    if let Some(code_str) = body.strip_prefix(b"STATUS ") {
+        let code: u16 = std::str::from_utf8(code_str).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(500);
+        let reason = match code {
+            401 => "Unauthorized",
+            403 => "Forbidden",
+            404 => "Not Found",
+            503 => "Service Unavailable",
+            _ => "Error",
+        };
+        done();
+        let head = format!("HTTP/1.1 {code} {reason}\r\nContent-Length: 0\r\n\r\n");
+        return socket.write_all(head.as_bytes()).is_ok();
+    }
+    if let Some(location) = body.strip_prefix(b"PERM_REDIRECT ") {
+        let location = String::from_utf8_lossy(location);
+        done();
+        let head = format!("HTTP/1.1 301 Moved Permanently\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n");
+        return socket.write_all(head.as_bytes()).is_ok();
+    }
     if let Some(location) = body.strip_prefix(b"REDIRECT ") {
         let location = String::from_utf8_lossy(location);
         done();
         let head = format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n");
         return socket.write_all(head.as_bytes()).is_ok();
+    }
+    if body == b"STALL" {
+        done();
+        let until = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < until && !stop.load(std::sync::atomic::Ordering::SeqCst) && still_open(socket) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        return false;
+    }
+    if let Some(partial) = body.strip_prefix(b"DROP ") {
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", partial.len() + 8192);
+        let _ = socket.write_all(head.as_bytes());
+        let _ = socket.write_all(partial);
+        let _ = socket.flush();
+        let _ = socket.shutdown(std::net::Shutdown::Both);
+        done();
+        return false;
     }
     let from = offset.unwrap_or(0).min(body.len());
     let status = if offset.is_some() { "206 Partial Content" } else { "200 OK" };
@@ -95,6 +169,12 @@ fn answer(socket: &mut TcpStream, body: Option<&[u8]>, offset: Option<usize>, sl
     let mut done = Some(done);
     let mut pieces = body[from..].chunks(4096).peekable();
     while let Some(piece) = pieces.next() {
+        if stop.load(std::sync::atomic::Ordering::SeqCst) {
+            if let Some(done) = done.take() {
+                done();
+            }
+            return false;
+        }
         if slow {
             std::thread::sleep(Duration::from_millis(60));
         }
@@ -111,42 +191,82 @@ fn answer(socket: &mut TcpStream, body: Option<&[u8]>, offset: Option<usize>, sl
         }
     }
     if let Some(done) = done.take() {
-                done();
-            }
+        done();
+    }
     true
 }
 
-/// `files` by path; `slow` sends the body in pieces, so that a transfer is still running later.
-/// Connections are kept alive, as a provider keeps them, unless the request asks to close.
 fn serve(files: Vec<(&'static str, Vec<u8>)>, slow: bool) -> Server {
+    serve_with(move |path, _| files.iter().find(|(name, _)| *name == path).map(|(_, b)| b.clone()), slow, false)
+}
+
+/// Starts a loopback HTTP server backed by `handler(path, count_for_path)`. When `ignore_close` is
+/// `true`, the server ignores `Connection: close` and keeps sockets open until the client disconnects.
+fn serve_with<F>(handler: F, slow: bool, ignore_close: bool) -> Server
+where
+    F: Fn(&str, usize) -> Option<Vec<u8>> + Send + Sync + 'static,
+{
     let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+    let _ = listener.set_nonblocking(true);
     let base = format!("http://{}", listener.local_addr().expect("address"));
     let log = Arc::new(Mutex::new(Log::default()));
-    let shared = Arc::clone(&log);
-    let files = Arc::new(files);
+    let stop = Arc::new(AtomicBool::new(false));
+    let (shared, stop_accept) = (Arc::clone(&log), Arc::clone(&stop));
+    let handler = Arc::new(handler);
+    let next_id = Arc::new(std::sync::atomic::AtomicU64::new(1));
     std::thread::spawn(move || {
-        for socket in listener.incoming().flatten() {
+        while !stop_accept.load(std::sync::atomic::Ordering::SeqCst) {
+            let socket = match listener.accept() {
+                Ok((socket, _)) => socket,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(20));
+                    continue;
+                }
+                Err(_) => break,
+            };
+            let _ = socket.set_read_timeout(Some(Duration::from_millis(500)));
+            let _ = socket.set_write_timeout(Some(Duration::from_secs(5)));
+            let conn_id = next_id.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             lock(&shared).accepted += 1;
-            let (files, log) = (Arc::clone(&files), Arc::clone(&shared));
+            let (handler, log, stop_conn) = (Arc::clone(&handler), Arc::clone(&shared), Arc::clone(&stop_accept));
             std::thread::spawn(move || {
                 let mut reader = BufReader::new(socket.try_clone().expect("clone"));
                 let mut socket = socket;
                 let mut first = true;
-                while let Some((path, offset, close)) = read_request(&mut reader) {
-                    {
+                while let Some(req) = read_request(&mut reader, &stop_conn) {
+                    let hit = {
                         let mut log = lock(&log);
-                        log.sockets.retain(still_open);
+                        log.sockets.retain(|(_, s)| still_open(s));
                         if first {
-                            log.sockets.push(socket.try_clone().expect("clone"));
+                            log.sockets.push((conn_id, socket.try_clone().expect("clone")));
                             first = false;
                         }
                         log.concurrent = log.concurrent.max(log.sockets.len());
                         log.sending += 1;
                         log.transfers = log.transfers.max(log.sending);
-                        log.paths.push(path.clone());
-                    }
-                    let body = files.iter().find(|(name, _)| *name == path).map(|(_, body)| body.as_slice());
-                    let alive = answer(&mut socket, body, offset, slow, || lock(&log).sending -= 1);
+                        if let Some(off) = req.offset {
+                            log.ranges += 1;
+                            log.range_requests.push((req.path.clone(), off));
+                        }
+                        if let Some(ua) = req.user_agent {
+                            log.user_agents.push(ua);
+                        }
+                        if let Some(cookie) = req.cookie {
+                            log.cookies.push(cookie);
+                        }
+                        let count = log.paths.iter().filter(|p| *p == &req.path).count();
+                        log.paths.push(req.path.clone());
+                        count
+                    };
+                    let close = !ignore_close && req.close;
+                    let body = handler(&req.path, hit);
+                    let alive = answer(&mut socket, body.as_deref(), req.offset, slow, &stop_conn, || {
+                        let mut log = lock(&log);
+                        log.sending -= 1;
+                        if close {
+                            log.sockets.retain(|(cid, _)| *cid != conn_id);
+                        }
+                    });
                     if close {
                         let _ = socket.shutdown(std::net::Shutdown::Both);
                     }
@@ -154,10 +274,11 @@ fn serve(files: Vec<(&'static str, Vec<u8>)>, slow: bool) -> Server {
                         break;
                     }
                 }
+                lock(&log).sockets.retain(|(cid, _)| *cid != conn_id);
             });
         }
     });
-    Server { base, log }
+    Server { base, log, stop }
 }
 
 /// FFmpeg has one log callback per process: with two libmpv instances alive, the messages of one go
@@ -1235,7 +1356,11 @@ fn quick_channel_change_during_on_load_hook_plays_latest_without_stalling() {
     );
     let (player, events) = player(&SILENT);
     open(&player, 1, &format!("{}/list.m3u", server.base), true);
-    std::thread::sleep(Duration::from_millis(20));
+    let requested = Instant::now();
+    while !lock(&server.log).paths.iter().any(|p| p == "/list.m3u") {
+        assert!(requested.elapsed() < Duration::from_secs(10), "{:?}", lock(&server.log).paths);
+        std::thread::sleep(Duration::from_millis(10));
+    }
     open(&player, 2, &format!("{}/two.ts", server.base), true);
     assert!(
         wait_for(&events, |e| e["g"] == 2 && e["t"] == "state" && e["v"] == "playing"),
@@ -1252,7 +1377,11 @@ fn closing_while_an_item_is_opening_returns_promptly_without_hanging() {
     let server = serve(vec![("/clip.ts", CLIP.repeat(8))], true);
     let (player, _events) = player(&SILENT);
     open(&player, 1, &format!("{}/clip.ts", server.base), false);
-    std::thread::sleep(Duration::from_millis(30));
+    let requested = Instant::now();
+    while !lock(&server.log).paths.iter().any(|p| p == "/clip.ts") {
+        assert!(requested.elapsed() < Duration::from_secs(10), "{:?}", lock(&server.log).paths);
+        std::thread::sleep(Duration::from_millis(10));
+    }
 
     let done = Arc::new(AtomicBool::new(false));
     let marker = Arc::clone(&done);
@@ -1267,4 +1396,38 @@ fn closing_while_an_item_is_opening_returns_promptly_without_hanging() {
         std::thread::sleep(Duration::from_millis(20));
     }
     let _ = handle.join();
+}
+
+#[test]
+fn live_hls_uses_one_connection_when_server_ignores_connection_close() {
+    let _turn = alone();
+    let server = serve_with(
+        |path, hit| match path {
+            "/a.m3u8" => {
+                let list = format!(
+                    "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:{hit}\n\
+                     #EXTINF:1,\n/s{hit}.ts\n#EXTINF:1,\n/s{}.ts\n",
+                    hit + 1
+                );
+                Some(list.into_bytes())
+            }
+            p if p.starts_with("/s") && p.ends_with(".ts") => Some(CLIP.repeat(2)),
+            _ => None,
+        },
+        false,
+        true,
+    );
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/a.m3u8", server.base), true);
+    assert!(wait_for(&events, state("playing")), "{:?}", lock(&events));
+    let started = Instant::now();
+    while lock(&server.log).paths.iter().filter(|p| *p == "/a.m3u8").count() < 3 {
+        assert!(started.elapsed() < Duration::from_secs(20), "timed out waiting for playlist reloads: {:?}", lock(&server.log).paths);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    player.shutdown();
+    let log = lock(&server.log);
+    assert!(log.paths.iter().filter(|p| *p == "/a.m3u8").count() >= 3, "{:?}", log.paths);
+    assert_eq!(log.concurrent, 1, "opened {} connections: {:?}", log.concurrent, log.paths);
+    assert!(log.range_requests.iter().all(|(_, off)| *off == 0), "live HLS seeked: {:?}", log.range_requests);
 }

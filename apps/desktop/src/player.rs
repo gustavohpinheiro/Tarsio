@@ -122,16 +122,23 @@ pub fn whitelist_option(url: &str) -> String {
 
 /// What the stream of `url` needs on the mpv side. Applied before every `loadfile`.
 pub fn stream_settings(url: &str, live: bool) -> [(&'static str, String); 3] {
+    stream_settings_for(url, live, iptv_core::hls::looks_like_hls(url))
+}
+
+fn stream_settings_for(url: &str, live: bool, hls: bool) -> [(&'static str, String); 3] {
     let whitelist = whitelist_option(url);
     // live: read forward only, so that the player never seeks (a second request) on a stream. The
-    // libcurl backend of the Windows build ignores `seekable`, so live streams use FFmpeg's own.
+    // libcurl backend of the Windows build ignores `seekable` on continuous TS streams, so non-HLS
+    // live streams keep FFmpeg's HTTP (`no`), while live HLS uses libcurl (`yes`) to reuse one
+    // persistent connection across playlist reloads and segments even when the server ignores
+    // `Connection: close`.
     let stream = if live { format!("{whitelist},seekable=0") } else { whitelist.clone() };
     [
         // one request at a time: the HLS demuxer would fetch the next segment alongside the current one
         // (mpv turns `http_multiple` on with libcurl) or keep a second connection for its playlist
         ("demuxer-lavf-o", format!("{whitelist},http_multiple=0,http_persistent=0")),
         ("stream-lavf-o", stream),
-        ("curl-enabled", if live { "no" } else { "yes" }.to_string()),
+        ("curl-enabled", if !live || hls { "yes" } else { "no" }.to_string()),
     ]
 }
 
@@ -455,6 +462,7 @@ impl Player {
             return Ok(());
         }
         let address = variant.as_deref().unwrap_or(url);
+        let hls = iptv_core::hls::looks_like_hls(address) || variant.is_some();
         self.stage.set_video_visible(true);
         // held from the settings to the entry being known: the page cannot choose in between, and
         // the event loop cannot see the file before we do
@@ -464,7 +472,7 @@ impl Player {
         }
         self.configure(&mpv, options, live, &session.choices);
         session.choices.seek = None;
-        for (name, value) in stream_settings(address, live) {
+        for (name, value) in stream_settings_for(address, live, hls) {
             mpv.set(name, &value);
         }
         mpv.command(&["loadfile", address, "replace"])?;
@@ -778,6 +786,26 @@ mod tests {
     fn reads_the_http_status_of_a_log_line() {
         assert_eq!(http_status("http: HTTP error 403 Forbidden"), Some(403));
         assert_eq!(http_status("Failed to open."), None);
+    }
+
+    #[test]
+    fn live_hls_uses_curl_while_live_ts_keeps_ffmpeg_http() {
+        let curl = |url: &str, live: bool| {
+            stream_settings(url, live).into_iter().find(|(k, _)| *k == "curl-enabled").expect("curl-enabled").1
+        };
+        assert_eq!(curl("http://a/live.m3u8", true), "yes");
+        assert_eq!(curl("http://a/play?output=m3u8", true), "yes");
+        assert_eq!(curl("http://a/live/u/p/1", true), "no");
+        assert_eq!(curl("http://a/live/u/p/1.ts", true), "no");
+        assert_eq!(curl("http://a/movie.mp4", false), "yes");
+        assert_eq!(
+            stream_settings_for("http://a/variant_without_ext", true, true)
+                .into_iter()
+                .find(|(k, _)| *k == "curl-enabled")
+                .expect("curl-enabled")
+                .1,
+            "yes"
+        );
     }
 
     #[test]

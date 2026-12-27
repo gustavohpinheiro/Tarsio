@@ -21,9 +21,10 @@ page (and Wayland has none); on macOS libmpv cannot reliably draw into a foreign
 view, which is not written yet.
 
 Intel Macs are not covered: there is no pinned libmpv for them (Homebrew publishes no Intel bottles of the current mpv).
-Outside Windows, seeking in a movie may open the new connection just before closing the old one (FFmpeg's HTTP);
-with a provider that allows a single connection the seek can be refused. Live streams are never sought. HLS and DASH are fetched one
-segment at a time. An HLS master playlist is downloaded first, its connection closed, and only one quality is opened: the
+Outside Windows, seeking in a movie or playing live HLS on a server that ignores `Connection: close` may briefly keep an
+extra connection (FFmpeg's HTTP); with a provider that allows a single connection the request can be refused. On Windows
+(libcurl), movies, series and live HLS reuse one persistent connection, while live TS keeps FFmpeg non-seekable HTTP
+so live streams are never sought. HLS and DASH are fetched one segment at a time. An HLS master playlist is downloaded first, its connection closed, and only one quality is opened: the
 highest bandwidth that fits the screen, among supported codecs, with its audio inside. The app opens the master itself
 when in doubt (subtitle or camera renditions, variables), and two connections are used then. A stream whose audio only
 exists as a separate rendition needs both, as in every player.

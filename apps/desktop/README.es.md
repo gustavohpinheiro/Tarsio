@@ -21,9 +21,11 @@ necesitan la [render API](https://github.com/mpv-player/mpv/blob/master/include/
 superficie OpenGL bajo el WebView, que todavía no está escrita.
 
 Los Mac Intel quedan fuera: no hay un libmpv fijado para ellos (Homebrew no publica paquetes Intel del mpv actual).
-Fuera de Windows, al buscar en una película la conexión nueva puede abrirse justo antes de cerrar la anterior (HTTP de
-FFmpeg); con un proveedor que admite una sola conexión la búsqueda puede rechazarse. En directo no se busca. HLS y DASH se
-descargan un segmento cada vez. La lista maestra HLS se descarga antes, se cierra la conexión y solo se abre una calidad:
+Fuera de Windows, al buscar en una película o reproducir HLS en directo en un servidor que ignora `Connection: close`
+puede quedar una conexión extra un instante (HTTP de FFmpeg); con un proveedor que admite una sola conexión puede
+rechazarse. En Windows (libcurl), películas, series y HLS en directo reutilizan una única conexión persistente; los flujos
+TS en directo mantienen el HTTP sin búsqueda de FFmpeg para no buscar nunca. HLS y DASH se descargan un segmento cada
+vez. La lista maestra HLS se descarga antes, se cierra la conexión y solo se abre una calidad:
 la de mayor ancho de banda que cabe en la pantalla, con códec admitido y el audio dentro. En caso de duda (pistas de
 subtítulos o de cámara, variables) la app abre la propia maestra, y entonces son dos conexiones. Un flujo cuyo audio
 solo existe en una pista aparte necesita las dos, como en cualquier reproductor.
