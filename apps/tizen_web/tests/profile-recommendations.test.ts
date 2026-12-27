@@ -192,16 +192,19 @@ function createDomHarness() {
     return el;
   };
 
+  const ui = makeEl('div');
+  const stage = makeEl('div');
+  stage.appendChild(ui);
+  rootObserved = ui;
+
   const doc = {
     documentElement: makeEl('html'),
     body: makeEl('body'),
     createElement: (tag: string) => makeEl(tag),
     createTextNode: (t: string) => ({ nodeValue: String(t), parentNode: null as FakeNode | null }),
     createDocumentFragment: () => ({ __frag: true, children: [] as any[], appendChild(c: any) { this.children.push(c); return c; } }),
+    getElementById: (id: string) => (id === 'ui' ? ui : id === 'stage' ? stage : null),
   };
-
-  const ui = makeEl('div');
-  rootObserved = ui;
 
   return {
     doc,
@@ -815,6 +818,149 @@ describe('isolamento de caches por perfil em Busca, Filmes e Séries', () => {
       expect(grid.focusIndex).toBe(23);
     } finally {
       screen.onHide();
+    }
+  });
+
+  it('App.mount remove tela anterior imediatamente sem slide de 220 ms quando o perfil muda', async () => {
+    vi.useFakeTimers();
+    const dom = createDomHarness();
+    vi.stubGlobal('document', dom.doc);
+    vi.stubGlobal('location', { origin: 'http://localhost', protocol: 'http:', hostname: 'localhost' });
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0' });
+    vi.stubGlobal('requestAnimationFrame', (cb: () => void) => setTimeout(cb, 0));
+    vi.stubGlobal('window', {
+      innerWidth: 1920,
+      innerHeight: 1080,
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      addEventListener() {},
+      removeEventListener() {},
+    });
+
+    let activeProfile = 'adult';
+    const raw = {
+      profiles: () => JSON.stringify({ active: activeProfile, profiles: [{ id: 'adult', name: 'Adulto', child: false, has_pin: false }, { id: 'kids', name: 'Criança', child: true, has_pin: false }] }),
+      access_revision: () => (activeProfile === 'adult' ? 1 : 2),
+      anonymous: () => false,
+    } as unknown as EngineApi;
+    const store = new Store(new MemoryKV());
+    const resume = new ResumeStore(store, () => 1_700_000_000);
+    resume.setProfile('adult');
+    const core = new Core(raw, () => '');
+    const snap = {
+      screen: 'movies',
+      return_screen: 'home',
+      onboarding: { step: '', title: '', body: '', last: false },
+      sources: [],
+      settings: { language: 'pt-BR', light_mode: false, show_logos: true, show_preview: false, epg_shift_hours: 0, buffer_ms: 2500, audio_passthrough: false, onboarding_completed: true, logos: true, preview: false, animations: true, allowed_cleartext_hosts: [] },
+      notice: null,
+      entry: null,
+      session: null,
+      sessions: 0,
+      last_channel: null,
+      now_ms: 0,
+      counts: { live: 1, vod: 1, series: 0, epg_channels: 0, epg_matched: 0 },
+      has_pin: false,
+      unlocked: false,
+    } as ReturnType<Core['snapshot']>;
+    core.snapshot = () => snap;
+    core.categories = () => [{ id: 'c1', name: 'Cat', count: 1, locked: false }];
+    core.page = (kind) => ({
+      total: 1,
+      items: [{ id: `${activeProfile}-${kind}`, kind, name: activeProfile === 'adult' ? 'Filme Adulto Slide' : 'Desenho Infantil Slide', cat: 'c1' }],
+    });
+
+    const { App } = await import('../src/ui/app');
+    const app = Object.assign(Object.create(App.prototype), {
+      ...makeCtx(core, store, resume),
+      ui: dom.ui,
+      screen: null,
+      screenKey: '',
+      suspended: null,
+      overlay: null,
+      playback: { stopPreview: () => {} },
+    });
+
+    try {
+      app.mount('movies', snap);
+      await vi.advanceTimersByTimeAsync(20);
+      expect(collectText(dom.ui)).toContain('Filme Adulto Slide');
+
+      // Troca para perfil infantil: tela anterior deve sair de imediato (sem ficar 220 ms no DOM)
+      activeProfile = 'kids';
+      resume.setProfile('kids');
+      dom.startObserving();
+      app.mount('movies', snap);
+      await vi.advanceTimersByTimeAsync(20);
+      dom.stopObserving();
+
+      expect(dom.ui.children).toHaveLength(1);
+      expect(dom.ui.children[0].classList.contains('navigation-exit')).toBe(false);
+      expect(collectText(dom.ui)).not.toContain('Filme Adulto Slide');
+      expect(collectText(dom.ui)).toContain('Desenho Infantil Slide');
+      // Nenhuma mutação após a inserção da nova tela pode manter as duas telas juntas
+      const afterChildInsert = dom.snapshots().filter((t) => t.includes('Desenho Infantil Slide'));
+      expect(afterChildInsert.some((t) => t.includes('Filme Adulto Slide'))).toBe(false);
+
+      // Navegação no mesmo perfil continua fazendo slide normal
+      app.mount('series', snap);
+      expect(dom.ui.children.some((c) => c.classList.contains('navigation-exit'))).toBe(true);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(dom.ui.children).toHaveLength(1);
+    } finally {
+      app.screen?.onHide?.();
+    }
+  });
+
+  it('LiveScreen limpa o texto de busca em memória (lastPlayedFocus) ao trocar de perfil', async () => {
+    const dom = createDomHarness();
+    vi.stubGlobal('document', dom.doc);
+    vi.stubGlobal('window', { setTimeout, clearTimeout, addEventListener() {}, removeEventListener() {} });
+
+    let activeProfile = 'adult';
+    const raw = {
+      profiles: () => JSON.stringify({ active: activeProfile, profiles: [{ id: 'adult', name: 'Adulto', child: false, has_pin: false }, { id: 'kids', name: 'Criança', child: true, has_pin: false }] }),
+      access_revision: () => (activeProfile === 'adult' ? 1 : 2),
+      anonymous: () => false,
+      set_live_context: () => {},
+    } as unknown as EngineApi;
+    const store = new Store(new MemoryKV());
+    const resume = new ResumeStore(store, () => 1_700_000_000);
+    resume.setProfile('adult');
+    const core = new Core(raw, () => '');
+    core.snapshot = () =>
+      ({
+        screen: 'live', return_screen: 'home', onboarding: { step: '', title: '', body: '', last: false },
+        sources: [], settings: { language: 'pt-BR', light_mode: false, show_logos: true, show_preview: false, epg_shift_hours: 0, buffer_ms: 2500, audio_passthrough: false, onboarding_completed: true, logos: true, preview: false, animations: true, allowed_cleartext_hosts: [] },
+        notice: null, entry: null, session: null, sessions: 0, last_channel: null, now_ms: 0,
+        counts: { live: 1, vod: 0, series: 0, epg_channels: 0, epg_matched: 0 },
+        has_pin: false, unlocked: false,
+      });
+    core.categories = () => [{ id: 'c1', name: 'Canais', count: 1, locked: false }];
+    core.page = () => ({ total: 1, items: [{ id: 'ch-shared', kind: 'live', name: 'Canal Teste', n: 1, cat: 'c1' }] });
+    core.search = () => [{ id: 'ch-shared', kind: 'live', name: 'Canal Teste', n: 1, cat: 'c1' }];
+    core.nowNext = () => ({});
+
+    const ctx = makeCtx(core, store, resume, {
+      playback: { currentId: 'ch-shared', state: 'idle', stopPreview: () => {}, onChange: () => () => {} } as unknown as Ctx['playback'],
+    });
+    const { LiveScreen } = await import('../src/ui/screens/live');
+
+    const adultLive = new LiveScreen(ctx);
+    try {
+      (adultLive as unknown as { field: { setValue(v: string, silent?: boolean): void } }).field.setValue('adulto', true);
+      (adultLive as unknown as { playFocused(): void }).playFocused();
+    } finally {
+      adultLive.onHide();
+    }
+
+    activeProfile = 'kids';
+    resume.setProfile('kids');
+    const childLive = new LiveScreen(ctx);
+    try {
+      expect((childLive as unknown as { field: { value(): string } }).field.value()).toBe('');
+    } finally {
+      childLive.onHide();
     }
   });
 });

@@ -12,7 +12,7 @@ import { focusForTyping } from '../../input/dictation';
 import { ScopedSearch } from '../../core/catsearch';
 import type { CategoryInfo, EpgChannelCandidate, Item, NowNext } from '../../types';
 import { hasKey, epgErrorText, fmtClock, tr } from '../strings';
-import type { Ctx } from '../ctx';
+import { profileAccessKey, type Ctx } from '../ctx';
 import { clear, h } from '../dom';
 import type { ModalBase } from '../modal';
 import { displayCategoryNames } from '../catnames';
@@ -26,7 +26,7 @@ import { profile } from '../perfstate';
 import { CatalogLoading } from '../catalog-loading';
 
 const FAV = '__fav';
-let lastPlayedFocus: { id: string; category: string; index: number; query: string; allCats: boolean } | null = null;
+let lastPlayedFocus: { profile: string; id: string; category: string; index: number; query: string; allCats: boolean } | null = null;
 
 /** As fontes automáticas levam o endereço do servidor no nome ("Auto (host)"): ele não vai para a tela. */
 export function shownSourceName(name: string | null | undefined): string {
@@ -63,6 +63,7 @@ export class LiveScreen extends MainScreen {
   private results: Item[] | null = null;
   private scoped: ScopedSearch;
   private sig = '';
+  private lastProfileKey: string;
   private loading: CatalogLoading;
   private selecting = false;
   private selected = new Set<string>();
@@ -193,6 +194,9 @@ export class LiveScreen extends MainScreen {
       h('div', { class: 'cols' }, left, h('div', { class: 'col-gap' }), mid, h('div', { class: 'col-gap' }), right),
     );
     this.buildCats();
+    const profileKey = profileAccessKey(ctx);
+    this.lastProfileKey = profileKey;
+    if (lastPlayedFocus && lastPlayedFocus.profile !== profileKey) lastPlayedFocus = null;
     const last = ctx.resume.lastLiveCategory();
     const idx = Math.max(0, this.cats.findIndex((c) => c.id === last));
     this.catView.setFocus(idx);
@@ -231,8 +235,16 @@ export class LiveScreen extends MainScreen {
   }
 
   refresh(): void {
+    const profileKey = profileAccessKey(this.ctx);
+    if (lastPlayedFocus && lastPlayedFocus.profile !== profileKey) lastPlayedFocus = null;
+    if (profileKey !== this.lastProfileKey) {
+      this.lastProfileKey = profileKey;
+      this.field.setValue('', true);
+      this.allCats = false;
+      this.updateToggle();
+    }
     const c = this.ctx.snap().counts;
-    const sig = `${c.live}|${c.epg_matched}|${this.ctx.isLight() ? 1 : 0}`;
+    const sig = `${profileKey}|${c.live}|${c.epg_matched}|${this.ctx.isLight() ? 1 : 0}`;
     if (sig === this.sig) return;
     this.sig = sig;
     this.epgCache.clear();
@@ -649,7 +661,7 @@ export class LiveScreen extends MainScreen {
     if (!it) return;
     // uma prévia ainda por começar não pode abrir depois da tela cheia
     if (this.timer) clearTimeout(this.timer);
-    lastPlayedFocus = { id: it.id, category: this.catId, index: this.chView.focusIndex, query: this.field.value(), allCats: this.allCats };
+    lastPlayedFocus = { profile: profileAccessKey(this.ctx), id: it.id, category: this.catId, index: this.chView.focusIndex, query: this.field.value(), allCats: this.allCats };
     this.ctx.playItem(it.id);
   }
 
