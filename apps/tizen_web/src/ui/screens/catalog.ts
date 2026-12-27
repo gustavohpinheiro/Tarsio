@@ -12,7 +12,7 @@ import { ScopedSearch } from '../../core/catsearch';
 import { moveInGrid, PageCache, VirtualView } from '../virtual';
 import type { Item, Kind } from '../../types';
 import { cardOfItem, fillCard, sizePosterCell } from '../cards';
-import type { Ctx } from '../ctx';
+import { readProfileKeys, type Ctx } from '../ctx';
 import { h } from '../dom';
 import { displayCategoryNames } from '../catnames';
 import { MainScreen } from '../shell';
@@ -68,6 +68,7 @@ export class CatalogScreen extends MainScreen {
   private results: Item[] | null = null;
   private scoped: ScopedSearch;
   private sig = '';
+  private lastProfileKey = '';
   private loading: CatalogLoading;
   private selecting = false;
   private selected = new Set<string>();
@@ -177,38 +178,51 @@ export class CatalogScreen extends MainScreen {
     this.build();
   }
 
-  refresh(): void {
+  private sigOf(accessKey: string): string {
     const s = this.ctx.snap();
     const c = s.counts;
-    const sig = `${this.ctx.stateRevision()}|${c.vod}|${c.series}|${this.ctx.isLight() ? 1 : 0}|${s.versions_ready ? 1 : 0}`;
+    return `${accessKey}|${this.ctx.stateRevision()}|${c.vod}|${c.series}|${this.ctx.isLight() ? 1 : 0}|${s.versions_ready ? 1 : 0}`;
+  }
+
+  refresh(): void {
+    const keys = readProfileKeys(this.ctx);
+    const sig = this.sigOf(keys.access);
     if (sig === this.sig) return;
-    this.build();
+    this.build(keys, sig, false);
   }
 
   onHide(): void { clearTimeout(this.buildTimer); this.loading.dispose(); }
 
-  private build(): void {
-    const s = this.ctx.snap();
-    const c = s.counts;
-    this.sig = `${this.ctx.stateRevision()}|${c.vod}|${c.series}|${this.ctx.isLight() ? 1 : 0}|${s.versions_ready ? 1 : 0}`;
+  private build(keys = readProfileKeys(this.ctx), sig = this.sigOf(keys.access), prompt = true): void {
+    const profileChanged = keys.identity !== this.lastProfileKey;
+    this.lastProfileKey = keys.identity;
+    this.sig = sig;
     this.scoped.invalidate();
+    if (profileChanged) {
+      this.cache = null;
+      this.results = null;
+      this.grid.setData(0, () => undefined);
+      this.countEl.textContent = '';
+      this.empty.style.display = 'none';
+    }
     const infos = this.ctx.core.categories(this.kind);
     this.cats = [
       { id: '', name: tr('common.all') },
       { id: FAV, name: tr('live.favorites_cat') },
       ...((names) => infos.map((c2, i) => ({ id: c2.id, name: names[i], count: c2.count, locked: c2.locked })))(displayCategoryNames(infos.map((c2) => c2.name))),
     ];
+    if (!this.cats.some((c2) => c2.id === this.catId)) this.catId = '';
     this.catView.setData(this.cats.length, (i) => this.cats[i]);
     this.catView.setFocus(Math.max(0, this.cats.findIndex((c2) => c2.id === this.catId)));
     this.catChips.setData(this.cats);
     this.catChips.setSelected(this.catId, true);
     clearTimeout(this.buildTimer);
-    this.buildTimer = setTimeout(() => { this.buildTimer = undefined; this.selectCategory(this.catId); }, 0);
+    this.buildTimer = setTimeout(() => { this.buildTimer = undefined; this.selectCategory(this.catId, prompt); }, 0);
     this.updateToggle();
     this.paintFocus();
   }
 
-  private selectCategory(id: string): void {
+  private selectCategory(id: string, prompt = true): void {
     clearTimeout(this.buildTimer);
     this.buildTimer = undefined;
     this.catId = id;
@@ -227,14 +241,18 @@ export class CatalogScreen extends MainScreen {
     if (probe.locked) {
       this.results = null;
       this.grid.setData(0, () => undefined);
-      this.ctx.modal.pin(tr('live.locked'), (pin) => {
-        if (this.ctx.unlockPin(pin)) {
-          this.ctx.refresh();
-          this.build();
-          return;
-        }
-        return tr('set.pin_wrong');
-      });
+      this.countEl.textContent = '';
+      this.empty.style.display = 'none';
+      if (prompt) {
+        this.ctx.modal.pin(tr('live.locked'), (pin) => {
+          if (this.ctx.unlockPin(pin)) {
+            this.ctx.refresh();
+            this.build();
+            return;
+          }
+          return tr('set.pin_wrong');
+        });
+      }
       return;
     }
     this.applyQuery(this.field.value(), true);

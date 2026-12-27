@@ -46,7 +46,7 @@ import { altUrlForItem, reconcileAlt } from '../core/altserver';
 import { withCastNotice, withVoiceNotice } from './voice-notice';
 import type { Effect, Item, PlayRequest, Snapshot, SourceRecord } from '../types';
 import { AltOfferGate, enabledOnly, isListEnabled, nextVersion } from '../core/source-gate';
-import type { Ctx, Route, Screen } from './ctx';
+import { profileIdentityKey, type Ctx, type Route, type Screen } from './ctx';
 import { clear, h } from './dom';
 import { loadingIndicator, LoadingStages, setLoadingLabel, withLoading } from './loading';
 import { applyStage, keepForKeyboard, rectMapperFor, viewportSize } from './layout';
@@ -117,6 +117,7 @@ export class App implements Ctx {
   private ui = document.getElementById('ui') as HTMLElement;
   private screen: Screen | null = null;
   private screenKey = '';
+  private mountedProfile = '';
   private voiceGeneration = -1;
   private pendingVoiceQuery: string | null = null;
   private playerScreen: PlayerScreen | null = null;
@@ -2301,12 +2302,15 @@ export class App implements Ctx {
 
   private mount(key: string, snap: Snapshot): void {
     document.body.classList.toggle('onboarding-active', key === 'onboarding');
+    const profileKey = profileIdentityKey(this);
+    const profileChanged = !!this.mountedProfile && profileKey !== this.mountedProfile;
+    this.mountedProfile = profileKey;
     const previous = this.screen;
-    const resumed = this.suspended && this.suspended.key === key && this.overlay ? this.suspended : null;
-    const keepBehind = key === 'player' && !!previous && !!this.overlay && (this.screenKey === 'movies' || this.screenKey === 'series');
+    const resumed = !profileChanged && this.suspended && this.suspended.key === key && this.overlay ? this.suspended : null;
+    const keepBehind = !profileChanged && key === 'player' && !!previous && !!this.overlay && (this.screenKey === 'movies' || this.screenKey === 'series');
     if (!resumed && this.suspended) { this.suspended.screen.onHide?.(); this.suspended.screen.el.remove(); }
     this.suspended = null;
-    const slide = !resumed && !!previous && ['movies', 'series', 'live'].includes(key) && previous.el.classList.contains('screen');
+    const slide = !profileChanged && !resumed && !!previous && ['movies', 'series', 'live'].includes(key) && previous.el.classList.contains('screen');
     if (keepBehind && previous) {
       // Detalhe aberto por cima: guarda o catálogo montado (sem onHide) para voltar sem recriá-lo.
       this.suspended = { key: this.screenKey, screen: previous };

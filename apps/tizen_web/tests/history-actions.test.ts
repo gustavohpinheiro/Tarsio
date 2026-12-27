@@ -6,7 +6,7 @@ import { ResumeStore } from '../src/core/resume';
 import { MemoryKV, Store } from '../src/core/storage';
 import type { Ctx } from '../src/ui/ctx';
 import { removeContinue, removeRecentLive } from '../src/ui/history';
-import { unmarkWatched } from '../src/ui/watched';
+import { toggleWatched, unmarkWatched } from '../src/ui/watched';
 
 it('confirma remoção e desfaz a posição original no perfil ativo', () => {
   const resume = new ResumeStore(new Store(new MemoryKV()), () => 100);
@@ -105,4 +105,60 @@ it('no casco fino (sem user_json), remover e desfazer apagam e restauram as vers
   undo?.();
   expect(raw.restore_progress).toHaveBeenCalledWith('f2', 70, 100, 100);
   expect(raw.restore_progress).toHaveBeenCalledWith('f1', 40, 100, 100);
+});
+
+it('toggleWatched iniciado no perfil adulto não grava série nem episódios no perfil infantil se trocar durante a carga', async () => {
+  const resume = new ResumeStore(new Store(new MemoryKV()), () => 100);
+  resume.setProfile('adult');
+  let active = 'adult';
+  let loaded = false;
+  let releaseLoad!: () => void;
+  let markStarted!: () => void;
+  const loadStarted = new Promise<void>((r) => { markStarted = r; });
+  const loader = {
+    ensureSeriesInfo: vi.fn(
+      () =>
+        new Promise<void>((done) => {
+          releaseLoad = () => {
+            loaded = true;
+            done();
+          };
+          markStarted();
+        }),
+    ),
+  };
+  const raw = {
+    anonymous: () => false,
+    profiles: () => JSON.stringify({ active, auth_pending: false }),
+    set_recommendation_watched: vi.fn(),
+  };
+  const persistUser = vi.fn();
+  const toast = vi.fn();
+  const ctx = {
+    resume,
+    loader,
+    core: {
+      raw,
+      seriesInfo: () => ({
+        loaded,
+        seasons: loaded ? [{ season: 1, episodes: [{ id: 'ep:ser-adult:1' }, { id: 'ep:ser-adult:2' }] }] : [],
+      }),
+    },
+    persistUser,
+    toast,
+  } as unknown as Ctx;
+
+  const op = toggleWatched(ctx, { id: 'ser-adult', kind: 'series' } as never);
+  await loadStarted;
+  active = 'kids';
+  resume.setProfile('kids');
+  releaseLoad();
+  await op;
+
+  expect(resume.watchedIds()).toEqual([]);
+  expect(raw.set_recommendation_watched).not.toHaveBeenCalled();
+  expect(persistUser).not.toHaveBeenCalled();
+  expect(toast).not.toHaveBeenCalled();
+  resume.setProfile('adult');
+  expect(resume.watchedIds()).toEqual([]);
 });
