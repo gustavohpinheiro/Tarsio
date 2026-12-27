@@ -1112,4 +1112,137 @@ describe('isolamento de caches por perfil em Busca, Filmes e Séries', () => {
       childLive.onHide();
     }
   });
+
+  it('LiveScreen preserva busca e escopo ao desbloquear, bloqueia sem reabrir PIN no refresh e mantém lastPlayedFocus no mesmo perfil', async () => {
+    const dom = createDomHarness();
+    vi.stubGlobal('document', dom.doc);
+    vi.stubGlobal('window', { setTimeout, clearTimeout, addEventListener() {}, removeEventListener() {} });
+
+    let accessRev = 1;
+    let anon = false;
+    let catLocked = true;
+    let epgMatched = 1;
+    let pinPrompts = 0;
+    const raw = {
+      profiles: () => JSON.stringify({ active: 'adult', profiles: [{ id: 'adult', name: 'Adulto', child: false, has_pin: true }] }),
+      access_revision: () => accessRev,
+      anonymous: () => anon,
+      unlock: (pin: string) => {
+        if (pin === '1234') {
+          catLocked = false;
+          accessRev++;
+          return true;
+        }
+        return false;
+      },
+      set_live_context: () => {},
+    } as unknown as EngineApi;
+    const store = new Store(new MemoryKV());
+    const resume = new ResumeStore(store, () => 1_700_000_000);
+    resume.setProfile('adult');
+    const core = new Core(raw, () => '');
+    core.snapshot = () =>
+      ({
+        screen: 'live', return_screen: 'home', onboarding: { step: '', title: '', body: '', last: false },
+        sources: [], settings: { language: 'pt-BR', light_mode: false, show_logos: true, show_preview: false, epg_shift_hours: 0, buffer_ms: 2500, audio_passthrough: false, onboarding_completed: true, logos: true, preview: false, animations: true, allowed_cleartext_hosts: [] },
+        notice: null, entry: null, session: null, sessions: 0, last_channel: null, now_ms: 0,
+        counts: { live: 2, vod: 0, series: 0, epg_channels: 2, epg_matched: epgMatched },
+        has_pin: true, unlocked: !catLocked,
+      });
+    core.categories = () => [
+      { id: 'c1', name: 'Abertos', count: 1, locked: false },
+      { id: 'locked', name: 'Restritos', count: 1, locked: catLocked },
+    ];
+    core.page = (_k, cat, o, l) => {
+      if (cat === 'locked' && catLocked) return { total: 0, items: [], locked: true };
+      const all = cat === 'locked'
+        ? [{ id: 'ch-locked', kind: 'live' as const, name: 'Canal Restrito', n: 2, cat: 'locked' }]
+        : cat === 'c1'
+          ? [{ id: 'ch-open', kind: 'live' as const, name: 'Canal Aberto', n: 1, cat: 'c1' }]
+          : [
+              { id: 'ch-open', kind: 'live' as const, name: 'Canal Aberto', n: 1, cat: 'c1' },
+              ...(catLocked ? [] : [{ id: 'ch-locked', kind: 'live' as const, name: 'Canal Restrito', n: 2, cat: 'locked' }]),
+            ];
+      return { total: all.length, items: all.slice(o, o + l) };
+    };
+    core.search = (q) => {
+      const pool = [
+        { id: 'ch-open', kind: 'live' as const, name: 'Canal Aberto', n: 1, cat: 'c1' },
+        ...(catLocked ? [] : [{ id: 'ch-locked', kind: 'live' as const, name: 'Canal Restrito', n: 2, cat: 'locked' }]),
+      ];
+      return pool.filter((it) => it.name.toLowerCase().includes(q.toLowerCase()));
+    };
+    core.nowNext = () => ({});
+
+    let lastPinHandler: ((pin: string) => string | void) | null = null;
+    const ctx = makeCtx(core, store, resume, {
+      playback: { currentId: 'ch-open', state: 'idle', stopPreview: () => {}, onChange: () => () => {} } as unknown as Ctx['playback'],
+      modal: {
+        choose: () => {},
+        confirm: () => {},
+        pin: (_title: string, onSubmit: (pin: string) => string | void) => {
+          pinPrompts++;
+          lastPinHandler = onSubmit;
+        },
+        form: () => {},
+      } as unknown as Ctx['modal'],
+    });
+    const { LiveScreen } = await import('../src/ui/screens/live');
+    const live = new LiveScreen(ctx);
+    const view = live as unknown as {
+      selectCategory(id: string): void;
+      field: { setValue(v: string, silent?: boolean): void; value(): string };
+      flipScope(): void;
+      playFocused(): void;
+      allCats: boolean;
+      chView: { itemCount: number; focusIndex: number };
+    };
+
+    try {
+      view.selectCategory('c1');
+      view.field.setValue('Canal', true);
+      view.flipScope();
+      expect(view.allCats).toBe(true);
+      view.playFocused();
+
+      // Abre categoria protegida, erra o PIN e dispara múltiplos refresh(): PIN não pode reabrir
+      view.selectCategory('locked');
+      expect(pinPrompts).toBe(1);
+      expect(lastPinHandler?.('0000')).toBeTruthy();
+      epgMatched++;
+      live.refresh();
+      accessRev++;
+      live.refresh();
+      expect(pinPrompts).toBe(1);
+
+      // Acerta o PIN e refresca: busca e escopo permanecem preservados no mesmo perfil
+      expect(lastPinHandler?.('1234')).toBeUndefined();
+      live.refresh();
+      expect(view.field.value()).toBe('Canal');
+      expect(view.allCats).toBe(true);
+      expect(collectText(live.el)).toContain('Canal Restrito');
+
+      // Recriar LiveScreen após modo anônimo no mesmo perfil ainda preserva lastPlayedFocus
+      anon = true;
+      accessRev++;
+      const sameProfileLive = new LiveScreen(ctx);
+      try {
+        const sameView = sameProfileLive as unknown as typeof view;
+        expect(sameView.field.value()).toBe('Canal');
+        expect(sameView.allCats).toBe(true);
+      } finally {
+        sameProfileLive.onHide();
+      }
+
+      // Novo bloqueio no mesmo perfil remove canais restritos da grade/DOM via refresh sem abrir PIN
+      catLocked = true;
+      accessRev++;
+      live.refresh();
+      expect(pinPrompts).toBe(1);
+      expect(view.chView.itemCount).toBe(0);
+      expect(collectText(live.el)).not.toContain('Canal Restrito');
+    } finally {
+      live.onHide();
+    }
+  });
 });

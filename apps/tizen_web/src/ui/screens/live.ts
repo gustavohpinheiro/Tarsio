@@ -12,7 +12,7 @@ import { focusForTyping } from '../../input/dictation';
 import { ScopedSearch } from '../../core/catsearch';
 import type { CategoryInfo, EpgChannelCandidate, Item, NowNext } from '../../types';
 import { hasKey, epgErrorText, fmtClock, tr } from '../strings';
-import { profileAccessKey, type Ctx } from '../ctx';
+import { profileIdentityKey, readProfileKeys, type Ctx } from '../ctx';
 import { clear, h } from '../dom';
 import type { ModalBase } from '../modal';
 import { displayCategoryNames } from '../catnames';
@@ -194,9 +194,9 @@ export class LiveScreen extends MainScreen {
       h('div', { class: 'cols' }, left, h('div', { class: 'col-gap' }), mid, h('div', { class: 'col-gap' }), right),
     );
     this.buildCats();
-    const profileKey = profileAccessKey(ctx);
-    this.lastProfileKey = profileKey;
-    if (lastPlayedFocus && lastPlayedFocus.profile !== profileKey) lastPlayedFocus = null;
+    const { identity, access } = readProfileKeys(ctx);
+    this.lastProfileKey = identity;
+    if (lastPlayedFocus && lastPlayedFocus.profile !== identity) lastPlayedFocus = null;
     const last = ctx.resume.lastLiveCategory();
     const idx = Math.max(0, this.cats.findIndex((c) => c.id === last));
     this.catView.setFocus(idx);
@@ -205,6 +205,7 @@ export class LiveScreen extends MainScreen {
       this.allCats = lastPlayedFocus.allCats;
     }
     this.selectCategory(this.cats[idx]?.id ?? '');
+    this.sig = this.sigOf(access);
     if (lastPlayedFocus && lastPlayedFocus.category === this.catId && this.ctx.playback.currentId === lastPlayedFocus.id) {
       this.chView.setFocus(lastPlayedFocus.index);
       this.updateSide();
@@ -234,26 +235,32 @@ export class LiveScreen extends MainScreen {
     this.catView.setData(this.cats.length, (i) => this.cats[i]);
   }
 
+  private sigOf(access: string): string {
+    const c = this.ctx.snap().counts;
+    return `${access}|${c.live}|${c.epg_matched}|${this.ctx.isLight() ? 1 : 0}`;
+  }
+
   refresh(): void {
-    const profileKey = profileAccessKey(this.ctx);
-    if (lastPlayedFocus && lastPlayedFocus.profile !== profileKey) lastPlayedFocus = null;
-    if (profileKey !== this.lastProfileKey) {
-      this.lastProfileKey = profileKey;
+    const { identity, access } = readProfileKeys(this.ctx);
+    const identityChanged = identity !== this.lastProfileKey;
+    if (lastPlayedFocus && lastPlayedFocus.profile !== identity) lastPlayedFocus = null;
+    if (identityChanged) {
+      this.lastProfileKey = identity;
       this.field.setValue('', true);
       this.allCats = false;
       this.updateToggle();
     }
-    const c = this.ctx.snap().counts;
-    const sig = `${profileKey}|${c.live}|${c.epg_matched}|${this.ctx.isLight() ? 1 : 0}`;
+    const sig = this.sigOf(access);
     if (sig === this.sig) return;
     this.sig = sig;
     this.epgCache.clear();
     this.scoped.invalidate();
     this.buildCats();
-    this.selectCategory(this.catId, true);
+    const targetCat = this.cats.some((c) => c.id === this.catId) ? this.catId : '';
+    this.selectCategory(targetCat, !identityChanged, false);
   }
 
-  private selectCategory(id: string, keepFocus = false): void {
+  private selectCategory(id: string, keepFocus = false, prompt = true): void {
     this.catId = id;
     this.markCategory();
     this.ctx.resume.setLastLiveCategory(id);
@@ -265,8 +272,10 @@ export class LiveScreen extends MainScreen {
     if (probe.locked) {
       this.results = null;
       this.chView.setData(0, () => undefined);
+      this.countEl.textContent = '';
+      this.empty.style.display = 'none';
       this.epgBox.textContent = tr('live.locked');
-      this.askPin(id);
+      if (prompt) this.askPin(id);
       return;
     }
     this.applyQuery(this.field.value(), keepFocus);
@@ -661,7 +670,7 @@ export class LiveScreen extends MainScreen {
     if (!it) return;
     // uma prévia ainda por começar não pode abrir depois da tela cheia
     if (this.timer) clearTimeout(this.timer);
-    lastPlayedFocus = { profile: profileAccessKey(this.ctx), id: it.id, category: this.catId, index: this.chView.focusIndex, query: this.field.value(), allCats: this.allCats };
+    lastPlayedFocus = { profile: profileIdentityKey(this.ctx), id: it.id, category: this.catId, index: this.chView.focusIndex, query: this.field.value(), allCats: this.allCats };
     this.ctx.playItem(it.id);
   }
 
