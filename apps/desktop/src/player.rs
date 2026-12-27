@@ -453,9 +453,11 @@ impl Player {
             }
             "playerFilter" => {
                 let name = text(0).to_string();
-                let mut session = lock(&self.session);
-                self.with(|mpv| self.apply_filter(mpv, &name));
-                session.choices.filter = Some(name);
+                let mpv = self.current();
+                lock(&self.session).choices.filter = Some(name.clone());
+                if let Some(mpv) = mpv {
+                    self.apply_filter(&mpv, &name);
+                }
             }
             "toggleMute" => {
                 let mut audio = lock(&self.audio_state);
@@ -657,9 +659,13 @@ impl Player {
     }
 
     fn seek(&self, seconds: f64) {
+        let mpv = self.current();
         let mut session = lock(&self.session);
         if session.loaded {
-            self.with(|mpv| seek_to(mpv, seconds));
+            drop(session);
+            if let Some(mpv) = mpv {
+                seek_to(&mpv, seconds);
+            }
         } else {
             // the file is not there to be sought yet
             session.choices.seek = Some(seconds);
@@ -667,9 +673,11 @@ impl Player {
     }
 
     fn pause(&self, paused: bool) {
-        let mut session = lock(&self.session);
-        session.choices.paused = Some(paused);
-        self.with(|mpv| mpv.set("pause", if paused { "yes" } else { "no" }));
+        let mpv = self.current();
+        lock(&self.session).choices.paused = Some(paused);
+        if let Some(mpv) = mpv {
+            mpv.set("pause", if paused { "yes" } else { "no" });
+        }
     }
 
     fn configure(&self, mpv: &Mpv, options: &Value, live: bool, choices: &Choices) {
@@ -721,9 +729,13 @@ impl Player {
     }
 
     fn select_track(&self, kind: &str, index: f64) {
+        let mpv = self.current();
         let mut session = lock(&self.session);
         if session.loaded {
-            self.with(|mpv| apply_track(mpv, kind, index));
+            drop(session);
+            if let Some(mpv) = mpv {
+                apply_track(&mpv, kind, index);
+            }
         } else {
             // no track list yet: picked when the file is there
             session.choices.tracks.retain(|(picked, _)| picked != kind);
@@ -1143,5 +1155,52 @@ mod tests {
         let _ = player.engine().expect("recreate after quit");
         assert!(saw_both_unlocked.load(Ordering::SeqCst), "engine() held lock during quit thread join");
         player.shutdown();
+    }
+
+    #[test]
+    fn pause_seek_filter_and_track_do_not_hold_session_while_locking_engine() {
+        struct NoopStage;
+        impl Stage for NoopStage {
+            fn video_window(&self) -> Option<isize> { None }
+            fn set_video_visible(&self, _v: bool) {}
+            fn set_video_rect(&self, _x: f64, _y: f64, _w: f64, _h: f64, _c: f64) {}
+            fn set_video_rect_clipped(&self, _s: layout::Rect, _c: layout::Rect, _cw: f64) {}
+            fn run_script(&self, _s: String) {}
+            fn set_awake(&self, _a: bool) {}
+            fn filter_folder(&self) -> PathBuf { PathBuf::new() }
+            fn hls_variant(&self, _u: &str, _a: &str, _c: &AtomicBool) -> Option<HlsTarget> { None }
+            fn hold_background(&self) {}
+        }
+
+        let player = Arc::new(Player::new(Arc::new(NoopStage), PathBuf::new()));
+        lock(&player.session).loaded = true;
+        let engine_guard = lock(&player.engine);
+        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for kind in 0..4 {
+            let p = Arc::clone(&player);
+            let s = Arc::clone(&started);
+            handles.push(std::thread::spawn(move || {
+                s.fetch_add(1, Ordering::SeqCst);
+                match kind {
+                    0 => p.pause(true),
+                    1 => p.seek(1.0),
+                    2 => { p.call("playerFilter", &[json!("bw")]); }
+                    _ => p.select_track("audio", 0.0),
+                }
+            }));
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while started.load(Ordering::SeqCst) < 4 {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        let session_free = player.session.try_lock().is_ok();
+        drop(engine_guard);
+        for h in handles {
+            let _ = h.join();
+        }
+        assert!(session_free, "a control call held `session` while waiting for `engine`");
     }
 }
