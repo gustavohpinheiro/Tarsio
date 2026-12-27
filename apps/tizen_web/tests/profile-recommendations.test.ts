@@ -242,7 +242,7 @@ function makeCtx(core: Core, store: Store, resume: ResumeStore, overrides: Parti
     toast: () => {},
     prefs: () => ({}) as ReturnType<Ctx['prefs']>,
     savePrefs: () => {},
-    audioPrefs: () => ({ normalization: 'off', equalizer: 'off', gainDb: 0 }),
+    audioPrefs: () => ({ normalization: 'off', equalizer: 'flat', gainDb: 0 }),
     setAudio: () => {},
     nowSec: () => 1_700_000_000,
     persistUser: () => { rev++; },
