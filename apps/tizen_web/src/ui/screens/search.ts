@@ -13,7 +13,7 @@ import { withVoiceNotice } from '../voice-notice';
 import { subscribeBootStages } from '../../core/boot-metrics';
 import type { Item } from '../../types';
 import { cardOfItem, fillCard, sizePosterCell, type CardData } from '../cards';
-import type { Ctx } from '../ctx';
+import { readProfileKeys, type Ctx } from '../ctx';
 import { h } from '../dom';
 import { emptyState } from '../empty';
 import { loadingIndicator } from '../loading';
@@ -48,6 +48,7 @@ export function searchCard(it: Item, card: CardData): CardData {
 }
 
 export class SearchScreen extends MainScreen {
+  private lastProfileKey: string | null = null;
   private lastQueryKey: string | null = null;
   private lastRenderKey: string | null = null;
   private zone2: Zone2 = 'field';
@@ -171,13 +172,15 @@ export class SearchScreen extends MainScreen {
 
   private runSearch(): void {
     const q = this.field.value();
+    const { identity, access } = readProfileKeys(this.ctx);
     const queryKey = searchKey(q, this.ctx.snap().counts);
-    const renderKey = `${queryKey}|${this.ctx.stateRevision()}|${this.ctx.isLight() ? 1 : 0}`;
+    const renderKey = `${access}|${queryKey}|${this.ctx.stateRevision()}|${this.ctx.isLight() ? 1 : 0}`;
     if (renderKey === this.lastRenderKey) {
       this.showResults(q);
       return;
     }
-    const sameQuery = queryKey === this.lastQueryKey;
+    const sameQuery = queryKey === this.lastQueryKey && identity === this.lastProfileKey;
+    this.lastProfileKey = identity;
     this.lastQueryKey = queryKey;
     this.lastRenderKey = renderKey;
     const keep = this.view.focusIndex;
