@@ -81,6 +81,9 @@ struct EngineInstance {
     discard: Arc<AtomicBool>,
 }
 
+/// Lock order (outermost to innermost):
+/// `opening` -> `audio_state` -> `retiring` -> `engine` -> `session` (`audio_filter` and `cancel`
+/// are leaf locks). Never take `audio_state` while holding `engine`.
 pub struct Player {
     stage: Arc<dyn Stage>,
     exe_dir: PathBuf,
@@ -344,6 +347,7 @@ impl Player {
 
     fn engine(&self) -> Result<Arc<Mpv>, String> {
         self.finish_retiring();
+        let audio = lock(&self.audio_state);
         let mut engine = lock(&self.engine);
         if self.quit.swap(false, Ordering::SeqCst) {
             if let Some(inst) = engine.take() {
@@ -358,9 +362,8 @@ impl Player {
         let mut settings = options(self.stage.video_window());
         settings.extend(self.overrides.iter().cloned());
         let mpv = Arc::new(Mpv::open(&candidates, &settings)?);
-        let (volume, muted) = *lock(&self.audio_state);
-        mpv.set("volume", &volume.to_string());
-        mpv.set("mute", if muted { "yes" } else { "no" });
+        mpv.set("volume", &audio.0.to_string());
+        mpv.set("mute", if audio.1 { "yes" } else { "no" });
         let discard = Arc::new(AtomicBool::new(false));
         let events = EventLoop {
             mpv: Arc::clone(&mpv),

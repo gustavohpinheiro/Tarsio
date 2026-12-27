@@ -1707,3 +1707,72 @@ fn live_hls_with_curl_preserves_http_error_classes() {
     }
     player.shutdown();
 }
+
+#[test]
+fn changing_volume_during_curl_channel_changes_does_not_deadlock() {
+    let _turn = alone();
+    let server = serve_with(
+        |path, _| match path {
+            "/a.m3u8" | "/b.m3u8" => Some(media_playlist(&SEGMENTS, true)),
+            p if p.starts_with("/s") && p.ends_with(".ts") => Some(CLIP.repeat(2)),
+            _ => None,
+        },
+        false,
+        true,
+    );
+    let (player, events) = player(&SILENT);
+    let stop_vol = Arc::new(AtomicBool::new(false));
+    let completed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let done = Arc::new(AtomicBool::new(false));
+
+    let p_vol = Arc::clone(&player);
+    let stop_v = Arc::clone(&stop_vol);
+    let vol_thread = std::thread::spawn(move || {
+        let mut step = 0usize;
+        while !stop_v.load(std::sync::atomic::Ordering::SeqCst) {
+            let delta = if step % 2 == 0 { -5 } else { 5 };
+            p_vol.call("changeVolume", &[json!(delta)]);
+            if step % 3 == 0 {
+                p_vol.call("toggleMute", &[]);
+            }
+            p_vol.call("volumeState", &[]);
+            step += 1;
+            std::thread::sleep(Duration::from_millis(33));
+        }
+    });
+
+    let p_open = Arc::clone(&player);
+    let ev_open = Arc::clone(&events);
+    let base = server.base.clone();
+    let comp_w = Arc::clone(&completed);
+    let done_w = Arc::clone(&done);
+    let open_thread = std::thread::spawn(move || {
+        for gen in 1u64..=15 {
+            let path = if gen % 2 == 1 { "/a.m3u8" } else { "/b.m3u8" };
+            open(&p_open, gen, &format!("{base}{path}"), true);
+            assert!(
+                wait_for(&ev_open, |e| e["g"] == gen && e["v"] == "playing"),
+                "gen={gen}: {:?}",
+                lock(&ev_open)
+            );
+            comp_w.store(gen as usize, std::sync::atomic::Ordering::SeqCst);
+        }
+        done_w.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(25);
+    while !done.load(std::sync::atomic::Ordering::SeqCst) {
+        if Instant::now() >= deadline {
+            stop_vol.store(true, std::sync::atomic::Ordering::SeqCst);
+            panic!(
+                "deadlock between volume calls and engine() during 15 curl channel changes (stuck at {}/15)",
+                completed.load(std::sync::atomic::Ordering::SeqCst)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    stop_vol.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = open_thread.join();
+    let _ = vol_thread.join();
+    player.shutdown();
+}
