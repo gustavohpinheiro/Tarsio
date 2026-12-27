@@ -20,24 +20,34 @@ class Node_ {
   all(): Node_[] { return [this as Node_].concat(...this.children.map(c => c.all())); }
 }
 
-function setup(over: { relay?: boolean; child?: boolean; fail?: boolean; sources?: number } = {}) {
+function setup(over: { relay?: boolean; child?: boolean; fail?: boolean; sources?: number; touch?: boolean; relayUrl?: string; account?: boolean } = {}) {
   const state = { step: 'welcome', sources: Array.from({ length: over.sources ?? 0 }, () => ({ id: 's1' })) as { id: string }[] };
   const create = vi.fn(async () => { if (over.fail) throw new Error('rede'); return 'https://relay.example/#room'; });
-  const dispatch = vi.fn(); const toast = vi.fn(); const type = vi.fn();
+  const dispatch = vi.fn(); const toast = vi.fn(); const type = vi.fn(); const openAccount = over.account ? vi.fn() : undefined;
   const revoke = vi.fn(); const closeAll = vi.fn();
   const relay = { enabled: true, create, revoke, provisional: true };
+  if (over.touch) {
+    vi.stubGlobal('document', {
+      documentElement: { classList: { contains: (c: string) => c === 'touch' } },
+      createElement: () => new Node_(),
+      createTextNode: (s: string) => Object.assign(new Node_(), { textContent: s }),
+      getElementById: () => null,
+      querySelectorAll: () => [],
+    });
+  }
   const ctx = {
     relay: over.relay === false ? undefined : relay,
+    relayUrl: over.relayUrl,
     modal: { closeAll },
     core: { raw: { t: (k: string) => k, profiles: () => JSON.stringify({ active: 'p', profiles: [{ id: 'p', child: !!over.child }] }) } },
     snap: () => ({ onboarding: { step: state.step, title: 'Bem-vindo', body: '', last: false }, sources: state.sources }),
     dispatch, toast, savePrefs: vi.fn(),
   } as unknown as Ctx;
-  const screen = new OnboardingScreen(ctx, type);
+  const screen = new OnboardingScreen(ctx, type, openAccount);
   const root = screen.el as unknown as Node_;
   const buttons = () => root.all().filter(n => n.className.split(' ').includes('btn'));
   const focused = () => buttons().find(n => n.className.split(' ').includes('focus'))!.textContent;
-  return { screen, root, state, relay, create, revoke, closeAll, dispatch, toast, type, buttons, focused };
+  return { screen, root, state, relay, create, revoke, closeAll, dispatch, toast, type, openAccount, buttons, focused };
 }
 
 const flush = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
@@ -171,5 +181,31 @@ describe('primeira abertura', () => {
   it('com fontes já cadastradas mantém o assistente anterior', () => {
     const t = setup({ sources: 1 });
     expect(t.buttons().map(b => b.textContent)).toContain('onboarding.next');
+  });
+});
+
+describe('primeira abertura no toque (celular e tablet)', () => {
+  it('põe adicionar aqui primeiro (principal), depois Conta Tarsio e por último parear outro aparelho', async () => {
+    const { overrideStrings } = await import('../src/ui/strings');
+    const { TOUCH_STRINGS } = await import('../src/ui/touch-strings');
+    overrideStrings(TOUCH_STRINGS);
+    try {
+      const t = setup({ touch: true, account: true, relayUrl: 'https://relay.example' });
+      const labels = t.buttons().map(b => b.textContent);
+      const addIdx = labels.indexOf('Adicionar lista aqui');
+      const accIdx = labels.indexOf('Entrar na Conta Tarsio');
+      const pairIdx = labels.indexOf('Parear outro aparelho');
+      expect(addIdx).toBe(0);
+      expect(accIdx).toBe(1);
+      expect(pairIdx).toBe(2);
+      expect(t.buttons()[addIdx].className.split(' ')).toContain('primary');
+      expect(t.buttons()[pairIdx].className.split(' ')).not.toContain('primary');
+      expect(t.focused()).toBe('Adicionar lista aqui');
+      const texts = t.root.all().map(n => n.textContent);
+      expect(texts.some(s => /QR code que aparece aqui/i.test(s))).toBe(false);
+      expect(texts.some(s => /não fornece canais/i.test(s))).toBe(true);
+    } finally {
+      overrideStrings({});
+    }
   });
 });

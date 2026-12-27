@@ -23,4 +23,17 @@ describe('textos de toque', () => {
     setLang('en');
     expect(tr('live.press_ok')).toContain('Tap a channel');
   });
+  it('na primeira abertura e pareamento não mandam ler o QR com o celular nem citam TV', () => {
+    const required = [
+      'first.subtitle', 'first.type', 'first.phone', 'first.step1', 'first.step2', 'first.step3',
+      'first.qr_step1', 'first.qr_step2', 'first.qr_step3', 'first.waiting', 'first.received', 'first.failed_hint',
+      'relay.pair', 'relay.scan', 'relay.device', 'relay.source',
+    ];
+    for (const k of required) expect(TOUCH_STRINGS[k], k).toBeDefined();
+    for (const k of required) {
+      for (const text of TOUCH_STRINGS[k]) {
+        expect(text, `${k}: ${text}`).not.toMatch(/\bTV\b|living room|salão|salón|\bcelular\b|\bphone\b|\bmóvil\b|\bteléfono\b/i);
+      }
+    }
+  });
 });

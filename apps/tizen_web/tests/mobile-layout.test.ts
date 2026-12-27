@@ -99,3 +99,15 @@ it('no Ao vivo em pé canal sem número não deixa espaço vazio antes do logoti
   expect(css).toMatch(/html\.mobile-portrait\s+\.screen-live\s+\.row\s+\.num:empty\s*\{\s*display:\s*none;\s*\}/);
   expect(css).toMatch(/html\.mobile-portrait\s+\.screen-live\s+\.row\s+\.num:empty\s*\+\s*\*\s*\{\s*margin-left:\s*0;\s*\}/);
 });
+
+it('primeira abertura no celular usa uma coluna, mascote menor em cima, áreas seguras, rolagem e texto >= 14px', () => {
+  const css = readFileSync(join(__dirname, '../src/ui/mobile.css'), 'utf8');
+  expect(css).toMatch(/html\.mobile\s+\.first-run\s*\{[^}]*flex-direction:\s*column/);
+  expect(css).toMatch(/html\.mobile\s+\.first-run\s*\{[^}]*justify-content:\s*flex-start/);
+  expect(css).toMatch(/html\.mobile\s+\.first-run\s*\{[^}]*safe-area-inset-/);
+  expect(css).toMatch(/html\.mobile\s+\.first-mascot\s*\{[^}]*display:\s*block[^}]*order:\s*-1/);
+  expect(css).not.toMatch(/html\.mobile\s+\.first-mascot\s*\{\s*display:\s*none/);
+  expect(css).not.toMatch(/html\.mobile\s+\.first-main\s+\.onboarding-steps\s*\{[^}]*font-size:\s*1[0-3]px/);
+  expect(css).not.toMatch(/html\.mobile\s+\.(?:first-main\s+\.)?disclaimer\s*\{[^}]*font-size:\s*1[0-3]px/);
+  expect(css).toMatch(/html\.mobile\s+\.first-done\s+h1\s*\{[^}]*font-size:\s*(?:1[4-9]|[2-3]\d)px/);
+});

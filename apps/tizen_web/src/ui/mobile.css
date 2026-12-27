@@ -48,7 +48,7 @@ html.mobile .vview.vfit { flex: 1 1 0; min-height: 0; height: auto; }
 html.mobile .content > h1 { flex: none; }
 
 /* ---------- controles ---------- */
-html.mobile .btn { height: 44px; padding: 0 14px; font-size: 14px; margin: 0 8px 8px 0; border-radius: 10px; }
+html.mobile .btn { min-height: 44px; min-width: 44px; height: auto; padding: 8px 14px; font-size: 14px; margin: 0 8px 8px 0; border-radius: 10px; }
 html.mobile .chip { min-height: 44px; font-size: 14px; }
 html.mobile .row { font-size: 15px; padding: 0 8px; }
 html.mobile .row .sub { font-size: 12px; }
@@ -58,10 +58,12 @@ html.mobile .row .badge { font-size: 12px; }
 html.mobile .col { padding: 6px; }
 html.mobile .col-title { font-size: 13px; padding: 2px 6px 6px; }
 html.mobile .muted { font-size: 13px; }
-html.mobile .center-box { margin: 24px auto 0; max-width: 520px; }
+html.mobile .center-box { width: 100%; max-width: 520px; margin: auto; padding: calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px)); }
+html.mobile .center-box .brand-mascot { width: 88px; height: 88px; }
+html.mobile-land .center-box .brand-mascot { width: 56px; height: 56px; }
 html.mobile .center-box h1 { font-size: 22px; }
 html.mobile .center-box p { font-size: 14px; }
-html.mobile .disclaimer { font-size: 12px; margin-top: 12px; padding: 8px 12px; }
+html.mobile .disclaimer { font-size: 14px; line-height: 1.4; margin-top: 12px; padding: 10px 14px; }
 
 /* ---------- diálogos e avisos ---------- */
 html.mobile .modal, html.mobile .news-modal { width: 94vw; max-width: 560px; max-height: 92%; overflow: auto; padding: 14px 16px; border-radius: 12px; }
@@ -80,32 +82,41 @@ html.mobile .status-bar.active { top: 4px; bottom: auto; left: auto; right: 8px;
 html.mobile body.background-task-active .screen:not(.screen-live):not(.screen-home) .content { padding-top: 40px; }
 
 /* ---------- primeira abertura ---------- */
-html.mobile .first-run { justify-content: center; overflow-y: auto; padding: 16px 20px; }
-html.mobile .first-mascot { display: none; }
-html.mobile .first-main { width: 100%; max-width: 460px; margin: auto; }
-html.mobile .first-head { margin-bottom: 10px; }
+html.mobile .onboarding-active .screen { overflow-y: auto; overflow-x: hidden; touch-action: pan-y; -webkit-overflow-scrolling: touch; }
+html.mobile .first-run { flex-direction: column; align-items: stretch; justify-content: flex-start; overflow-y: auto; overflow-x: hidden; touch-action: pan-y; -webkit-overflow-scrolling: touch; padding: calc(20px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) calc(24px + env(safe-area-inset-bottom, 0px)) calc(20px + env(safe-area-inset-left, 0px)); }
+html.mobile .first-mascot { display: block; order: -1; width: auto; text-align: center; margin: 0 auto 10px; flex: none; }
+html.mobile .first-mascot .brand-mascot { width: 88px; height: 88px; }
+html.mobile-land .first-mascot { margin-bottom: 6px; }
+html.mobile-land .first-mascot .brand-mascot { width: 56px; height: 56px; }
+html.mobile .first-main { width: 100%; max-width: 480px; margin: 0 auto; flex: none; }
+html.mobile-land .first-main { max-width: 560px; }
+html.mobile .first-head { margin-bottom: 8px; }
 html.mobile .first-head h1 { font-size: 24px; }
 html.mobile .first-logo { margin-right: 12px; }
 html.mobile .first-logo .brand-mascot { width: 48px; height: 48px; }
 html.mobile .first-main .first-sub { margin: 2px 0 12px; font-size: 15px; }
-html.mobile .first-main .onboarding-steps { font-size: 13px; margin-bottom: 14px; }
-html.mobile .first-actions > .btn, html.mobile .first-actions > .btn.quiet { width: 100%; height: 48px; margin: 0 0 8px; font-size: 15px; }
+html.mobile .first-main .onboarding-steps { font-size: 14px; line-height: 1.45; margin-bottom: 14px; }
+html.mobile .first-actions > .btn, html.mobile .first-actions > .btn.quiet { width: 100%; min-height: 48px; height: auto; padding: 10px 16px; margin: 0 0 8px; font-size: 15px; white-space: normal; text-align: center; }
 html.mobile .first-more { flex-wrap: wrap; margin-top: 0; }
-html.mobile .first-more > .btn { height: 44px; margin: 0 8px 8px 0; padding: 0 14px; font-size: 14px; }
-html.mobile .first-main .disclaimer { width: 100%; margin-top: 8px; font-size: 12px; }
-html.mobile .first-phone { width: 280px; margin: auto 0 auto 20px; padding: 14px 0; }
+html.mobile .first-more > .btn { min-height: 44px; min-width: 44px; height: auto; margin: 0 8px 8px 0; padding: 10px 14px; font-size: 14px; white-space: normal; }
+html.mobile .first-main .disclaimer { width: 100%; margin-top: 8px; font-size: 14px; line-height: 1.4; padding: 0; }
+html.mobile .first-phone { width: 100%; max-width: 340px; margin: 12px auto 0; padding: 14px; flex: none; }
 html.mobile .first-phone h2 { font-size: 16px; margin-bottom: 8px; }
-html.mobile .first-phone p { font-size: 13px; margin: 8px 10px 0; }
+html.mobile .first-phone p { font-size: 14px; margin: 8px 10px 0; }
 html.mobile .first-qr { width: 200px; height: 200px; }
-html.mobile .first-done h1 { font-size: 30px; margin-bottom: 16px; }
-html.mobile .first-done .loading-mark .brand-mascot { width: 120px; height: 120px; }
+html.mobile .center-box.first-done { height: auto; min-height: 100%; }
+html.mobile .first-done h1 { font-size: 24px; margin-bottom: 14px; }
+html.mobile .first-done .loading-mark .brand-mascot { width: 96px; height: 96px; }
+html.mobile-land .first-done .loading-mark .brand-mascot { width: 64px; height: 64px; }
+html.mobile .first-done .loading-label { font-size: 15px; margin-top: 12px; }
+html.mobile .first-done .loading-dots { font-size: 14px; }
 html.mobile .loading-label { font-size: 14px; }
 html.mobile .loading-mark .brand-mascot { width: 72px; height: 72px; }
 html.mobile .loading-indicator.compact .loading-mark .brand-mascot { width: 24px; height: 24px; }
 html.mobile .loading-indicator.compact .loading-label { font-size: 13px; }
 html.mobile .splash { font-size: 14px; }
 html.mobile .splash svg { font-size: 64px; }
-html.mobile .onboarding-active .center-box p, html.mobile .onboarding-active .onboarding-steps { font-size: 14px; }
+html.mobile .onboarding-active .center-box p, html.mobile .onboarding-active .onboarding-steps, html.mobile .onboarding-active .disclaimer { font-size: 14px; }
 
 /* ---------- capas e busca ---------- */
 html.mobile .poster { margin: 4px; }

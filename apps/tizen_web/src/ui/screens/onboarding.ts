@@ -9,6 +9,7 @@ import type { LogicalKey } from '../../input/keys';
 import type { Ctx, Screen } from '../ctx';
 import { clear, h, LOGO_SVG } from '../dom';
 import { isDesktopUi, shellCall } from '../desktopmode';
+import { isTouchUi } from '../touch';
 import { setLang, tr, type Lang } from '../strings';
 import { loadingIndicator } from '../loading';
 import { REFRESH_ON_OPEN } from '../../core/storage';
@@ -138,15 +139,23 @@ export class OnboardingScreen implements Screen {
       : null;
     if (this.firstRun()) {
       const child = this.child();
-      if (this.ctx.relay?.enabled && !child) {
+      const touch = isTouchUi();
+      const qrOpen = this.phone === 'waiting' || this.phone === 'creating';
+      if (!touch && this.ctx.relay?.enabled && !child) {
         // com o QR aberto, o primeiro botão o fecha: o foco não passa para "Digitar na TV" como se fosse o principal
-        if (this.phone === 'waiting' || this.phone === 'creating') a.push({ label: tr('first.close_qr'), quiet: true, run: () => { this.closePhone(); this.draw(); } });
+        if (qrOpen) a.push({ label: tr('first.close_qr'), quiet: true, run: () => { this.closePhone(); this.draw(); } });
         else a.push({ label: tr(this.phone === 'failed' ? 'first.retry' : 'first.phone'), run: () => this.startPhone(), primary: true });
       }
-      a.push({ label: tr('first.type'), run: this.openAddSource, primary: !a.length });
+      if (touch && qrOpen) {
+        a.push({ label: tr('first.close_qr'), quiet: true, run: () => { this.closePhone(); this.draw(); } });
+      }
+      a.push({ label: tr('first.type'), run: this.openAddSource, primary: touch ? !qrOpen : !a.length });
       if (isDesktopUi() && !child) a.push({ label: tr('desktop.open_file'), run: () => { shellCall('openPlaylist'); } });
       const openAccount = this.openAccount;
       if (openAccount && !child && accountRelayBase(this.ctx.relayUrl)) a.push({ label: tr('first.account'), run: () => { this.closePhone(); this.draw(); openAccount(); } });
+      if (touch && this.ctx.relay?.enabled && !child && !qrOpen) {
+        a.push({ label: tr(this.phone === 'failed' ? 'first.retry' : 'first.phone'), run: () => this.startPhone() });
+      }
       if (demo) a.push({ ...demo, small: true });
       a.push({ label: tr('set.language'), run: () => this.ctx.dispatch({ type: snap.onboarding.step === 'welcome' ? 'onboarding_next' : 'onboarding_back' }), small: true });
       a.push({ label: t('onboarding.skip'), run: () => this.ctx.dispatch({ type: 'onboarding_skip' }), small: true });
@@ -209,7 +218,7 @@ export class OnboardingScreen implements Screen {
   private firstRunView(acts: Action[], btns: HTMLElement[]): HTMLElement {
     const phoneAvailable = !!this.ctx.relay?.enabled && !this.child();
     const steps = this.phone === 'creating' || this.phone === 'waiting' ? ['first.qr_step1', 'first.qr_step2', 'first.qr_step3']
-      : phoneAvailable ? ['first.step1', 'first.step2', 'first.step3'] : ['first.type_step1', 'first.type_step2', 'first.step3'];
+      : phoneAvailable && !isTouchUi() ? ['first.step1', 'first.step2', 'first.step3'] : ['first.type_step1', 'first.type_step2', 'first.step3'];
     const panel = this.phone === 'creating' ? h('div', { class: 'first-phone' }, loadingIndicator(tr('relay.loading')))
       : this.phone === 'waiting' ? h('div', { class: 'first-phone' }, h('h2', { text: tr('relay.scan') }), h('img', { class: 'first-qr', attrs: { src: this.qr, alt: tr('relay.scan') } }), h('p', { text: tr('first.waiting') }))
       : this.phone === 'failed' ? h('div', { class: 'first-phone' }, h('h2', { text: tr('first.failed') }), h('p', { text: tr('first.failed_hint') }))
