@@ -12,7 +12,7 @@ import { ScopedSearch } from '../../core/catsearch';
 import { moveInGrid, PageCache, VirtualView } from '../virtual';
 import type { Item, Kind } from '../../types';
 import { cardOfItem, fillCard, sizePosterCell } from '../cards';
-import type { Ctx } from '../ctx';
+import { profileAccessKey, type Ctx } from '../ctx';
 import { h } from '../dom';
 import { displayCategoryNames } from '../catnames';
 import { MainScreen } from '../shell';
@@ -169,27 +169,34 @@ export class CatalogScreen extends MainScreen {
     this.build();
   }
 
-  refresh(): void {
+  private sigOf(): string {
     const s = this.ctx.snap();
     const c = s.counts;
-    const sig = `${this.ctx.stateRevision()}|${c.vod}|${c.series}|${this.ctx.isLight() ? 1 : 0}|${s.versions_ready ? 1 : 0}`;
-    if (sig === this.sig) return;
+    return `${profileAccessKey(this.ctx)}|${this.ctx.stateRevision()}|${c.vod}|${c.series}|${this.ctx.isLight() ? 1 : 0}|${s.versions_ready ? 1 : 0}`;
+  }
+
+  refresh(): void {
+    if (this.sigOf() === this.sig) return;
     this.build();
   }
 
   onHide(): void { clearTimeout(this.buildTimer); this.loading.dispose(); }
 
   private build(): void {
-    const s = this.ctx.snap();
-    const c = s.counts;
-    this.sig = `${this.ctx.stateRevision()}|${c.vod}|${c.series}|${this.ctx.isLight() ? 1 : 0}|${s.versions_ready ? 1 : 0}`;
+    this.sig = this.sigOf();
     this.scoped.invalidate();
+    this.cache = null;
+    this.results = null;
+    this.grid.setData(0, () => undefined);
+    this.countEl.textContent = '';
+    this.empty.style.display = 'none';
     const infos = this.ctx.core.categories(this.kind);
     this.cats = [
       { id: '', name: tr('common.all') },
       { id: FAV, name: tr('live.favorites_cat') },
       ...((names) => infos.map((c2, i) => ({ id: c2.id, name: names[i], count: c2.count, locked: c2.locked })))(displayCategoryNames(infos.map((c2) => c2.name))),
     ];
+    if (!this.cats.some((c2) => c2.id === this.catId)) this.catId = '';
     this.catView.setData(this.cats.length, (i) => this.cats[i]);
     this.catView.setFocus(Math.max(0, this.cats.findIndex((c2) => c2.id === this.catId)));
     clearTimeout(this.buildTimer);

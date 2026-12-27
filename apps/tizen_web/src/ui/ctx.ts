@@ -97,3 +97,20 @@ export interface Screen {
   /** O snapshot ou o catálogo mudou. */
   refresh?(): void;
 }
+
+/** Identidade do perfil ativo e seu estado de acesso, para isolar caches de tela entre perfis. */
+export function profileAccessKey(ctx: Pick<Ctx, 'core' | 'resume'>): string {
+  let active = '';
+  let authPending = false;
+  try {
+    const state = JSON.parse(ctx.core.raw.profiles?.() ?? '') as { active?: string; auth_pending?: boolean };
+    active = state.active ?? '';
+    authPending = !!state.auth_pending;
+  } catch {
+    /* núcleo simulado sem profiles() válido */
+  }
+  const resumeProfile = ctx.resume.activeProfile?.() ?? '';
+  const accessRev = ctx.core.raw.access_revision?.() ?? 0;
+  const anon = ctx.core.raw.anonymous?.() ? 1 : 0;
+  return `${active}|${resumeProfile}|${authPending ? 1 : 0}|${accessRev}|${anon}`;
+}

@@ -13,7 +13,7 @@ import type { LogicalKey } from '../../input/keys';
 import { episodeTag, type ResumeEntry } from '../../core/resume';
 import type { Item, SourceInfo } from '../../types';
 import { cardOfContinue, cardOfItem, fillCard, resolveContinueItem, type CardData } from '../cards';
-import type { Ctx } from '../ctx';
+import { profileAccessKey, type Ctx } from '../ctx';
 import { clear, h, ICONS } from '../dom';
 import { appendCover } from '../cover';
 import { releaseImages } from '../img';
@@ -37,7 +37,7 @@ const RAIL_W = 1544;
 const DESKTOP_CARD_W = 160;
 const DESKTOP_GAP = 16;
 
-const recommendationCache = new WeakMap<object, { signature: string; items: Item[] }>();
+const recommendationCache = new WeakMap<object, Map<string, { signature: string; items: Item[] }>>();
 
 type RailId = 'news' | 'recommended' | 'because' | 'continue' | 'favorites' | 'recent' | 'movies' | 'series';
 
@@ -162,6 +162,7 @@ export class HomeScreen extends MainScreen {
   private heroKey = '';
   private sig = '';
   private recommendationItems: Item[] = [];
+  private recommendationProfile = '';
   private recommendationGeneration = 0;
   private newsGeneration = 0;
   private newsVersion = '';
@@ -169,7 +170,6 @@ export class HomeScreen extends MainScreen {
 
   constructor(ctx: Ctx) {
     super(ctx, 'home');
-    this.recommendationItems = recommendationCache.get(ctx.core)?.items ?? [];
     this.build();
   }
 
@@ -192,7 +192,7 @@ export class HomeScreen extends MainScreen {
     const cont = this.ctx.resume.continueList(12).map((e) => `${e.id}@${e.pos}`).join(',');
     const fav = this.ctx.core.favorites(12).map((i) => i.id).join(',');
     const rec = this.ctx.resume.recentLive(12).map((i) => i.id).join(',');
-    return [this.ctx.store.load<number>('source_news_revision', 0), Math.floor(this.ctx.nowSec() / 3600), snap.sources.length, c.live, c.vod, c.series, fetchSig, getLang(), this.ctx.isLoading() ? 1 : 0, this.ctx.isBootLoading?.() ? 1 : 0, this.ctx.isLight() ? 1 : 0, cont, fav, rec, this.ctx.stateRevision(), this.ctx.core.raw.cache_home_count?.() ?? 0, this.ctx.core.raw.recommendation_revision?.() ?? 0].join('|');
+    return [this.ctx.store.load<number>('source_news_revision', 0), Math.floor(this.ctx.nowSec() / 3600), snap.sources.length, c.live, c.vod, c.series, fetchSig, getLang(), this.ctx.isLoading() ? 1 : 0, this.ctx.isBootLoading?.() ? 1 : 0, this.ctx.isLight() ? 1 : 0, cont, fav, rec, profileAccessKey(this.ctx), this.ctx.stateRevision(), this.ctx.core.raw.cache_home_count?.() ?? 0, this.ctx.core.raw.recommendation_revision?.() ?? 0].join('|');
   }
 
   private build(): void {
@@ -203,18 +203,31 @@ export class HomeScreen extends MainScreen {
     const focusedId = focused?.id;
     const focusedIndex = focused?.view.focusIndex ?? 0;
     this.sig = sig;
+    const recProfile = profileAccessKey(this.ctx);
+    if (recProfile !== this.recommendationProfile) {
+      this.recommendationProfile = recProfile;
+      this.recommendationItems = [];
+      this.recommendationGeneration++;
+      this.newsItems = [];
+      this.newsGeneration++;
+      this.newsVersion = '';
+    }
     const newsVersion = this.newsSignature();
     if (this.newsVersion !== newsVersion) {
       this.newsVersion = newsVersion;
       void this.loadNews(newsVersion);
     }
     if (this.ctx.isBootLoading?.() && this.ctx.core.raw.cache_recommendations) {
+      this.recommendationGeneration++;
       try { this.recommendationItems = JSON.parse(this.ctx.core.raw.cache_recommendations()) as Item[]; } catch { this.recommendationItems = []; }
     } else if (!this.skipRecommendationLoad) {
       const recSig = this.recommendationSignature();
-      const cached = recommendationCache.get(this.ctx.core);
+      const cached = recommendationCache.get(this.ctx.core)?.get(recProfile);
       if (cached?.signature === recSig) this.recommendationItems = cached.items;
-      else void this.loadRecommendations(recSig);
+      else {
+        this.recommendationItems = [];
+        void this.loadRecommendations(recProfile, recSig);
+      }
     }
     if (this.heroTimer) clearTimeout(this.heroTimer);
     clear(this.content);
@@ -367,7 +380,7 @@ export class HomeScreen extends MainScreen {
 
   private newsSignature(): string {
     const counts = this.ctx.snap().counts;
-    return `${this.ctx.store.load<number>('source_news_revision', 0)}:${Math.floor(this.ctx.nowSec() / 3600)}:${counts.live}:${counts.vod}:${counts.series}`;
+    return `${profileAccessKey(this.ctx)}:${this.ctx.store.load<number>('source_news_revision', 0)}:${Math.floor(this.ctx.nowSec() / 3600)}:${counts.live}:${counts.vod}:${counts.series}`;
   }
 
   private async loadNews(version: string): Promise<void> {
@@ -381,33 +394,42 @@ export class HomeScreen extends MainScreen {
   }
 
   private recommendationSignature(): string {
-    return [this.ctx.core.raw.recommendation_revision?.() ?? '', this.ctx.resume.recommendationRevision()].join('|');
+    return [profileAccessKey(this.ctx), this.ctx.core.raw.recommendation_revision?.() ?? '', this.ctx.resume.recommendationRevision()].join('|');
   }
 
-  private async loadRecommendations(signature: string): Promise<void> {
+  private async loadRecommendations(profileKey: string, signature: string): Promise<void> {
     const raw = this.ctx.core.raw;
     const generation = ++this.recommendationGeneration;
+    const current = () =>
+      generation === this.recommendationGeneration &&
+      profileAccessKey(this.ctx) === profileKey &&
+      this.recommendationSignature() === signature;
     if (!raw.recommendations_begin || !raw.recommendations_total || !raw.recommendations_step || !raw.recommendations_finish) return;
     await yieldToUi();
-    if (generation !== this.recommendationGeneration || this.recommendationSignature() !== signature) return;
+    if (!current()) return;
     const hasSignals = raw.recommendations_begin(Math.floor(Date.now() / 1000), JSON.stringify(this.ctx.resume.watchedDated()));
     const total = hasSignals ? raw.recommendations_total() : 0;
     if (total) {
       await yieldToUi();
-      if (generation !== this.recommendationGeneration || this.recommendationSignature() !== signature) return;
+      if (!current()) return;
     }
     let offset = 0;
     while (offset < total) {
       const started = performance.now();
       do { offset = raw.recommendations_step(offset, 100); } while (offset < total && performance.now() - started < 10);
       if (offset < total) await yieldToUi();
-      if (generation !== this.recommendationGeneration || this.recommendationSignature() !== signature) return;
+      if (!current()) return;
     }
     const items = hasSignals ? JSON.parse(raw.recommendations_finish()) as Item[] : [];
-    if (generation !== this.recommendationGeneration || this.recommendationSignature() !== signature) return;
-    if (!this.ctx.isBootLoading?.() && raw.cache_recommendations_set?.(JSON.stringify(items.map(item => item.id)))) this.ctx.persistUser();
-    recommendationCache.set(this.ctx.core, { signature, items });
+    if (!current()) return;
+    let byProfile = recommendationCache.get(this.ctx.core);
+    if (!byProfile) {
+      byProfile = new Map();
+      recommendationCache.set(this.ctx.core, byProfile);
+    }
+    byProfile.set(profileKey, { signature, items });
     this.recommendationItems = items;
+    if (!this.ctx.isBootLoading?.() && raw.cache_recommendations_set?.(JSON.stringify(items.map(item => item.id)))) this.ctx.persistUser();
     this.sig = '';
     this.buildWithoutRecommendationReload();
   }
