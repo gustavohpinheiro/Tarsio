@@ -314,14 +314,16 @@ impl Player {
     }
 
     fn finish_retiring(&self) {
-        if let Some(thread) = lock(&self.retiring).take() {
+        let thread = lock(&self.retiring).take();
+        if let Some(thread) = thread {
             let _ = thread.join();
         }
     }
 
     fn retire_sync(&self) {
         self.finish_retiring();
-        if let Some(inst) = lock(&self.engine).take() {
+        let inst = lock(&self.engine).take();
+        if let Some(inst) = inst {
             inst.discard.store(true, Ordering::SeqCst);
             let _ = inst.mpv.command(&["quit"]);
             drop(inst.mpv);
@@ -330,7 +332,8 @@ impl Player {
     }
 
     fn retire_async(&self) {
-        if let Some(inst) = lock(&self.engine).take() {
+        let inst = lock(&self.engine).take();
+        if let Some(inst) = inst {
             inst.discard.store(true, Ordering::SeqCst);
             let _ = inst.mpv.command(&["quit"]);
             let prev = lock(&self.retiring).take();
@@ -346,37 +349,43 @@ impl Player {
     }
 
     fn engine(&self) -> Result<Arc<Mpv>, String> {
-        self.finish_retiring();
-        let audio = lock(&self.audio_state);
-        let mut engine = lock(&self.engine);
-        if self.quit.swap(false, Ordering::SeqCst) {
-            if let Some(inst) = engine.take() {
-                drop(inst.mpv);
-                let _ = inst.thread.join();
+        loop {
+            self.finish_retiring();
+            let audio = lock(&self.audio_state);
+            let mut engine = lock(&self.engine);
+            if self.quit.swap(false, Ordering::SeqCst) {
+                let stale = engine.take();
+                drop(engine);
+                drop(audio);
+                if let Some(inst) = stale {
+                    drop(inst.mpv);
+                    let _ = inst.thread.join();
+                }
+                continue;
             }
+            if let Some(inst) = engine.as_ref() {
+                return Ok(Arc::clone(&inst.mpv));
+            }
+            let candidates = mpv::library_candidates(&self.exe_dir);
+            let mut settings = options(self.stage.video_window());
+            settings.extend(self.overrides.iter().cloned());
+            let mpv = Arc::new(Mpv::open(&candidates, &settings)?);
+            mpv.set("volume", &audio.0.to_string());
+            mpv.set("mute", if audio.1 { "yes" } else { "no" });
+            let discard = Arc::new(AtomicBool::new(false));
+            let events = EventLoop {
+                mpv: Arc::clone(&mpv),
+                stage: Arc::clone(&self.stage),
+                session: Arc::clone(&self.session),
+                closing: Arc::clone(&self.closing),
+                quit: Arc::clone(&self.quit),
+                discard: Arc::clone(&discard),
+                curl_used: Arc::clone(&self.curl_used),
+            };
+            let thread = std::thread::spawn(move || events.run());
+            *engine = Some(EngineInstance { mpv: Arc::clone(&mpv), thread, discard });
+            return Ok(mpv);
         }
-        if let Some(inst) = engine.as_ref() {
-            return Ok(Arc::clone(&inst.mpv));
-        }
-        let candidates = mpv::library_candidates(&self.exe_dir);
-        let mut settings = options(self.stage.video_window());
-        settings.extend(self.overrides.iter().cloned());
-        let mpv = Arc::new(Mpv::open(&candidates, &settings)?);
-        mpv.set("volume", &audio.0.to_string());
-        mpv.set("mute", if audio.1 { "yes" } else { "no" });
-        let discard = Arc::new(AtomicBool::new(false));
-        let events = EventLoop {
-            mpv: Arc::clone(&mpv),
-            stage: Arc::clone(&self.stage),
-            session: Arc::clone(&self.session),
-            closing: Arc::clone(&self.closing),
-            quit: Arc::clone(&self.quit),
-            discard: Arc::clone(&discard),
-            curl_used: Arc::clone(&self.curl_used),
-        };
-        let thread = std::thread::spawn(move || events.run());
-        *engine = Some(EngineInstance { mpv: Arc::clone(&mpv), thread, discard });
-        Ok(mpv)
     }
 
     /// One `playerX(args)` call of the page. Returns what the page gets back.
@@ -915,5 +924,73 @@ mod tests {
         assert_eq!(mpv_track_id(list, 1), Some(2));
         assert_eq!(mpv_track_id(list, 2), Some(1));
         assert_eq!(mpv_track_id(list, 3), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn joining_event_or_retiring_thread_does_not_hold_player_locks() {
+        struct NoopStage;
+        impl Stage for NoopStage {
+            fn video_window(&self) -> Option<isize> { None }
+            fn set_video_visible(&self, _v: bool) {}
+            fn set_video_rect(&self, _x: f64, _y: f64, _w: f64, _h: f64, _c: f64) {}
+            fn set_video_rect_clipped(&self, _s: layout::Rect, _c: layout::Rect, _cw: f64) {}
+            fn run_script(&self, _s: String) {}
+            fn set_awake(&self, _a: bool) {}
+            fn filter_folder(&self) -> PathBuf { PathBuf::new() }
+            fn hls_variant(&self, _u: &str, _a: &str, _c: &AtomicBool) -> Option<String> { None }
+            fn hold_background(&self) {}
+        }
+
+        let vendor = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vendor");
+        let open_mpv = || {
+            let mut opts = options(None);
+            opts.extend([("vo", "null".into()), ("ao", "null".into())]);
+            Arc::new(Mpv::open(&mpv::library_candidates(&vendor), &opts).expect("libmpv"))
+        };
+        let mut player = Player::new(Arc::new(NoopStage), vendor.clone());
+        player.overrides = vec![("vo", "null".into()), ("ao", "null".into())];
+        let player = Arc::new(player);
+
+        // 1. finish_retiring must not hold `retiring` across join
+        let p = Arc::clone(&player);
+        let saw_retiring_unlocked = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&saw_retiring_unlocked);
+        *lock(&player.retiring) = Some(std::thread::spawn(move || {
+            flag.store(p.retiring.try_lock().is_ok(), Ordering::SeqCst);
+        }));
+        player.finish_retiring();
+        assert!(saw_retiring_unlocked.load(Ordering::SeqCst), "finish_retiring held `retiring` lock during join");
+
+        // 2. retire_sync must not hold `engine` across join
+        let p = Arc::clone(&player);
+        let saw_engine_unlocked = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&saw_engine_unlocked);
+        *lock(&player.engine) = Some(EngineInstance {
+            mpv: open_mpv(),
+            discard: Arc::new(AtomicBool::new(true)),
+            thread: std::thread::spawn(move || {
+                flag.store(p.engine.try_lock().is_ok(), Ordering::SeqCst);
+            }),
+        });
+        player.retire_sync();
+        assert!(saw_engine_unlocked.load(Ordering::SeqCst), "retire_sync held `engine` lock during join");
+
+        // 3. engine() on quit must not hold `audio_state` or `engine` across join
+        let p = Arc::clone(&player);
+        let saw_both_unlocked = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&saw_both_unlocked);
+        *lock(&player.engine) = Some(EngineInstance {
+            mpv: open_mpv(),
+            discard: Arc::new(AtomicBool::new(true)),
+            thread: std::thread::spawn(move || {
+                let ok = p.engine.try_lock().is_ok() && p.audio_state.try_lock().is_ok();
+                flag.store(ok, Ordering::SeqCst);
+            }),
+        });
+        player.quit.store(true, Ordering::SeqCst);
+        let _ = player.engine().expect("recreate after quit");
+        assert!(saw_both_unlocked.load(Ordering::SeqCst), "engine() held lock during quit thread join");
+        player.shutdown();
     }
 }
