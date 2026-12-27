@@ -65,7 +65,7 @@ import { LiveScreen } from './screens/live';
 import { OnboardingScreen } from './screens/onboarding';
 import { PlayerScreen } from './screens/player';
 import { SearchScreen } from './screens/search';
-import { APP_VERSION, canPickLocalFile, SettingsScreen } from './screens/settings';
+import { APP_VERSION, SettingsScreen } from './screens/settings';
 import { WatchedScreen } from './screens/watched';
 import { RecordingsScreen } from './screens/recordings';
 import { recordingEndKey, RecordingController } from '../core/recorder';
@@ -2428,15 +2428,13 @@ export class App implements Ctx {
 
   private chooseSourceType(): void {
     const helper = new SettingsScreen(this);
-    const opts: { label: string; value: 'm3u' | 'xt' | 'file' }[] = [
-      { label: tr('set.add_m3u_url'), value: 'm3u' },
-      { label: tr('set.add_xtream'), value: 'xt' },
-    ];
-    if (canPickLocalFile()) opts.push({ label: tr('set.add_m3u_file'), value: 'file' });
     this.modal.choose(
       tr('empty.cta'),
-      opts,
-      (v) => (v === 'm3u' ? helper.addM3u() : v === 'xt' ? helper.addXtream() : helper.addM3uFile()),
+      [
+        { label: tr('set.add_m3u_url'), value: 'm3u' },
+        { label: tr('set.add_xtream'), value: 'xt' },
+      ],
+      (v) => (v === 'm3u' ? helper.addM3u() : helper.addXtream()),
     );
   }
 

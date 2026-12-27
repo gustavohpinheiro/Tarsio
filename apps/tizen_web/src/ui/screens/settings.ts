@@ -1614,7 +1614,7 @@ export class SettingsScreen extends MainScreen {
   }
 
   /** Arquivo local: em DEV por caminho do disco; fora da TV também por seletor de arquivo do navegador. */
-  addM3uFile(): void {
+  private addM3uFile(): void {
     // no computador a casca abre o diálogo do sistema e importa a lista
     if (isDesktopUi()) {
       shellCall('openPlaylist');
