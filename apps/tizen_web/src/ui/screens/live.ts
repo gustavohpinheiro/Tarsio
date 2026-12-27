@@ -19,8 +19,10 @@ import { displayCategoryNames } from '../catnames';
 import { appendCover } from '../cover';
 import { baseRectOf } from '../layout';
 import { MainScreen } from '../shell';
+import { CategoryChipStrip, handleCategoryKey } from '../catchips';
 import { SearchField } from '../searchfield';
 import { isDesktopUi } from '../desktopmode';
+import { isPortraitMobileUi, isTouchUi } from '../touch';
 import { PageCache, VirtualView } from '../virtual';
 import { profile } from '../perfstate';
 import { CatalogLoading } from '../catalog-loading';
@@ -71,6 +73,7 @@ export class LiveScreen extends MainScreen {
   /** Canal que o último clique pediu para a prévia (computador): o clique seguinte nele abre em tela cheia. */
   private pickedId = '';
   private catTitle = h('div', { class: 'col-title ell', text: tr('nav.live') });
+  private catChips: CategoryChipStrip;
   private previewedRow: Element | null = null;
 
   constructor(ctx: Ctx) {
@@ -96,11 +99,20 @@ export class LiveScreen extends MainScreen {
         this.enterContent();
         this.setSub('cats');
         this.catView.setFocus(i, false);
+        this.syncCatChipFocus();
       },
       onPick: (i) => {
         this.catView.setFocus(i, false);
         this.pickCategory();
       },
+    });
+    this.catChips = new CategoryChipStrip((_i, c) => {
+      const idx = this.cats.findIndex((x) => x.id === c.id);
+      if (idx < 0) return;
+      this.setSub('cats');
+      this.catView.setFocus(idx, false);
+      this.syncCatChipFocus();
+      this.pickCategory();
     });
     this.chView = new VirtualView<Item>({
       rowH: 76,
@@ -177,7 +189,7 @@ export class LiveScreen extends MainScreen {
       if (it) this.openEpgPicker(it);
     });
     const bar = h('div', { class: 'search-bar' }, this.field.el, this.toggle, this.countEl);
-    const left = h('div', { class: 'col', style: { width: '440px' } }, this.catTitle, this.catView.el);
+    const left = h('div', { class: 'col', style: { width: '440px' } }, this.catTitle, this.catView.el, this.catChips.el);
     const mid = h('div', { class: 'col', style: { width: '660px' } }, bar, this.chView.el, this.loading.el, this.empty);
     const right = h(
       'div',
@@ -186,7 +198,8 @@ export class LiveScreen extends MainScreen {
       this.epgBox,
     );
     this.el.classList.add('screen-live');
-    if (isDesktopUi()) {
+    // ponteiro (mouse ou dedo): tocar na prévia vai para a tela cheia
+    if (isDesktopUi() || isTouchUi()) {
       this.previewBox.addEventListener('click', () => { if (this.focused()) this.playFocused(); });
       if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.fitPreview()).observe(this.previewBox);
     }
@@ -233,6 +246,7 @@ export class LiveScreen extends MainScreen {
       ),
     ];
     this.catView.setData(this.cats.length, (i) => this.cats[i]);
+    this.catChips.setData(this.cats);
   }
 
   private sigOf(access: string): string {
@@ -255,9 +269,14 @@ export class LiveScreen extends MainScreen {
     this.sig = sig;
     this.epgCache.clear();
     this.scoped.invalidate();
+    const focusedId = identityChanged ? '' : (this.cats[this.catView.focusIndex]?.id ?? this.catId);
     this.buildCats();
     const targetCat = this.cats.some((c) => c.id === this.catId) ? this.catId : '';
+    const targetFocus = this.cats.findIndex((c) => c.id === focusedId);
+    const fallbackFocus = Math.max(0, this.cats.findIndex((c) => c.id === targetCat));
+    this.catView.setFocus(targetFocus >= 0 ? targetFocus : fallbackFocus, false);
     this.selectCategory(targetCat, !identityChanged, false);
+    this.syncCatChipFocus();
   }
 
   private selectCategory(id: string, keepFocus = false, prompt = true): void {
@@ -325,6 +344,7 @@ export class LiveScreen extends MainScreen {
 
   onShow(): void {
     super.onShow();
+    this.catChips.refresh();
     this.offPlayback = this.ctx.playback.onChange(() => this.paintPreview());
     this.paintPreview();
     this.paintFocus();
@@ -356,9 +376,15 @@ export class LiveScreen extends MainScreen {
     if (s === 'channels') this.schedulePreview();
   }
 
+  private syncCatChipFocus(): void {
+    const active = this.zone === 'content' && this.sub === 'cats';
+    this.catChips?.setFocused(active ? (this.cats[this.catView.focusIndex]?.id ?? null) : null);
+  }
+
   private paintFocus(): void {
     const on = this.zone === 'content';
     this.catView.setActive(on && this.sub === 'cats');
+    this.syncCatChipFocus();
     this.chView.setActive(on && this.sub === 'channels');
     this.field.el.classList.toggle('focus', on && this.sub === 'search');
     this.toggle.classList.toggle('focus', on && this.sub === 'toggle');
@@ -371,6 +397,7 @@ export class LiveScreen extends MainScreen {
     const name = this.cats.find((c) => c.id === this.catId)?.name;
     this.catTitle.textContent = name ? `${tr('nav.live')}  ·  ${name}` : tr('nav.live');
     this.catView.el.querySelectorAll<HTMLElement>('[data-i]').forEach((cell) => cell.classList.toggle('current', this.cats[Number(cell.getAttribute('data-i'))]?.id === this.catId));
+    this.catChips?.setSelected(this.catId, true);
   }
 
   /** O canal em foco é o da prévia, mas o foco visível está em outro lugar. */
@@ -635,7 +662,7 @@ export class LiveScreen extends MainScreen {
    */
   private previewPicked(): boolean {
     const it = this.focused();
-    if (!isDesktopUi() || !it || !this.ctx.snap().settings.preview || !profile().livePreview) return false;
+    if (!(isDesktopUi() || isTouchUi()) || !it || !this.ctx.snap().settings.preview || !profile().livePreview) return false;
     // num duplo clique a prévia ainda nem começou: vale o canal já pedido
     const current = this.ctx.playback.currentId === it.id;
     if (current ? this.ctx.playback.state !== 'error' : this.pickedId === it.id) return false;
@@ -683,23 +710,8 @@ export class LiveScreen extends MainScreen {
 
   protected contentKey(k: LogicalKey): boolean {
     switch (this.sub) {
-      case 'cats': {
-        const v = this.catView;
-        switch (k) {
-          case 'up':
-            v.setFocus(v.focusIndex - 1);
-            return true;
-          case 'down':
-            v.setFocus(v.focusIndex + 1);
-            return true;
-          case 'right':
-          case 'ok':
-            this.pickCategory();
-            return true;
-          default:
-            return false;
-        }
-      }
+      case 'cats':
+        return handleCategoryKey(k, this.catView, isPortraitMobileUi(), () => this.pickCategory(), () => this.syncCatChipFocus());
       case 'search':
         return this.searchKey(k);
       case 'toggle':

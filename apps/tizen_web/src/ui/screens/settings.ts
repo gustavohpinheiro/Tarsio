@@ -73,6 +73,7 @@ import { TMDB_SITE } from '../../core/tmdb';
 import { epgErrorText, getLang, setLang, sourceErrorText, storageName, tr, browserDeviceLang, mapLocaleToLang, readTizenLocale, type Lang } from '../strings';
 import { applyTheme, THEME_PREFS, type ThemePref } from '../theme';
 import { isDesktopUi, shellCall } from '../desktopmode';
+import { isFluidUi } from '../touch';
 import { VirtualView } from '../virtual';
 import QRCode from 'qrcode';
 import { isRelayConfigured } from '../../core/relay';
@@ -178,6 +179,11 @@ export function imdbProgressLines(st: ImdbState): string[] {
     lines.push(tr('imdb.running_match', st.matched, st.needed, matchPct));
   }
   return lines;
+}
+
+/** O seletor de arquivo não existe no Tizen nem no WebView do app Android. */
+export function canPickLocalFile(): boolean {
+  return !isTizen() && !isAndroidShell();
 }
 
 /** Aparelho preparado pelo painel e ainda sem TV tem `last_sync_at` zero. */
@@ -645,7 +651,7 @@ export class SettingsScreen extends MainScreen {
           try { this.ctx.core.raw.enable_all_sources(); this.ctx.persistUser(); this.ctx.refresh(); this.refresh(); } catch { this.ctx.toast(tr('profile.error')); }
         } });
         rows.push({ label: '+ ' + tr('set.add_m3u_url'), run: () => this.addM3u() });
-        if (!isTizen()) rows.push({ label: '+ ' + tr('set.add_m3u_file'), run: () => this.addM3uFile() });
+        if (canPickLocalFile()) rows.push({ label: '+ ' + tr('set.add_m3u_file'), run: () => this.addM3uFile() });
         rows.push({ label: '+ ' + tr('set.add_xtream'), run: () => this.addXtream() });
         break;
       }
@@ -761,6 +767,8 @@ export class SettingsScreen extends MainScreen {
         break;
       }
       case 'imdb': {
+        // o trabalho de notas é do motor da página, que o casco fino não carrega
+        if (isThinShell()) { rows.push({ label: tr('thin.ratings_unavailable'), note: true }); break; }
         const im = this.ctx.imdb;
         const st = im.state;
         const known = im.known();
@@ -813,6 +821,7 @@ export class SettingsScreen extends MainScreen {
         break;
       }
       case 'tmdb': {
+        if (isThinShell()) { rows.push({ label: tr('thin.ratings_unavailable'), note: true }); break; }
         const tm = this.ctx.tmdb;
         const st = tm.state;
         rows.push({ label: tr('tmdb.about'), note: true });
@@ -1300,7 +1309,7 @@ export class SettingsScreen extends MainScreen {
       if (viewport.scrollTop > top) viewport.scrollTop = top;
       return;
     }
-    viewport.scrollTop = scrollPositionForFocus(viewport.scrollTop, viewport.clientHeight - (isDesktopUi() ? 0 : MORE_H), top, target.offsetHeight);
+    viewport.scrollTop = scrollPositionForFocus(viewport.scrollTop, viewport.clientHeight - (isFluidUi() ? 0 : MORE_H), top, target.offsetHeight);
   }
 
   private updateThumb(viewport: HTMLElement, thumb: HTMLElement): void {

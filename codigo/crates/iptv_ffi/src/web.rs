@@ -23,6 +23,7 @@ use serde_json::{json, Map, Value};
 use super::*;
 
 mod epg;
+mod library;
 pub(crate) mod versions;
 use iptv_core::model::SourceKind;
 use versions::{decode_source_id, encode_source_id, raw_cat_for_source, web_cat_id};
@@ -138,6 +139,13 @@ const GUARDED_METHODS: &[&str] = &[
     "child_categories",
     "set_category_locked",
     "set_favorites_batch",
+    "favorite_folder_items",
+    "favorite_folder_create",
+    "favorite_folder_rename",
+    "favorite_folder_delete",
+    "favorite_folder_transfer",
+    "favorite_folder_remove",
+    "catchup_url",
     "organize_categories",
     "organize_categories_batch",
     "recording_prefs",
@@ -413,6 +421,20 @@ impl Engine {
     /// Sem PIN a sessão está sempre liberada; com PIN, só depois de `unlock`.
     fn web_session_unlocked(&self) -> bool {
         !self.rt.read(|st| st.has_pin()).unwrap_or(false) || self.web_is_unlocked()
+    }
+
+    fn web_recommendation_revision(&self) -> String {
+        let sources = self.web_sources();
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}",
+            self.profile_id(),
+            self.rt.pending_profile_id().is_some() as u8,
+            self.anonymous() as u8,
+            self.web_session_unlocked() as u8,
+            self.access_revision(),
+            self.recommendation_revision.load(Ordering::SeqCst),
+            self.web_signature(&sources),
+        )
     }
 
     /// Mesma regra do wasm e do UniFFI (`require_sensitive`): sem troca de perfil pendente e (perfil adulto ou sessão desbloqueada).
@@ -1566,6 +1588,7 @@ impl Engine {
                     return Err("perfil pendente".into());
                 }
                 self.set_anonymous(arg_bool(a, 0));
+                self.bump_recommendation_revision();
                 undef()
             }
             "stamp_undated_votes" => b(false),
@@ -1856,6 +1879,7 @@ impl Engine {
             }
             "retired_cleanup_step" => b(true),
             "access_revision" => n(self.access_revision() as f64),
+            "recommendation_revision" => s(self.web_recommendation_revision()),
             // como o wasm: ticket inteiro, ainda válido, e o item ainda visível para a sessão (PIN, categoria, perfil)
             "confirm_playback" => {
                 let ticket = arg_f64(a, 1);
@@ -1892,6 +1916,7 @@ impl Engine {
                 match action.as_str() {
                     "hide" | "show" => {
                         self.hide_categories(src, mk, ids, action == "hide").map_err(|e| e.to_string())?;
+                        self.bump_recommendation_revision();
                     }
                     "up" | "down" | "top" => {
                         self.reorder_categories(src, mk, ids, action).map_err(|e| e.to_string())?;
@@ -2008,12 +2033,14 @@ impl Engine {
                         Ok(())
                     })
                     .map_err(|e| e.to_string())?;
+                self.bump_recommendation_revision();
                 undef()
             }
             "clear_history" => {
                 let pid = self.profile_id();
                 if pid > 0 && self.rt.pending_profile_id().is_none() {
                     self.clear_history(pid).map_err(|e| e.to_string())?;
+                    self.bump_recommendation_revision();
                 }
                 undef()
             }
@@ -2057,6 +2084,7 @@ impl Engine {
                     } else {
                         self.clear_preferences().map_err(|e| e.to_string())?;
                     }
+                    self.bump_recommendation_revision();
                 }
                 undef()
             }
@@ -2552,8 +2580,11 @@ impl Engine {
                 }).to_string())
             }
 
-            m if looks_guarded(m) => return Err(format!("{m}: {NOT_IMPLEMENTED}")),
-            _ => undef(),
+            m => match self.web_library(m, a) {
+                Some(reply) => reply?,
+                None if looks_guarded(m) => return Err(format!("{m}: {NOT_IMPLEMENTED}")),
+                None => undef(),
+            },
         })
     }
 }

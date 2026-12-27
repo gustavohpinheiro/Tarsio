@@ -16,8 +16,10 @@ import { readProfileKeys, type Ctx } from '../ctx';
 import { h } from '../dom';
 import { displayCategoryNames } from '../catnames';
 import { MainScreen } from '../shell';
+import { CategoryChipStrip, handleCategoryKey } from '../catchips';
 import { SearchField } from '../searchfield';
 import { tr } from '../strings';
+import { isPortraitMobileUi } from '../touch';
 import { applyWatchFilter, filterLabel, toggleWatched, watchedCandidates, watchToggleClick, WATCH_FILTERS, type WatchFilter } from '../watched';
 import { loadGroup } from '../../core/catsearch';
 import { CatalogLoading } from '../catalog-loading';
@@ -54,6 +56,7 @@ export class CatalogScreen extends MainScreen {
   private sub: Sub = 'grid';
   private catId = '';
   private catTitle: HTMLElement;
+  private catChips: CategoryChipStrip;
   private field: SearchField;
   private toggle: HTMLElement;
   private filterChip: HTMLElement;
@@ -96,11 +99,19 @@ export class CatalogScreen extends MainScreen {
         this.enterContent();
         this.setSub('cats');
         this.catView.setFocus(i, false);
+        this.syncCatChipFocus();
       },
       onPick: (i) => {
         this.catView.setFocus(i, false);
         this.pickCategory();
       },
+    });
+    this.catChips = new CategoryChipStrip((_i, c) => {
+      const idx = this.cats.findIndex((x) => x.id === c.id);
+      if (idx < 0) return;
+      this.catView.setFocus(idx, false);
+      this.syncCatChipFocus();
+      this.pickCategory();
     });
     this.grid = new VirtualView<Item>({
       prefetchUrl: it => it.kind === 'live' ? null : it.cover || it.logo,
@@ -164,7 +175,7 @@ export class CatalogScreen extends MainScreen {
     this.loading = new CatalogLoading(kind, () => this.ctx.snap().counts[kind]);
     const bar = h('div', { class: 'search-bar' }, this.field.el, this.toggle, this.sortChip, this.filterChip, this.countEl);
     watchToggleClick(this.grid.el, (n) => this.grid.indexOf(n), (i) => this.toggleAt(i));
-    const left = h('div', { class: 'col', style: { width: '456px' } }, this.catTitle, this.catView.el);
+    const left = h('div', { class: 'col', style: { width: '456px' } }, this.catTitle, this.catView.el, this.catChips.el);
     const right = h('div', { class: 'col col-grid', style: { flex: '1', padding: '12px 0' } }, bar, this.grid.el, this.loading.el, this.empty);
     this.content.appendChild(h('div', { class: 'cols' }, left, right));
     this.build();
@@ -187,6 +198,7 @@ export class CatalogScreen extends MainScreen {
 
   private build(keys = readProfileKeys(this.ctx), sig = this.sigOf(keys.access), prompt = true): void {
     const profileChanged = keys.identity !== this.lastProfileKey;
+    const focusedId = profileChanged ? this.catId : (this.cats[this.catView.focusIndex]?.id ?? this.catId);
     this.lastProfileKey = keys.identity;
     this.sig = sig;
     this.scoped.invalidate();
@@ -204,8 +216,12 @@ export class CatalogScreen extends MainScreen {
       ...((names) => infos.map((c2, i) => ({ id: c2.id, name: names[i], count: c2.count, locked: c2.locked })))(displayCategoryNames(infos.map((c2) => c2.name))),
     ];
     if (!this.cats.some((c2) => c2.id === this.catId)) this.catId = '';
+    const targetFocus = this.cats.findIndex((c2) => c2.id === focusedId);
+    const selectedIdx = Math.max(0, this.cats.findIndex((c2) => c2.id === this.catId));
     this.catView.setData(this.cats.length, (i) => this.cats[i]);
-    this.catView.setFocus(Math.max(0, this.cats.findIndex((c2) => c2.id === this.catId)));
+    this.catView.setFocus(targetFocus >= 0 ? targetFocus : selectedIdx);
+    this.catChips.setData(this.cats);
+    this.catChips.setSelected(this.catId, true);
     clearTimeout(this.buildTimer);
     this.buildTimer = setTimeout(() => { this.buildTimer = undefined; this.selectCategory(this.catId, prompt); }, 0);
     this.updateToggle();
@@ -220,6 +236,7 @@ export class CatalogScreen extends MainScreen {
     const name = this.cats.find((c) => c.id === id)?.name;
     this.catTitle.textContent = name ? `${section}  ·  ${name}` : section;
     this.catView.refreshVisible();
+    this.catChips?.setSelected(id, true);
     const [sortKey, min10] = sortParams(this.sort);
     const cache = new PageCache<Item>((o, l, cursor) =>
       this.sort === 'default' ? this.ctx.core.page(this.kind, id, o, l, cursor) : this.ctx.core.pageSorted(this.kind, id, o, l, sortKey, min10, cursor),
@@ -334,9 +351,15 @@ export class CatalogScreen extends MainScreen {
     if (s === 'search' && edit && !usesSystemKeyboard()) this.field.edit();
   }
 
+  private syncCatChipFocus(): void {
+    const active = this.zone === 'content' && this.sub === 'cats';
+    this.catChips?.setFocused(active ? (this.cats[this.catView.focusIndex]?.id ?? null) : null);
+  }
+
   private paintFocus(): void {
     const on = this.zone === 'content';
     this.catView.setActive(on && this.sub === 'cats');
+    this.syncCatChipFocus();
     this.grid.setActive(on && this.sub === 'grid');
     this.field.setFocused(on && this.sub === 'search');
     this.toggle.classList.toggle('focus', on && this.sub === 'toggle');
@@ -367,23 +390,8 @@ export class CatalogScreen extends MainScreen {
 
   protected contentKey(k: LogicalKey): boolean {
     switch (this.sub) {
-      case 'cats': {
-        const v = this.catView;
-        switch (k) {
-          case 'up':
-            v.setFocus(v.focusIndex - 1);
-            return true;
-          case 'down':
-            v.setFocus(v.focusIndex + 1);
-            return true;
-          case 'ok':
-          case 'right':
-            this.pickCategory();
-            return true;
-          default:
-            return false;
-        }
-      }
+      case 'cats':
+        return handleCategoryKey(k, this.catView, isPortraitMobileUi(), () => this.pickCategory(), () => this.syncCatChipFocus());
       case 'search':
         return this.searchKey(k);
       case 'toggle':

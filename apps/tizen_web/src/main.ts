@@ -11,7 +11,8 @@ import { loadThinCore, thinBridge, thinDevice, thinImageUrl } from './core/thin'
 import { setImageUrlRewriter } from './ui/img';
 import { profile, setEconomy } from './ui/perfstate';
 import { App } from './ui/app';
-import { browserDeviceLang, resolveInitialLangState, setLang, tr, type Lang } from './ui/strings';
+import { browserDeviceLang, overrideStrings, resolveInitialLangState, setLang, tr, type Lang } from './ui/strings';
+import { TOUCH_STRINGS } from './ui/touch-strings';
 import { applyTheme } from './ui/theme';
 import { isDesktopShell } from './core/net';
 import { installDesktop } from './ui/desktop';
@@ -34,11 +35,20 @@ async function markDesktop(): Promise<void> {
   if (preview) await import('./ui/desktop.css');
 }
 
+/** Celular e tablet: textos sem teclas do controle e arranjo que acompanha a largura (ver `ui/touch.ts`). */
+async function markTouch(): Promise<void> {
+  document.documentElement.classList.add('touch');
+  document.querySelector('meta[name=viewport]')?.setAttribute('content', 'width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no');
+  overrideStrings(TOUCH_STRINGS);
+  await import('./ui/mobile.css');
+}
+
 async function boot(): Promise<void> {
   try {
   installAndroidKeys();
   await markDesktop();
   buildStage();
+  if (import.meta.env.DEV && new URLSearchParams(location.search).has('touch')) await markTouch();
   document.addEventListener('visibilitychange', () => document.body.classList.toggle('page-hidden', document.hidden));
   const kvStore = new Store(createKV());
   const rawPrefs = kvStore.load<Partial<Prefs>>('prefs', {});
@@ -55,6 +65,7 @@ async function boot(): Promise<void> {
       // orçamento de memória antes de criar a interface (tamanho de página, cache e capas)
       const dev = thinDevice(bridge);
       setEconomy(dev.cls === 'economy');
+      if (dev.flags.includes('touch')) await markTouch();
       if (!dev.flags.includes('noproxy')) setImageUrlRewriter((u, w) => thinImageUrl(u, w, window.devicePixelRatio || 1, profile().coverScale));
     }
     const core = bridge ? loadThinCore(bridge) : await bootTimeout(loadCore(false, { warmup: true }));

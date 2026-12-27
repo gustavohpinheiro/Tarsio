@@ -3496,3 +3496,181 @@ fn erro_ao_mexer_num_guia_aparece_na_pagina() {
         assert!(reply.starts_with('x'), "{method}: {reply}");
     }
 }
+
+#[test]
+fn pastas_de_favoritos_funcionam_pela_ponte() {
+    let (_dir, e, _source) = engine_with_list();
+    let id = json(&e, "items_page", r#"["live","",0,10]"#)["items"][0]["id"].as_str().unwrap().to_string();
+    let ids = serde_json::json!([id]).to_string();
+    call(&e, "set_favorites_batch", &serde_json::json!([ids, true]).to_string());
+
+    assert_eq!(call(&e, "favorite_folder_create", r#"["f1","Jogos"]"#), "u");
+    assert_eq!(call(&e, "favorite_folder_create", r#"["f2","Filmes"]"#), "u");
+    assert_eq!(call(&e, "favorite_folder_transfer", &serde_json::json!(["", "f1", ids, false]).to_string()), "u");
+    assert_eq!(json(&e, "favorite_folders", "[]")[0], serde_json::json!({"id": "f1", "name": "Jogos", "count": 1}));
+    assert_eq!(json(&e, "favorite_folder_items", r#"["f1"]"#)[0]["id"], id.as_str());
+
+    assert_eq!(call(&e, "favorite_folder_transfer", &serde_json::json!(["f1", "f2", ids, true]).to_string()), "u");
+    assert_eq!(json(&e, "favorite_folder_items", r#"["f1"]"#), serde_json::json!([]));
+    assert_eq!(call(&e, "favorite_folder_remove", &serde_json::json!(["f2", ids]).to_string()), "u");
+    assert_eq!(json(&e, "favorite_folder_items", r#"["f2"]"#), serde_json::json!([]));
+
+    assert_eq!(call(&e, "favorite_folder_rename", r#"["f1","Esportes"]"#), "u");
+    assert_eq!(call(&e, "favorite_folder_delete", r#"["f2"]"#), "u");
+    assert_eq!(json(&e, "favorite_folders", "[]"), serde_json::json!([{"id": "f1", "name": "Esportes", "count": 0}]));
+    // falha lança na página em vez de parecer que deu certo
+    assert!(call(&e, "favorite_folder_delete", r#"["nada"]"#).starts_with('x'));
+    assert!(call(&e, "catchup_url", r#"["nada",0,1,2]"#).starts_with('x'));
+}
+
+#[test]
+fn sugestoes_diagnostico_e_desfazer_respondem_pela_ponte() {
+    let (_dir, e, _source) = engine_with_list();
+    assert_eq!(call(&e, "recommendations_begin", r#"[0,"[]"]"#), "b1");
+    assert_eq!(call(&e, "recommendations_total", "[]"), "n0");
+    assert!(json(&e, "recommendations_finish", "[]").is_array());
+
+    let clean = call(&e, "sanitize_source_error", r#"["falha em http://h.invalid/get.php?username=ana&password=segredo"]"#);
+    assert!(clean.starts_with('s') && !clean.contains("segredo"), "{clean}");
+    assert!(call(&e, "source_health", r#"[false,null,false,24,100]"#).starts_with('s'));
+
+    assert_eq!(call(&e, "take_last_channel", r#"["nada"]"#), "s");
+    assert_eq!(call(&e, "restore_last_channel", r#"["lixo"]"#), "u");
+    assert_eq!(call(&e, "clear_epg", "[]"), "u");
+}
+
+#[test]
+fn recommendation_revision_muda_com_bloqueio_voto_fonte_e_perfil() {
+    let (_dir, e, source) = engine_with_list();
+    let rev = || {
+        let r = call(&e, "recommendation_revision", "[]");
+        assert!(r.starts_with('s') && r.len() > 1, "esperava texto em recommendation_revision: {r}");
+        r
+    };
+    let r0 = rev();
+    let movie_id = json(&e, "items_page", r#"["vod","",0,5]"#)["items"][0]["id"].as_str().unwrap().to_string();
+
+    // bloqueio por categoria + PIN
+    let cats = json(&e, "categories", r#"["vod"]"#);
+    let cat_id = cats[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "set_pin", r#"["1234"]"#), "u");
+    assert_eq!(call(&e, "set_category_locked", &serde_json::json!([cat_id, true]).to_string()), "u");
+    let r_locked = rev();
+    assert_ne!(r_locked, r0);
+    assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
+    let r_unlocked = rev();
+    assert_ne!(r_unlocked, r_locked);
+    assert_eq!(call(&e, "lock", "[]"), "u");
+    let r_relocked = rev();
+    assert_ne!(r_relocked, r_unlocked);
+
+    // voto ("não me interessa") e desfaz
+    assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
+    let r_reopen = rev();
+    assert_eq!(call(&e, "toggle_vote", &serde_json::json!([movie_id, -1]).to_string()), "n-1");
+    let r_voted = rev();
+    assert_ne!(r_voted, r_reopen);
+    assert_eq!(call(&e, "toggle_vote", &serde_json::json!([movie_id, -1]).to_string()), "n0");
+    let r_unvoted = rev();
+    assert_ne!(r_unvoted, r_voted);
+
+    // fonte desabilitada / reabilitada
+    assert_eq!(call(&e, "set_source_enabled", &serde_json::json!([source, false]).to_string()), "u");
+    let r_disabled = rev();
+    assert_ne!(r_disabled, r_unvoted);
+    assert_eq!(call(&e, "set_source_enabled", &serde_json::json!([source, true]).to_string()), "u");
+    let r_enabled = rev();
+    assert_ne!(r_enabled, r_disabled);
+
+    // troca de perfil (adulto -> segundo perfil / infantil)
+    let profs = json(&e, "profiles", "[]")["profiles"].as_array().unwrap().len();
+    assert_eq!(call(&e, "add_profile", r#"["1234","Infantil"]"#), "u");
+    let list = json(&e, "profiles", "[]")["profiles"].as_array().unwrap().clone();
+    assert_eq!(list.len(), profs + 1);
+    let child_id = list.iter().find(|p| p["name"] == "Infantil").unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "configure_child", &serde_json::json!([child_id, true, "1234"]).to_string()), "u");
+    assert_eq!(call(&e, "select_profile", &serde_json::json!([child_id]).to_string()), "u");
+    let r_profile = rev();
+    assert_ne!(r_profile, r_enabled);
+}
+
+#[test]
+fn novos_metodos_da_ponte_respeitam_perfil_infantil_e_pin_pendente() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(Vault::default());
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), vault.clone(), "teste".into()).unwrap();
+    let source = e.add_source_m3u_bytes("Lista".into(), LIST.as_bytes().to_vec()).unwrap();
+    e.set_active_source(source.clone());
+
+    let url = guide_server();
+    let _added = json(&e, "epg_add_source", &serde_json::json!(["Guia", url]).to_string());
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while json(&e, "epg_sources_json", "[]")[0]["channel_count"] == 0 {
+        assert!(std::time::Instant::now() < limit);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    let live_id = json(&e, "items_page", r#"["live","",0,5]"#)["items"][0]["id"].as_str().unwrap().to_string();
+    let vod_id = json(&e, "items_page", r#"["vod","",0,5]"#)["items"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "set_pin", r#"["1234",""]"#), "u");
+    assert_eq!(call(&e, "set_favorites_batch", &serde_json::json!([serde_json::json!([&live_id, &vod_id]).to_string(), true]).to_string()), "u");
+    assert_eq!(call(&e, "favorite_folder_create", r#"["fa","Adulto"]"#), "u");
+    assert_eq!(call(&e, "favorite_folder_transfer", &serde_json::json!(["", "fa", serde_json::json!([&vod_id]).to_string(), false]).to_string()), "u");
+    // histórico de sugestões no adulto (voto positivo no filme restrito)
+    assert_eq!(call(&e, "toggle_vote", &serde_json::json!([&vod_id, 1]).to_string()), "n1");
+
+    // 1) Perfil infantil: vê só categorias liberadas ("Notícias"), nunca o filme adulto nem as pastas do adulto
+    let live_cats = json(&e, "categories", r#"["live"]"#);
+    let news_cat = live_cats.as_array().unwrap().iter().find(|c| c["name"] == "Notícias").unwrap()["id"].as_str().unwrap().to_string();
+    let raw_news = news_cat.rsplit(':').next().unwrap().to_string();
+    assert_eq!(call(&e, "add_profile", r#"["1234","Kids"]"#), "u");
+    let kid_id = json(&e, "profiles", "[]")["profiles"].as_array().unwrap().iter()
+        .find(|p| p["name"] == "Kids").unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "configure_child", &serde_json::json!([kid_id, true, "1234"]).to_string()), "u");
+    assert_eq!(call(&e, "set_child_grant", &serde_json::json!([kid_id, source, "live", raw_news, true, "1234"]).to_string()), "u");
+    assert_eq!(call(&e, "select_profile", &serde_json::json!([kid_id]).to_string()), "u");
+
+    assert_eq!(json(&e, "favorite_folders", "[]"), serde_json::json!([]));
+    assert_eq!(call(&e, "favorite_folder_create", r#"["fk","Desenhos"]"#), "u");
+    assert!(call(&e, "favorite_folder_transfer", &serde_json::json!(["", "fk", serde_json::json!([&vod_id]).to_string(), false]).to_string()).starts_with('x'));
+    assert_eq!(call(&e, "set_favorites_batch", &serde_json::json!([serde_json::json!([&live_id]).to_string(), true]).to_string()), "u");
+    assert_eq!(call(&e, "favorite_folder_transfer", &serde_json::json!(["", "fk", serde_json::json!([&live_id]).to_string(), false]).to_string()), "u");
+    assert_eq!(json(&e, "favorite_folder_items", r#"["fk"]"#).as_array().unwrap().len(), 1);
+    assert!(call(&e, "catchup_url", &serde_json::json!([&vod_id, 0, 60]).to_string()).starts_with('x'));
+    // perfil infantil não limpa o cache de guia compartilhado
+    assert_eq!(call(&e, "clear_epg", "[]"), "u");
+    assert_eq!(json(&e, "snapshot_json", "[]")["counts"]["epg_matched"], 1);
+    // sugestões nunca devolvem o título restrito para o perfil infantil
+    assert_eq!(call(&e, "recommendations_begin", r#"[0,"[]"]"#), "b1");
+    let kid_recs = json(&e, "recommendations_finish", "[]");
+    assert!(!kid_recs.as_array().unwrap().iter().any(|x| x["id"] == vod_id.as_str()), "{kid_recs}");
+    assert_eq!(call(&e, "take_last_channel", &serde_json::json!([&live_id]).to_string()), "s");
+
+    // volta ao adulto com PIN e ativa ask_pin_on_open
+    let adult_id = json(&e, "profiles", "[]")["profiles"].as_array().unwrap().iter()
+        .find(|p| p["name"] != "Kids").unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "select_profile_with_pin", &serde_json::json!([adult_id, "1234"]).to_string()), "u");
+    assert_eq!(call(&e, "set_profile_pin", &serde_json::json!([adult_id, "1234", "4321", true]).to_string()), "u");
+    drop(e);
+
+    // 2) PIN pendente (ask_pin_on_open na reabertura)
+    let e2 = Engine::new(dir.path().to_string_lossy().into_owned(), vault, "teste".into()).unwrap();
+    assert_eq!(json(&e2, "profiles", "[]")["auth_pending"], true);
+    assert_eq!(json(&e2, "favorite_folders", "[]"), serde_json::json!([]));
+    assert!(call(&e2, "favorite_folder_items", r#"["fa"]"#).starts_with('x'));
+    assert!(call(&e2, "favorite_folder_create", r#"["novo","Bloqueada"]"#).starts_with('x'));
+    assert!(call(&e2, "favorite_folder_rename", r#"["fa","Alterada"]"#).starts_with('x'));
+    assert!(call(&e2, "favorite_folder_delete", r#"["fa"]"#).starts_with('x'));
+    assert!(call(&e2, "favorite_folder_transfer", &serde_json::json!(["", "fa", serde_json::json!([&live_id]).to_string(), false]).to_string()).starts_with('x'));
+    assert!(call(&e2, "favorite_folder_remove", &serde_json::json!(["fa", serde_json::json!([&vod_id]).to_string()]).to_string()).starts_with('x'));
+    assert!(call(&e2, "catchup_url", &serde_json::json!([&live_id, 0, 60]).to_string()).starts_with('x'));
+    assert_eq!(call(&e2, "clear_epg", "[]"), "u");
+    assert_eq!(call(&e2, "recommendations_begin", r#"[0,"[]"]"#), "b0");
+    assert_eq!(json(&e2, "recommendations_finish", "[]"), serde_json::json!([]));
+    assert_eq!(call(&e2, "take_last_channel", &serde_json::json!([&live_id]).to_string()), "s");
+
+    // Desbloqueia e confirma que a pasta e o guia originais continuam intactos
+    assert_eq!(call(&e2, "select_profile_with_pin", &serde_json::json!([adult_id, "4321"]).to_string()), "u");
+    assert_eq!(json(&e2, "profiles", "[]")["auth_pending"], false);
+    assert_eq!(json(&e2, "favorite_folders", "[]"), serde_json::json!([{"id": "fa", "name": "Adulto", "count": 1}]));
+}

@@ -4,7 +4,7 @@
 /** Escala do palco 1920x1080 para o viewport e conversão de coordenadas para o vídeo nativo. */
 
 import { FULLSCREEN, isNativeVideo, type Rect } from '../player/adapter';
-import { isDesktopUi } from './desktopmode';
+import { applyLayoutKind, isFluidUi, isMobileUi, isTouchUi, layoutKind } from './touch';
 
 export const BASE_W = 1920;
 export const BASE_H = 1080;
@@ -58,16 +58,31 @@ export function keepForKeyboard(prev: { w: number; h: number } | null, next: { w
   return !!prev && typing && next.w === prev.w && next.h < prev.h;
 }
 
+/** Faixa reservada no alto do player em pé (relógio e aviso); o mesmo valor está em `mobile.css`. */
+export const PORTRAIT_VIDEO_TOP = 40;
+
+/** Onde o vídeo do player fica: a janela toda, ou uma faixa 16:9 no alto quando o celular está em pé. */
+export function playerArea(vw: number, vh: number): Rect {
+  if (isMobileUi() && vh > vw) return { x: 0, y: PORTRAIT_VIDEO_TOP, w: vw, h: Math.round((vw * 9) / 16) };
+  return { x: 0, y: 0, w: vw, h: vh };
+}
+
 export function applyStage(stage: HTMLElement, vw: number, vh: number): StageMetrics {
-  if (isDesktopUi()) {
-    // computador: o palco é a própria janela, sem escala nem faixas
+  if (isTouchUi()) applyLayoutKind(layoutKind(vw, vh));
+  if (isFluidUi()) {
+    // computador e celular: o palco é a própria janela, sem escala nem faixas
     metrics = { scale: 1, offsetX: 0, offsetY: 0 };
     stage.style.width = `${vw}px`;
     stage.style.height = `${vh}px`;
     stage.style.transform = '';
-    FULLSCREEN.w = vw;
-    FULLSCREEN.h = vh;
+    Object.assign(FULLSCREEN, playerArea(vw, vh));
     return metrics;
+  }
+  if (isTouchUi()) {
+    // volta do arranjo de celular (tablet girado, janela dividida)
+    stage.style.width = '';
+    stage.style.height = '';
+    Object.assign(FULLSCREEN, { x: 0, y: 0, w: BASE_W, h: BASE_H });
   }
   metrics = computeMetrics(vw, vh);
   stage.style.transform = `translate(${metrics.offsetX}px, ${metrics.offsetY}px) scale(${metrics.scale})`;

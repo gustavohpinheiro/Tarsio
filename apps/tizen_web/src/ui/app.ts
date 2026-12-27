@@ -51,6 +51,7 @@ import { clear, h } from './dom';
 import { loadingIndicator, LoadingStages, setLoadingLabel, withLoading } from './loading';
 import { applyStage, keepForKeyboard, rectMapperFor, viewportSize } from './layout';
 import { isDesktopUi } from './desktopmode';
+import { isFluidUi, isMobileUi, isTouchUi, setImmersive } from './touch';
 import { FULLSCREEN } from '../player/adapter';
 import { ModalHost } from './modal';
 import { PlaybackController } from './playback';
@@ -247,6 +248,7 @@ export class App implements Ctx {
     // blobs do IndexedDB comprimidos pelo núcleo (formato `TNZ`+gzip; os antigos continuam legíveis)
     this.blobs.setCodec(core.codec ?? null);
     clear(this.ui);
+    setImmersive(false);
     const bootIndicator = loadingIndicator(tr('boot.catalog_stage'));
     const bootOverlay = h('div', { class: 'splash boot-overlay' }, bootIndicator);
     this.stage.appendChild(bootOverlay);
@@ -869,12 +871,15 @@ export class App implements Ctx {
     this.modal.confirm(tr('resume.reopen_live', l.name), () => this.playItem(l.id), tr('resume.open'), false, tr('common.cancel'), undefined, false);
   }
 
+  private immersive = false;
+
   private fitKey = '';
 
   /** Escala o palco para a janela; só refaz se o tamanho mudou (barato para chamar no `tick`). */
   private fit(): void {
     const de = document.documentElement;
-    const v = viewportSize(
+    // no celular a janela é a medida: em pé ela é estreita demais para os pisos de TV de `viewportSize`
+    const v = isTouchUi() && window.innerWidth ? { w: window.innerWidth, h: window.innerHeight } : viewportSize(
       { w: window.innerWidth, h: window.innerHeight },
       { w: de.clientWidth, h: de.clientHeight },
       { w: window.screen?.width ?? 0, h: window.screen?.height ?? 0 },
@@ -886,10 +891,16 @@ export class App implements Ctx {
     if (!isDesktopUi() && keepForKeyboard(this.fitSize, v, typing)) return;
     this.fitKey = key;
     this.fitSize = v;
+    const wasMobile = isMobileUi();
     applyStage(this.stage, v.w, v.h);
-    // computador: o vídeo em tela cheia acompanha a janela
-    if (isDesktopUi() && this.playback && this.core.snapshot().screen === 'player') this.playback.setRect(FULLSCREEN);
+    // computador e celular: o vídeo em tela cheia acompanha a janela
+    if (isFluidUi() && this.playback && this.core.snapshot().screen === 'player') this.playback.setRect(FULLSCREEN);
     else this.playback?.refitRect();
+    // as listas escolhem as medidas ao serem criadas: girar um tablet para dentro ou fora do arranjo de celular remonta a tela
+    if (wasMobile !== isMobileUi() && this.screen && this.screenKey !== 'player') {
+      this.screenKey = '';
+      this.refresh();
+    }
   }
   private fitSize: { w: number; h: number } | null = null;
 
@@ -2232,6 +2243,10 @@ export class App implements Ctx {
     const key: string = this.localRecordingOpen ? 'player' : (this.override ?? snap.screen);
     const playing = key === 'player';
     document.body.classList.toggle('has-player', playing);
+    if (playing !== this.immersive) {
+      this.immersive = playing;
+      setImmersive(playing);
+    }
     if (this.lightApplied !== snap.settings.light_mode) {
       this.lightApplied = snap.settings.light_mode;
       setLight(snap.settings.light_mode);

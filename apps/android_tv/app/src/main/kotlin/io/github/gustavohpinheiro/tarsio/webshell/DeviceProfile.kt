@@ -5,6 +5,8 @@ package io.github.gustavohpinheiro.tarsio.webshell
 
 import android.app.ActivityManager
 import android.content.Context
+import io.github.gustavohpinheiro.tarsio.DeviceForm
+import io.github.gustavohpinheiro.tarsio.deviceFormOf
 
 /** Perfil de memória do aparelho para a página web: `economy` (pouca RAM) ou `normal`. */
 object DeviceProfile {
@@ -17,8 +19,15 @@ object DeviceProfile {
     /** Só debug/medição: sinalizadores extras para a página (ex.: `noproxy`), separados por `;` no perfil. */
     @Volatile var flags: String = ""
 
-    /** Perfil + sinalizadores, no formato que a página lê (`economy;noproxy`). */
-    fun descriptor(context: Context): String = of(context) + flags.split(',').filter { it.isNotBlank() }.joinToString("") { ";$it" }
+    /** Perfil + sinalizadores, no formato que a página lê (`economy;touch`). `touch` = celular ou tablet, nunca TV. */
+    fun descriptor(context: Context): String = describe(of(context), isTouch(context), flags)
+
+    fun isTouch(context: Context): Boolean = formOf(context) != DeviceForm.TV
+
+    fun describe(profile: String, touch: Boolean, extra: String): String =
+        profile + (if (touch) ";touch" else "") + extra.split(',').filter { it.isNotBlank() }.joinToString("") { ";$it" }
+
+    private fun formOf(context: Context): DeviceForm = deviceFormOf(context)
 
     fun of(context: Context): String {
         override?.let { return it }

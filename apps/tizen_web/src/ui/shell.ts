@@ -8,6 +8,7 @@ import type { LogicalKey } from '../input/keys';
 import type { Ctx, Route, Screen } from './ctx';
 import { h, ICONS, LOGO_SVG } from './dom';
 import { tr } from './strings';
+import { isMobileUi, isTouchUi } from './touch';
 import { avatarImage, type Avatar } from './avatar';
 
 export const MENU: { route: Route; icon: string; key: string }[] = [
@@ -77,6 +78,8 @@ export abstract class MainScreen implements Screen {
     this.el = h('div', { class: `screen screen-${route}${compactMenu ? ' compact-menu' : ''}` }, menu, this.content);
     // mouse: sair do menu recolhido o fecha (o foco volta ao conteúdo)
     if (compactMenu) menu.addEventListener('mouseleave', () => this.enterContent());
+    // no toque não há hover: tocar no conteúdo é o que leva o foco para ele
+    if (isTouchUi()) this.content.addEventListener('click', () => this.enterContent(), true);
     if (startInMenu) this.zone = 'menu';
     this.paintMenu();
   }
@@ -107,6 +110,15 @@ export abstract class MainScreen implements Screen {
 
   onShow(): void {
     this.settleFocus();
+    this.revealMenuItem();
+  }
+
+  /** Celular em pé: a barra de baixo rola de lado, e o item desta tela tem de aparecer nela. */
+  private revealMenuItem(): void {
+    const menu = this.items[this.menuIdx]?.parentElement;
+    if (!menu || !isMobileUi() || menu.scrollWidth <= menu.clientWidth) return;
+    const item = this.items[this.menuIdx]!.getBoundingClientRect();
+    menu.scrollLeft += item.left + item.width / 2 - (menu.getBoundingClientRect().left + menu.clientWidth / 2);
   }
 
   /** Gancho para as subclasses pintarem o foco da área de conteúdo. */

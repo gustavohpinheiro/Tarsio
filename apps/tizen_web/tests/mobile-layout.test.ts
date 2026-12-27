@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 gustavohpinheiro
+
+/** Celular e tablet: escolha do arranjo, e nada disso na TV. */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { dragScroll } from '../src/ui/drag';
+import { isFluidUi, isMobileUi, isTouchUi, layoutKind, setImmersive } from '../src/ui/touch';
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('arranjo por tamanho de janela', () => {
+  it('em pé (celular, tablet, janela dividida) é o de uma coluna', () => {
+    expect(layoutKind(411, 866)).toBe('portrait');
+    expect(layoutKind(800, 1232)).toBe('portrait');
+    expect(layoutKind(640, 776)).toBe('portrait');
+  });
+  it('celular deitado não usa o palco reduzido; tablet deitado usa', () => {
+    expect(layoutKind(866, 387)).toBe('landscape');
+    expect(layoutKind(1280, 752)).toBe('stage');
+  });
+});
+
+it('sem a marca do casco (TV e computador) nada é de toque', () => {
+  vi.stubGlobal('document', { documentElement: { classList: { contains: () => false } } });
+  expect([isTouchUi(), isMobileUi(), isFluidUi()]).toEqual([false, false, false]);
+});
+
+it('as barras do sistema só são pedidas ao casco no toque', () => {
+  const calls: boolean[] = [];
+  let touch = false;
+  vi.stubGlobal('window', { TarsioWindow: { immersive: (on: boolean) => calls.push(on) } });
+  vi.stubGlobal('document', { documentElement: { classList: { contains: () => touch } } });
+  setImmersive(true);
+  touch = true;
+  setImmersive(true);
+  setImmersive(false);
+  expect(calls).toEqual([true, false]);
+});
+
+it('dispositivo híbrido: primeiro clique do mouse após arrasto por toque não é engolido', () => {
+  const listeners = new Map<string, { fn: (e: unknown) => void; capture: boolean }[]>();
+  const el = {
+    offsetHeight: 200,
+    offsetWidth: 200,
+    getBoundingClientRect: () => ({ width: 200, height: 200 }),
+    addEventListener: (type: string, fn: (e: unknown) => void, capture = false) => {
+      const list = listeners.get(type) ?? [];
+      list.push({ fn, capture });
+      listeners.set(type, list);
+    },
+  } as unknown as HTMLElement;
+  let moved = 0;
+  vi.stubGlobal('requestAnimationFrame', () => 1);
+  vi.stubGlobal('cancelAnimationFrame', () => {});
+  dragScroll(el, 'y', { move: (d) => { moved += d; } });
+
+  const emit = (type: string, ev: Record<string, unknown>) => {
+    let stopped = false;
+    const e = {
+      stopPropagation: () => { stopped = true; },
+      stopImmediatePropagation: () => { stopped = true; },
+      ...ev,
+    };
+    for (const h of (listeners.get(type) ?? []).filter((x) => x.capture)) {
+      h.fn(e);
+      if (stopped) return false;
+    }
+    for (const h of (listeners.get(type) ?? []).filter((x) => !x.capture)) {
+      h.fn(e);
+      if (stopped) return false;
+    }
+    return true;
+  };
+
+  // Arrasto com o dedo (não dispara clique sintético no navegador)
+  emit('pointerdown', { pointerType: 'touch', pointerId: 1, clientX: 50, clientY: 100 });
+  emit('pointermove', { pointerType: 'touch', pointerId: 1, clientX: 50, clientY: 60 });
+  emit('pointerup', { pointerType: 'touch', pointerId: 1, clientX: 50, clientY: 60 });
+  expect(moved).toBeGreaterThan(0);
+
+  // Primeiro clique do mouse em seguida precisa passar intacto
+  emit('pointerdown', { pointerType: 'mouse', pointerId: 2, clientX: 50, clientY: 60 });
+  emit('pointerup', { pointerType: 'mouse', pointerId: 2, clientX: 50, clientY: 60 });
+  expect(emit('click', { pointerType: 'mouse' })).toBe(true);
+});
+
+it('.sf-clear e .epg-pick-btn têm altura mínima de 44 px no toque', () => {
+  const css = readFileSync(join(__dirname, '../src/ui/mobile.css'), 'utf8');
+  expect(css).toMatch(/html\.touch[^{]*\.sf-clear[^}]*min-height:\s*44px/);
+  expect(css).toMatch(/html\.touch[^{]*\.epg-pick-btn[^}]*min-height:\s*44px/);
+  expect(css).not.toMatch(/html\.mobile\s+\.sf-clear[^}]*\bheight:\s*40px/);
+  expect(css).not.toMatch(/html\.mobile\s+\.epg-pick-btn[^}]*min-height:\s*40px/);
+});
+
+it('no Ao vivo em pé canal sem número não deixa espaço vazio antes do logotipo', () => {
+  const css = readFileSync(join(__dirname, '../src/ui/mobile.css'), 'utf8');
+  expect(css).toMatch(/html\.mobile-portrait\s+\.screen-live\s+\.row\s+\.num:empty\s*\{\s*display:\s*none;\s*\}/);
+  expect(css).toMatch(/html\.mobile-portrait\s+\.screen-live\s+\.row\s+\.num:empty\s*\+\s*\*\s*\{\s*margin-left:\s*0;\s*\}/);
+});

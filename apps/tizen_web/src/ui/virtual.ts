@@ -6,7 +6,8 @@
  * A matemática é pura (testável sem navegador); `VirtualView` apenas a aplica ao DOM.
  */
 
-import { isDesktopUi } from './desktopmode';
+import { dragScroll } from './drag';
+import { isFluidUi, isMobileUi, isTouchUi } from './touch';
 import { images, releaseImages } from './img';
 import { profile } from './perfstate';
 import { fmtNumber, tr } from './strings';
@@ -195,6 +196,9 @@ export interface DesktopFit {
 /** Margem entre capas e altura da legenda, no computador. */
 export const DESKTOP_CELL_GAP = 16;
 export const DESKTOP_CAPTION_H = 52;
+/** No celular: três capas em pé e linhas altas o bastante para o dedo. */
+export const MOBILE_CELL_MIN_W = 112;
+export const MOBILE_ROW_H = 48;
 
 /** Colunas e célula (capa 2:3) de uma grade para a largura disponível. */
 export function fitGrid(width: number, cellMinW: number): { cols: number; cellW: number; rowH: number } {
@@ -269,13 +273,14 @@ export class VirtualView<T> {
     this.rowH = o.rowH;
     this.cellW = o.cellW ?? 200;
     this.viewportH = o.viewportH;
-    this.fluid = isDesktopUi();
+    this.fluid = isFluidUi();
     this.el = document.createElement('div');
     this.el.className = 'vview';
     if (this.fluid) {
       this.el.className = 'vview vfit';
-      if (this.cols > 1) ({ cols: this.cols, cellW: this.cellW, rowH: this.rowH } = fitGrid(1200, o.desktop?.cellMinW ?? 170));
-      else this.rowH = o.desktop?.rowH ?? 40;
+      if (this.cols > 1) ({ cols: this.cols, cellW: this.cellW, rowH: this.rowH } = fitGrid(1200, this.cellMinW()));
+      // no celular a linha inteira é o alvo do dedo
+      else this.rowH = isMobileUi() ? Math.max(MOBILE_ROW_H, o.desktop?.rowH ?? 0) : o.desktop?.rowH ?? 40;
     } else this.el.style.height = `${o.viewportH}px`;
     this.inner = document.createElement('div');
     this.inner.className = 'vview-inner';
@@ -317,6 +322,9 @@ export class VirtualView<T> {
       },
       { passive: false },
     );
+    if (isTouchUi()) {
+      dragScroll(this.el, 'y', { move: (delta) => { this.wheelTarget = null; return this.scrollBy(delta); } });
+    }
     if (this.fluid) {
       this.dragBar();
       if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.refit()).observe(this.el);
@@ -336,13 +344,17 @@ export class VirtualView<T> {
     return this.rowH;
   }
 
+  private cellMinW(): number {
+    return isMobileUi() ? MOBILE_CELL_MIN_W : this.o.desktop?.cellMinW ?? 170;
+  }
+
   private refit(): void {
     const width = this.el.clientWidth;
     const height = this.el.clientHeight;
     if (!width || !height) return;
     let changed = false;
     if ((this.o.cols ?? 1) > 1) {
-      const fit = fitGrid(width - 14, this.o.desktop?.cellMinW ?? 170);
+      const fit = fitGrid(width - 14, this.cellMinW());
       if (fit.cols !== this.cols || fit.cellW !== this.cellW) {
         ({ cols: this.cols, cellW: this.cellW, rowH: this.rowH } = fit);
         changed = true;
@@ -409,11 +421,12 @@ export class VirtualView<T> {
   }
 
   /** Rolagem livre (roda do mouse): não mexe no foco. */
-  scrollBy(px: number): void {
+  scrollBy(px: number): boolean {
     const s = Math.min(this.maxScroll(), Math.max(0, this.scrollTop + px));
-    if (s === this.scrollTop) return;
+    if (s === this.scrollTop) return false;
     this.scrollTop = s;
     this.draw();
+    return true;
   }
 
   setData(count: number, get: (i: number) => T | undefined): void {

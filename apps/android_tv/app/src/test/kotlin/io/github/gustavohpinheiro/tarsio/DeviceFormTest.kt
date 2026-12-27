@@ -43,4 +43,23 @@ class DeviceFormTest {
         org.junit.Assert.assertFalse(shouldPauseAfterPipExit(inPip = false, activityStopped = false))
         org.junit.Assert.assertFalse(shouldPauseAfterPipExit(inPip = true, activityStopped = true))
     }
+
+    @Test fun distinguishesPhoneTabletFoldableChromebookOfficialTvAndGenericBox() {
+        // Telefone real (mesmo com controle/tela externa): bateria + telefonia mantêm PHONE
+        assertEquals(DeviceForm.PHONE, deviceForm(false, 412, hasTouchscreen = true, hasBattery = true, hasTelephony = true, hasDpad = true))
+        // Tablet Wi-Fi real (sem telefonia, com bateria): mesmo plugado em HDMI/controle, segue TABLET
+        assertEquals(DeviceForm.TABLET, deviceForm(false, 800, hasTouchscreen = true, hasBattery = true, hasTelephony = false, hasDpad = true, hasLargeExternalDisplay = true))
+        // Dobrável fechado e aberto
+        assertEquals(DeviceForm.PHONE, deviceForm(false, 374, hasTouchscreen = true, hasBattery = true, hasTelephony = true))
+        assertEquals(DeviceForm.TABLET, deviceForm(false, 720, hasTouchscreen = true, hasBattery = true, hasTelephony = true))
+        // Chromebook e Chromebox (PC nunca cai como TV)
+        assertEquals(DeviceForm.TABLET, deviceForm(false, 1024, hasTouchscreen = true, hasBattery = true, hasTelephony = false, isPc = true))
+        assertEquals(DeviceForm.TABLET, deviceForm(false, 1024, hasTouchscreen = true, hasBattery = false, hasTelephony = false, isPc = true))
+        // TV oficial
+        assertEquals(DeviceForm.TV, deviceForm(true, 540, hasLeanback = true))
+        // TV box genérico com firmware de celular (sem leanback, sem modo TV, declara touchscreen, mas sem bateria nem telefonia + D-pad/HDMI/sem touch físico)
+        assertEquals(DeviceForm.TV, deviceForm(false, 360, hasTouchscreen = true, hasBattery = false, hasTelephony = false, hasDpad = true, hasTouchInput = true))
+        assertEquals(DeviceForm.TV, deviceForm(false, 480, hasTouchscreen = true, hasBattery = false, hasTelephony = false, hasLargeExternalDisplay = true, hasTouchInput = true))
+        assertEquals(DeviceForm.TV, deviceForm(false, 360, hasTouchscreen = true, hasBattery = false, hasTelephony = false, hasTouchInput = false))
+    }
 }
