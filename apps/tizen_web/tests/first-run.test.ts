@@ -20,10 +20,19 @@ class Node_ {
   all(): Node_[] { return [this as Node_].concat(...this.children.map(c => c.all())); }
 }
 
-function setup(over: { relay?: boolean; child?: boolean; fail?: boolean; sources?: number; touch?: boolean; relayUrl?: string; account?: boolean } = {}) {
-  const state = { step: 'welcome', sources: Array.from({ length: over.sources ?? 0 }, () => ({ id: 's1' })) as { id: string }[] };
+function setup(over: { relay?: boolean; child?: boolean; fail?: boolean; sources?: number; touch?: boolean; relayUrl?: string; account?: boolean; fetched?: Record<string, number>; sourceErrors?: Record<string, string>; counts?: { live: number; vod: number; series: number }; diag?: (raw: string) => string } = {}) {
+  const state = { step: 'welcome', sources: Array.from({ length: over.sources ?? 0 }, (_, i) => ({ id: 's' + (i + 1), name: 'Lista ' + (i + 1) })) as { id: string; name?: string }[] };
+  const storeData = new Map<string, unknown>([
+    ['fetched', { ...(over.fetched ?? {}) }],
+    ['source_errors', { ...(over.sourceErrors ?? {}) }],
+  ]);
+  const store = {
+    load: <T,>(k: string, fallback: T): T => (storeData.has(k) ? (storeData.get(k) as T) : fallback),
+    save: (k: string, v: unknown) => { storeData.set(k, v); return true; },
+  };
   const create = vi.fn(async () => { if (over.fail) throw new Error('rede'); return 'https://relay.example/#room'; });
   const dispatch = vi.fn(); const toast = vi.fn(); const type = vi.fn(); const openAccount = over.account ? vi.fn() : undefined;
+  const editSource = vi.fn();
   const revoke = vi.fn(); const closeAll = vi.fn();
   const relay = { enabled: true, create, revoke, provisional: true };
   if (over.touch) {
@@ -39,15 +48,16 @@ function setup(over: { relay?: boolean; child?: boolean; fail?: boolean; sources
     relay: over.relay === false ? undefined : relay,
     relayUrl: over.relayUrl,
     modal: { closeAll },
-    core: { raw: { t: (k: string) => k, profiles: () => JSON.stringify({ active: 'p', profiles: [{ id: 'p', child: !!over.child }] }) } },
-    snap: () => ({ onboarding: { step: state.step, title: 'Bem-vindo', body: '', last: false }, sources: state.sources }),
+    store,
+    core: { raw: { t: (k: string) => k, diagnostic_key: (json: string) => over.diag ? over.diag(json) : 'unknown', profiles: () => JSON.stringify({ active: 'p', profiles: [{ id: 'p', child: !!over.child }] }) } },
+    snap: () => ({ onboarding: { step: state.step, title: 'Bem-vindo', body: '', last: false }, sources: state.sources, ...(over.counts ? { counts: over.counts } : {}) }),
     dispatch, toast, savePrefs: vi.fn(),
   } as unknown as Ctx;
-  const screen = new OnboardingScreen(ctx, type, openAccount);
+  const screen = new OnboardingScreen(ctx, type, openAccount, editSource);
   const root = screen.el as unknown as Node_;
   const buttons = () => root.all().filter(n => n.className.split(' ').includes('btn'));
   const focused = () => buttons().find(n => n.className.split(' ').includes('focus'))!.textContent;
-  return { screen, root, state, relay, create, revoke, closeAll, dispatch, toast, type, openAccount, buttons, focused };
+  return { screen, root, state, store, relay, create, revoke, closeAll, dispatch, toast, type, openAccount, editSource, buttons, focused };
 }
 
 const flush = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
@@ -107,11 +117,18 @@ describe('primeira abertura', () => {
     }
   });
 
-  it('lista recebida é confirmada e segue para o carregamento', () => {
+  it('não anuncia lista cadastrada antes da primeira carga ter sucesso', () => {
     vi.useFakeTimers();
     try {
       const t = setup();
-      t.state.sources = [{ id: 's1' }];
+      t.state.sources = [{ id: 's1', name: 'Teste' }];
+      t.screen.refresh();
+      expect(t.root.all().some(n => n.textContent === 'Lista cadastrada.')).toBe(false);
+      expect(t.root.all().some(n => n.textContent === 'Carregando o conteúdo…')).toBe(true);
+      vi.advanceTimersByTime(5000);
+      expect(t.dispatch).not.toHaveBeenCalledWith({ type: 'onboarding_skip' });
+
+      t.store.save('fetched', { s1: 1000 });
       t.screen.refresh();
       t.screen.refresh();
       expect(t.root.all().some(n => n.textContent === 'Lista cadastrada.')).toBe(true);
@@ -119,6 +136,37 @@ describe('primeira abertura', () => {
       vi.advanceTimersByTime(2500);
       expect(t.dispatch).toHaveBeenCalledTimes(1);
       expect(t.dispatch).toHaveBeenCalledWith({ type: 'onboarding_skip' });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('falha ao carregar a primeira lista mostra erro, motivo conhecido, Tentar de novo e Editar lista', () => {
+    vi.useFakeTimers();
+    try {
+      const t = setup({ diag: () => 'dns' });
+      t.state.sources = [{ id: 's1', name: 'Bad' }];
+      t.screen.refresh();
+      t.store.save('source_errors', { s1: 'dns resolve failed' });
+      t.screen.refresh();
+      vi.advanceTimersByTime(5000);
+      expect(t.dispatch).not.toHaveBeenCalledWith({ type: 'onboarding_skip' });
+      const texts = t.root.all().map(n => n.textContent);
+      expect(texts).not.toContain('Lista cadastrada.');
+      expect(texts).toContain('Não foi possível carregar a lista.');
+      expect(texts.some(s => s.length > 0 && s !== 'Não foi possível carregar a lista.' && s !== 'Tentar de novo' && s !== 'Editar lista')).toBe(true);
+      expect(t.focused()).toBe('Tentar de novo');
+      expect(t.buttons().map(b => b.textContent)).toEqual(['Tentar de novo', 'Editar lista']);
+
+      t.screen.onKey('right');
+      expect(t.focused()).toBe('Editar lista');
+      t.screen.onKey('ok');
+      expect(t.editSource).toHaveBeenCalledWith('s1');
+
+      t.screen.onKey('left');
+      expect(t.focused()).toBe('Tentar de novo');
+      t.screen.onKey('ok');
+      expect(t.store.load<Record<string, string>>('source_errors', {})['s1']).toBeUndefined();
+      expect(t.dispatch).toHaveBeenCalledWith({ type: 'refresh_source', id: 's1' });
+      expect(t.root.all().some(n => n.textContent === 'Carregando o conteúdo…')).toBe(true);
     } finally { vi.useRealTimers(); }
   });
 
@@ -157,6 +205,7 @@ describe('primeira abertura', () => {
       t.screen.onKey('ok');
       expect(t.type).toHaveBeenCalled();
       t.state.sources = [{ id: 'rAbc' }];
+      t.store.save('fetched', { rAbc: 1000 });
       t.relay.provisional = false; // o app confirma o par ao receber
       t.screen.refresh();
       expect(t.closeAll).toHaveBeenCalled();

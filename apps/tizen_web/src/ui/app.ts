@@ -743,6 +743,14 @@ export class App implements Ctx {
     if (thin) {
       // catálogo no SQLite nativo: redesenha a tela montada sem recriar o DOM (sem IndexedDB, wasm ou Workers)
       (window as unknown as { __tnThinChanged?: () => void }).__tnThinChanged = () => { this.userRev++; this.reconcileAltServers(); this.followNativeIds(); this.refresh(); this.epg.maintainNative(); };
+      (window as unknown as { __tnThinSourceStatus?: (phase: string, sourceId: string, message: string, code?: string) => void }).__tnThinSourceStatus = (phase, sourceId, message, code) => {
+        if (!sourceId) return;
+        const d = message ? diagnosticKey(this.core.raw, message) : null;
+        const errText = d && d !== 'unknown' ? message : (code || message || '');
+        const p = phase === 'error' ? 'error' : phase === 'done' ? 'done' : 'download';
+        this.onStatus({ phase: p, sourceId, message: errText });
+        if (p === 'download') this.refresh();
+      };
       (window as unknown as { __tnThinEpgFailed?: (message: string) => void }).__tnThinEpgFailed = (message) => { this.toast(message); this.refresh(); };
       (window as unknown as { __tnThinAccessChanged?: (profile: string) => void }).__tnThinAccessChanged = (profile) => {
         this.dropHomeLinkForProfile(profile);
@@ -1096,7 +1104,7 @@ export class App implements Ctx {
   private offerAltServer(id: string, sanitized: string, raw: string): void {
     const source = this.core.snapshot().sources.find((s) => s.id === id);
     if (!source) return;
-    const busy = this.core.snapshot().screen === 'player' || this.modal.open;
+    const busy = this.core.snapshot().screen === 'player' || this.core.snapshot().screen === 'onboarding' || this.modal.open;
     const diagnosis = diagnosticKey(this.core.raw, raw);
     const online = typeof navigator === 'undefined' || navigator.onLine !== false;
     if (!this.altOffers.failed(id, isListEnabled(this.core.raw, id), busy, diagnosis, online)) return;
@@ -1118,6 +1126,13 @@ export class App implements Ctx {
     const known = !!e.total && (e.loaded ?? 0) <= e.total;
     const percent = this.stagePercent.next(taskId, `${e.phase} ${e.message}`, known ? (e.loaded ?? 0) * 100 / e.total! : undefined);
     if (e.phase === 'download') {
+      if (e.sourceId) {
+        const errors = this.store.load<Record<string, string>>('source_errors', {});
+        if (e.sourceId in errors) {
+          delete errors[e.sourceId];
+          this.store.save('source_errors', errors);
+        }
+      }
       const amount = percent !== undefined ? ` ${percent}%` : e.loaded ? ` ${(e.loaded / 1048576).toFixed(1)} MB` : '';
       text = tr('status.downloading', src) + amount;
     } else if (e.phase === 'parse') text = tr('status.parsing', src);
@@ -2261,7 +2276,7 @@ export class App implements Ctx {
       if (snap.screen !== 'home') this.override = null;
     }
     if (snap.notice && snap.notice.key !== this.lastNotice) {
-      this.toast(snap.notice.text);
+      if (!(key === 'onboarding' && snap.notice.key === 'notice.fetch_failed')) this.toast(snap.notice.text);
     }
     this.lastNotice = snap.notice?.key ?? '';
 
@@ -2333,7 +2348,7 @@ export class App implements Ctx {
     if (resumed) s = resumed.screen;
     else switch (key) {
       case 'onboarding':
-        s = new OnboardingScreen(this, () => this.chooseSourceType(), () => new SettingsScreen(this).openAccountSignIn());
+        s = new OnboardingScreen(this, () => this.chooseSourceType(), () => new SettingsScreen(this).openAccountSignIn(), (id) => new SettingsScreen(this).editSource(id));
         break;
       case 'live':
         s = new LiveScreen(this);

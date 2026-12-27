@@ -5,12 +5,13 @@
 
 import QRCode from 'qrcode';
 import { accountRelayBase } from '../../core/account';
+import { diagnosticKey } from '../../core/errors';
 import type { LogicalKey } from '../../input/keys';
 import type { Ctx, Screen } from '../ctx';
 import { clear, h, LOGO_SVG } from '../dom';
 import { isDesktopUi, shellCall } from '../desktopmode';
 import { isTouchUi } from '../touch';
-import { setLang, tr, type Lang } from '../strings';
+import { setLang, sourceErrorText, tr, type Lang } from '../strings';
 import { loadingIndicator } from '../loading';
 import { REFRESH_ON_OPEN } from '../../core/storage';
 
@@ -36,11 +37,15 @@ export class OnboardingScreen implements Screen {
   /** Primeira abertura: sem nenhuma fonte ao entrar. A lista que chegar conclui o assistente. */
   private readonly empty: boolean;
   private finished = false;
+  private loading = false;
+  private failed: { id: string; error: string } | null = null;
+  private phoneClosed = false;
 
   constructor(
     private readonly ctx: Ctx,
     private readonly openAddSource: () => void,
     private readonly openAccount?: () => void,
+    private readonly openEditSource?: (id: string) => void,
   ) {
     this.empty = !ctx.snap().sources?.length;
     this.draw();
@@ -48,14 +53,63 @@ export class OnboardingScreen implements Screen {
 
   refresh(): void {
     const snap = this.ctx.snap();
-    if (this.empty && !this.finished && snap.sources?.length && snap.onboarding.step !== 'language') {
-      this.finished = true;
-      // a lista chegou pelo celular com o formulário de digitação aberto: ele não tem mais o que fazer
-      if (this.cameFromPhone()) this.ctx.modal?.closeAll();
-      // confirma na própria tela; concluir leva à Início, que mostra o carregamento
-      setTimeout(() => this.ctx.dispatch({ type: 'onboarding_skip' }), CONFIRM_MS);
+    if (this.empty && !this.finished && snap.onboarding.step !== 'language') {
+      if (!snap.sources?.length) {
+        this.loading = false;
+        this.failed = null;
+      } else {
+        // a lista chegou pelo celular com o formulário de digitação aberto: ele não tem mais o que fazer
+        if (this.cameFromPhone() && !this.phoneClosed) {
+          this.phoneClosed = true;
+          this.ctx.modal?.closeAll();
+        }
+        const fetched = this.ctx.store?.load<Record<string, number>>('fetched', {}) ?? {};
+        const errors = this.ctx.store?.load<Record<string, string>>('source_errors', {}) ?? {};
+        const failedSrc = snap.sources.find(s => typeof errors[s.id] === 'string' && errors[s.id].length > 0);
+        const total = (snap.counts?.live ?? 0) + (snap.counts?.vod ?? 0) + (snap.counts?.series ?? 0);
+        const succeeded = snap.sources.some(s => (fetched[s.id] ?? 0) > 0) || (!failedSrc && total > 0);
+        if (succeeded) {
+          this.failed = null;
+          this.loading = false;
+          this.finished = true;
+          // confirma só depois da primeira carga concluir; seguir leva à Início
+          setTimeout(() => this.ctx.dispatch({ type: 'onboarding_skip' }), CONFIRM_MS);
+        } else if (failedSrc) {
+          const err = errors[failedSrc.id];
+          if (!this.failed || this.failed.id !== failedSrc.id || this.failed.error !== err) this.idx = 0;
+          this.failed = { id: failedSrc.id, error: err };
+          this.loading = false;
+        } else {
+          this.failed = null;
+          this.loading = true;
+        }
+      }
     }
     this.draw();
+  }
+
+  private importErrorReason(rawErr: string): string {
+    const sanitized = this.ctx.core.raw.sanitize_source_error?.(rawErr) ?? rawErr;
+    const diag = diagnosticKey(this.ctx.core.raw, rawErr);
+    if (diag && diag !== 'unknown') return tr('diagnosis.' + diag);
+    const known = sourceErrorText(sanitized);
+    if (known !== tr('diagnosis.unknown')) return known;
+    return tr('first.import_failed_hint');
+  }
+
+  private retryImport(id: string): void {
+    if (this.ctx.store) {
+      const errors = this.ctx.store.load<Record<string, string>>('source_errors', {});
+      if (id in errors) {
+        delete errors[id];
+        this.ctx.store.save('source_errors', errors);
+      }
+    }
+    this.failed = null;
+    this.loading = true;
+    this.idx = 0;
+    this.draw();
+    this.ctx.dispatch({ type: 'refresh_source', id });
   }
 
   private child(): boolean {
@@ -112,7 +166,7 @@ export class OnboardingScreen implements Screen {
   }
 
   private firstRun(): boolean {
-    if (this.finished) return true;
+    if (this.finished || this.loading || this.failed) return true;
     const step = this.ctx.snap().onboarding.step;
     return this.empty && (step === 'welcome' || step === 'addsource');
   }
@@ -121,6 +175,12 @@ export class OnboardingScreen implements Screen {
     const snap = this.ctx.snap();
     const t = (k: string) => this.ctx.core.raw.t(k);
     const a: Action[] = [];
+    if (this.failed) {
+      const id = this.failed.id;
+      a.push({ label: tr('first.retry'), primary: true, run: () => this.retryImport(id) });
+      if (this.openEditSource) a.push({ label: tr('first.edit_playlist'), run: () => this.openEditSource!(id) });
+      return a;
+    }
     if (snap.onboarding.step === 'language') {
       for (const l of ['pt-BR', 'en', 'es'] as Lang[]) {
         a.push({
@@ -196,6 +256,18 @@ export class OnboardingScreen implements Screen {
         loadingIndicator(tr('first.loading'))));
       return;
     }
+    if (this.failed) {
+      this.el.appendChild(h('div', { class: 'center-box first-done first-error' },
+        h('h1', { text: tr('first.import_failed') }),
+        h('p', { class: 'first-error-reason', text: this.importErrorReason(this.failed.error) }),
+        h('div', { class: 'btns', style: { justifyContent: 'center' } }, ...btns)));
+      return;
+    }
+    if (this.loading) {
+      this.el.appendChild(h('div', { class: 'center-box first-done' },
+        loadingIndicator(tr('first.loading'))));
+      return;
+    }
     if (this.firstRun()) {
       this.el.appendChild(this.firstRunView(acts, btns));
       return;
@@ -236,9 +308,9 @@ export class OnboardingScreen implements Screen {
   }
 
   onKey(k: LogicalKey): boolean {
-    if (this.finished) return true;
+    if (this.finished || this.loading) return true;
     const acts = this.actions();
-    const vertical = this.firstRun();
+    const vertical = !this.failed && this.firstRun();
     if (k === 'left' || (vertical && k === 'up')) this.idx = Math.max(0, this.idx - 1);
     else if (vertical && k === 'down') this.idx = Math.min(acts.length - 1, this.idx + 1);
     else if (k === 'right') this.idx = Math.min(acts.length - 1, this.idx + 1);

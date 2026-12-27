@@ -127,11 +127,15 @@ class ThinWebShellActivity : WebShellActivity() {
             override fun onState(state: uniffi.iptv_ffi.AppSnapshot) {}
 
             override fun onEvent(event: EngineEvent) {
-                if (event is EngineEvent.SourceRefreshed || event is EngineEvent.SourceRefreshFailed) {
+                if (event is EngineEvent.SourceRefreshStarted || event is EngineEvent.SourceRefreshed || event is EngineEvent.SourceRefreshFailed) {
                     Log.i(TAG, "evento do núcleo: ${event.javaClass.simpleName}" + if (event is EngineEvent.SourceRefreshFailed) " (${event.code})" else "")
                     engine.webCall("invalidate", "[]")
                     if (event is EngineEvent.SourceRefreshed) HomePublisher.refreshAsync(app, explicit = false)
-                    main.post { web.evaluateJavascript("window.__tnThinChanged&&window.__tnThinChanged()", null) }
+                    val statusScript = thinSourceStatusScript(event)
+                    main.post {
+                        if (statusScript != null) web.evaluateJavascript(statusScript, null)
+                        web.evaluateJavascript("window.__tnThinChanged&&window.__tnThinChanged()", null)
+                    }
                 }
                 thinEpgScript(event)?.let { script ->
                     engine.webCall("invalidate", "[]")
@@ -254,5 +258,16 @@ internal class PendingHomeLink {
 internal fun thinEpgScript(event: EngineEvent): String? = when (event) {
     is EngineEvent.EpgImported -> "window.__tnThinChanged&&window.__tnThinChanged()"
     is EngineEvent.EpgFailed -> "window.__tnThinEpgFailed&&window.__tnThinEpgFailed(${org.json.JSONObject.quote(event.message)})"
+    else -> null
+}
+
+/** Estado da carga das listas para a página fina (inclui boas-vindas e lista em edição). */
+internal fun thinSourceStatusScript(event: EngineEvent): String? = when (event) {
+    is EngineEvent.SourceRefreshStarted ->
+        "window.__tnThinSourceStatus&&window.__tnThinSourceStatus('download',${JSONObject.quote(event.sourceId)},'','')"
+    is EngineEvent.SourceRefreshed ->
+        "window.__tnThinSourceStatus&&window.__tnThinSourceStatus('done',${JSONObject.quote(event.sourceId)},'','')"
+    is EngineEvent.SourceRefreshFailed ->
+        "window.__tnThinSourceStatus&&window.__tnThinSourceStatus('error',${JSONObject.quote(event.sourceId)},${JSONObject.quote(event.message)},${JSONObject.quote(event.code)})"
     else -> null
 }

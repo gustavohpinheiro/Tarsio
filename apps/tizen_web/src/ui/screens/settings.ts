@@ -1567,6 +1567,8 @@ export class SettingsScreen extends MainScreen {
 
   private commitSource(src: SourceRecord, content?: string, after?: () => void, password?: Secrets): void {
     void withLoading(tr('loading.add_source'), () => {
+      const errs = this.ctx.store.load<Record<string, string>>('source_errors', {});
+      if (src.id in errs) { delete errs[src.id]; this.ctx.store.save('source_errors', errs); }
       // junto com a lista nova: uma atualização em curso nunca manda a senha nova ao servidor antigo
       if (password) this.ctx.store.save('secrets', { ...this.ctx.store.load<Secrets>('secrets', {}), ...password });
       if (isThinShell()) {
