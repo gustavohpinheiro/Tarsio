@@ -39,6 +39,7 @@ import okhttp3.OkHttpClient
  */
 open class WebShellActivity : ComponentActivity() {
     private lateinit var root: FrameLayout
+    private lateinit var videoHost: FrameLayout
     private lateinit var video: SurfaceView
     protected lateinit var web: WebView
     private lateinit var player: NativePlayer
@@ -69,8 +70,13 @@ open class WebShellActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.setBackgroundDrawable(null)
         root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        videoHost = FrameLayout(this).apply {
+            clipChildren = true
+            clipToPadding = true
+        }
         video = SurfaceView(this)
-        root.addView(video, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        videoHost.addView(video, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        root.addView(videoHost, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         val debuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         if (debuggable) WebView.setWebContentsDebuggingEnabled(true)
@@ -156,6 +162,20 @@ open class WebShellActivity : ComponentActivity() {
             trusted = { trustedPage },
             beforeOpen = { proceed -> beforeLocalPlay(proceed) },
             holdBackground = { holdNativeBackground() },
+            clipSurface = { sx, sy, sw, sh, bx, by, bw, bh ->
+                val p = surfacePlacement(sx, sy, sw, sh, bx, by, bw, bh)
+                val hostLp = FrameLayout.LayoutParams(p.boxW, p.boxH)
+                hostLp.leftMargin = p.boxX
+                hostLp.topMargin = p.boxY
+                videoHost.layoutParams = hostLp
+                val childLp = FrameLayout.LayoutParams(p.childW, p.childH)
+                childLp.leftMargin = p.childX
+                childLp.topMargin = p.childY
+                video.layoutParams = childLp
+                video.clipBounds = if (p.clipLeft != null) {
+                    android.graphics.Rect(p.clipLeft, p.clipTop!!, p.clipRight!!, p.clipBottom!!)
+                } else null
+            },
         )
         web.addJavascriptInterface(player, "TarsioNative")
         windowBridge = WindowBridge(window, root) { trustedPage }
@@ -272,5 +292,49 @@ open class WebShellActivity : ComponentActivity() {
         private const val IDLE_TRIM_MS = 4_000L
 
         fun isAppUri(u: Uri): Boolean = u.scheme == "https" && u.host == "appassets.androidplatform.net" && u.port == -1
+    }
+}
+
+data class SurfacePlacement(
+    val boxX: Int,
+    val boxY: Int,
+    val boxW: Int,
+    val boxH: Int,
+    val childX: Int,
+    val childY: Int,
+    val childW: Int,
+    val childH: Int,
+    val clipLeft: Int?,
+    val clipTop: Int?,
+    val clipRight: Int?,
+    val clipBottom: Int?,
+)
+
+/** Calcula a posição da `SurfaceView` dentro do contêiner da caixa e o recorte que impede o zoom de vazar. */
+fun surfacePlacement(sx: Int, sy: Int, sw: Int, sh: Int, bx: Int, by: Int, bw: Int, bh: Int): SurfacePlacement {
+    val boxW = bw.coerceAtLeast(1)
+    val boxH = bh.coerceAtLeast(1)
+    val childW = sw.coerceAtLeast(1)
+    val childH = sh.coerceAtLeast(1)
+    val childX = sx - bx
+    val childY = sy - by
+    val overflows = sx < bx || sy < by || sx + sw > bx + bw || sy + sh > by + bh
+    return if (overflows) {
+        SurfacePlacement(
+            boxX = bx,
+            boxY = by,
+            boxW = boxW,
+            boxH = boxH,
+            childX = childX,
+            childY = childY,
+            childW = childW,
+            childH = childH,
+            clipLeft = (bx - sx).coerceAtLeast(0),
+            clipTop = (by - sy).coerceAtLeast(0),
+            clipRight = ((bx + bw) - sx).coerceAtMost(childW),
+            clipBottom = ((by + bh) - sy).coerceAtMost(childH),
+        )
+    } else {
+        SurfacePlacement(bx, by, boxW, boxH, childX, childY, childW, childH, null, null, null, null)
     }
 }

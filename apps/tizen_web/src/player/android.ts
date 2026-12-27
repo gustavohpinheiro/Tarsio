@@ -37,6 +37,8 @@ export interface NativeBridge {
   playerSeek(ms: number): void;
   /** Retângulo em pixels CSS do viewport; `cssWidth` = largura CSS do viewport (o casco converte para pixels reais). */
   playerRect(x: number, y: number, w: number, h: number, cssWidth: number): void;
+  /** Retângulo da superfície e caixa de recorte em pixels CSS (usado quando `zoom` passa da caixa). Cascos antigos não têm. */
+  playerRectClipped?(x: number, y: number, w: number, h: number, bx: number, by: number, bw: number, bh: number, cssWidth: number): void;
   playerSelectTrack(kind: string, index: number): void;
   /** Plano de áudio (JSON de `audioPlanJson`; `{}` = sem processamento); vale na hora e nas próximas aberturas. Cascos antigos não têm. */
   playerAudio?(planJson: string): void;
@@ -340,14 +342,36 @@ export class AndroidPlayerAdapter implements PlayerAdapter {
     this.applyRect();
   }
 
+  /** Recorta `r` aos limites da caixa `box` para que um vídeo em zoom não vaze em cascos sem recorte nativo. */
+  private clipRectToBox(r: Rect, box: Rect): Rect {
+    const left = Math.max(r.x, box.x);
+    const top = Math.max(r.y, box.y);
+    const right = Math.min(r.x + r.w, box.x + box.w);
+    const bottom = Math.min(r.y + r.h, box.y + box.h);
+    return { x: left, y: top, w: Math.max(0, right - left), h: Math.max(0, bottom - top) };
+  }
+
   /** `rect` chega em pixels CSS do viewport (ver `rectMapperFor`); o casco escala para pixels reais da SurfaceView. */
   private applyRect(): void {
     if (!this.opened) return;
     const q = this.quality;
     const layout = videoLayout(this.core, this.rect, this.aspect, q?.width ?? 0, q?.height ?? 0, q?.sar ?? null, true);
-    // "zoom" corta as sobras: a superfície passa do retângulo, na proporção do vídeo
-    const r = layout.object_fit === 'cover' && q ? coverRect(layout.rect, (q.width * pixelAspect(q.sar)) / q.height) : layout.rect;
-    try { this.bridge.playerRect(Math.round(r.x), Math.round(r.y), Math.round(r.w), Math.round(r.h), window.innerWidth || 1920); } catch { /* sem ponte */ }
+    const box = layout.rect;
+    // "zoom" corta as sobras: a superfície passa do retângulo, na proporção do vídeo, e o casco recorta na caixa
+    const r = layout.object_fit === 'cover' && q ? coverRect(box, (q.width * pixelAspect(q.sar)) / q.height) : box;
+    const cssWidth = window.innerWidth || 1920;
+    try {
+      if (this.bridge.playerRectClipped) {
+        this.bridge.playerRectClipped(
+          Math.round(r.x), Math.round(r.y), Math.round(r.w), Math.round(r.h),
+          Math.round(box.x), Math.round(box.y), Math.round(box.w), Math.round(box.h),
+          cssWidth,
+        );
+      } else {
+        const clipped = this.clipRectToBox(r, box);
+        this.bridge.playerRect(Math.round(clipped.x), Math.round(clipped.y), Math.round(clipped.w), Math.round(clipped.h), cssWidth);
+      }
+    } catch { /* sem ponte */ }
   }
 
   on<K extends keyof PlayerEvents>(ev: K, cb: PlayerEvents[K]): void {

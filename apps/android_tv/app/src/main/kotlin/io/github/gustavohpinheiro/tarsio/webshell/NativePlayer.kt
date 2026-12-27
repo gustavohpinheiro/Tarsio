@@ -70,6 +70,10 @@ class NativePlayer(
     },
     /** Antes de conectar ao provedor (vídeo ou gravação): solta os downloads de fundo do núcleo nativo. */
     private val holdBackground: () -> Unit = {},
+    /** Posiciona a superfície e recorta dentro da caixa (por padrão encaminha para `moveSurface`). */
+    private val clipSurface: (Int, Int, Int, Int, Int, Int, Int, Int) -> Unit = { x, y, w, h, _, _, _, _ ->
+        moveSurface(x, y, w, h)
+    },
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val capturer = FrameCapturer(main)
@@ -436,13 +440,21 @@ class NativePlayer(
 
     @JavascriptInterface
     fun playerRect(x: Int, y: Int, w: Int, h: Int, cssWidth: Int) {
+        playerRectClipped(x, y, w, h, x, y, w, h, cssWidth)
+    }
+
+    @JavascriptInterface
+    fun playerRectClipped(x: Int, y: Int, w: Int, h: Int, bx: Int, by: Int, bw: Int, bh: Int, cssWidth: Int) {
         if (!trusted()) return
         main.post {
             // pixels CSS -> pixels reais: a largura do WebView dividida pela largura CSS do viewport
             val f = if (cssWidth > 0) viewWidth().toFloat() / cssWidth else 1f
             val width = Math.round(w * f)
             val height = Math.round(h * f)
-            moveSurface(Math.round(x * f), Math.round(y * f), width, height)
+            clipSurface(
+                Math.round(x * f), Math.round(y * f), width, height,
+                Math.round(bx * f), Math.round(by * f), Math.round(bw * f), Math.round(bh * f),
+            )
             if (width != surfaceWidth || height != surfaceHeight) {
                 surfaceWidth = width
                 surfaceHeight = height
