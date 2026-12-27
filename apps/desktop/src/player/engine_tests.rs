@@ -694,7 +694,11 @@ fn zapping_while_a_master_is_still_downloading_keeps_one_connection() {
     let server = serve(files, true);
     let (player, events) = player(&SILENT);
     open(&player, 1, &format!("{}/master.m3u8", server.base), false);
-    std::thread::sleep(Duration::from_millis(400));
+    let requested = Instant::now();
+    while !lock(&server.log).paths.iter().any(|p| p == "/master.m3u8") {
+        assert!(requested.elapsed() < Duration::from_secs(10), "{:?}", lock(&server.log).paths);
+        std::thread::sleep(Duration::from_millis(20));
+    }
     open(&player, 2, &format!("{}/other.ts", server.base), false);
     assert!(wait_for(&events, |e| e["g"] == 2 && e["t"] == "state" && e["v"] == "playing"), "{:?}", lock(&events));
     player.shutdown();
