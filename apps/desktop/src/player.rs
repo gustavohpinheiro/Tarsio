@@ -140,6 +140,7 @@ pub fn whitelist_option(url: &str) -> String {
 }
 
 /// What the stream of `url` needs on the mpv side. Applied before every `loadfile`.
+#[cfg(test)]
 pub fn stream_settings(url: &str, live: bool) -> [(&'static str, String); 3] {
     stream_settings_for(url, live, iptv_core::hls::looks_like_hls(url))
 }

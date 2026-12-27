@@ -1759,9 +1759,9 @@ fn changing_volume_during_curl_channel_changes_does_not_deadlock() {
     let vol_thread = std::thread::spawn(move || {
         let mut step = 0usize;
         while !stop_v.load(std::sync::atomic::Ordering::SeqCst) {
-            let delta = if step % 2 == 0 { -5 } else { 5 };
+            let delta = if step.is_multiple_of(2) { -5 } else { 5 };
             p_vol.call("changeVolume", &[json!(delta)]);
-            if step % 3 == 0 {
+            if step.is_multiple_of(3) {
                 p_vol.call("toggleMute", &[]);
             }
             p_vol.call("volumeState", &[]);
