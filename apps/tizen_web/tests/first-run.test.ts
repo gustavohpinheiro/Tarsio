@@ -231,6 +231,21 @@ describe('primeira abertura', () => {
     const t = setup({ sources: 1 });
     expect(t.buttons().map(b => b.textContent)).toContain('onboarding.next');
   });
+
+  it('etapa de idioma separa idiomas de Voltar / Próximo / Pular', () => {
+    const t = setup({ sources: 1 });
+    t.state.step = 'language';
+    t.screen.refresh();
+    const groups = t.root.all().filter(n => n.className.split(' ').includes('btns'));
+    expect(groups.length).toBe(2);
+    expect(groups[0].className.split(' ')).toContain('langs');
+    expect(groups[0].children.map(b => b.textContent)).toEqual(['Português', 'English', 'Español']);
+    expect(groups[1].className.split(' ')).not.toContain('langs');
+    expect(groups[1].children.map(b => b.textContent)).toEqual(['onboarding.back', 'onboarding.next', 'onboarding.skip']);
+    expect(t.focused()).toBe('Português');
+    t.screen.onKey('right'); t.screen.onKey('right'); t.screen.onKey('right');
+    expect(t.focused()).toBe('onboarding.back');
+  });
 });
 
 describe('primeira abertura no toque (celular e tablet)', () => {

@@ -269,4 +269,7 @@ it('esconde o cartão "Conectando… 0%" ao chegar o primeiro quadro e move Volt
   expect(statusEl.style.display).toBe('none');
 
   for (const cb of listeners.get('state') ?? []) cb('playing');
-  for (const cb of list
+  for (const cb of listeners.get('state') ?? []) cb('buffering');
+  screen.refresh();
+  expect(statusEl.style.display).toBe('block');
+});

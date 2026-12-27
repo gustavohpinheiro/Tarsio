@@ -103,13 +103,20 @@ html.mobile body.background-task-active .screen:not(.screen-live):not(.screen-ho
 
 /* ---------- primeira abertura ---------- */
 html.mobile .onboarding-active .screen { overflow-y: auto; overflow-x: hidden; touch-action: pan-y; -webkit-overflow-scrolling: touch; }
+html.mobile .onboarding-active .center-box { margin: 0 auto; }
+html.mobile .langs { flex-wrap: wrap; margin: 12px 0 8px; }
+html.mobile .langs > * + * { margin-left: 0; }
+html.mobile .onboarding-active .center-box .btns > .btn { margin: 0 4px 8px; }
 html.mobile .first-run { flex-direction: column; align-items: stretch; justify-content: flex-start; overflow-y: auto; overflow-x: hidden; touch-action: pan-y; -webkit-overflow-scrolling: touch; padding: calc(20px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) calc(24px + env(safe-area-inset-bottom, 0px)) calc(20px + env(safe-area-inset-left, 0px)); }
-html.mobile .first-mascot { display: block; order: -1; width: auto; text-align: center; margin: 0 auto 10px; flex: none; }
+html.mobile .first-run::-webkit-scrollbar { width: 4px; }
+html.mobile .first-run::-webkit-scrollbar-thumb { background: var(--line); border-radius: 2px; }
+html.mobile .first-mascot { display: block; order: -1; width: 100%; max-width: 480px; text-align: left; margin: 0 auto 10px; flex: none; }
 html.mobile .first-mascot .brand-mascot { width: 88px; height: 88px; }
-html.mobile-land .first-mascot { margin-bottom: 6px; }
-html.mobile-land .first-mascot .brand-mascot { width: 56px; height: 56px; }
+html.mobile-land .first-run { flex-direction: row; align-items: flex-start; justify-content: center; overflow-y: auto; padding: calc(12px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) calc(20px + env(safe-area-inset-left, 0px)); }
+html.mobile-land .first-mascot { order: 0; width: 96px; margin: 4px 0 0 24px; }
+html.mobile-land .first-mascot .brand-mascot { width: 80px; height: 80px; }
 html.mobile .first-main { width: 100%; max-width: 480px; margin: 0 auto; flex: none; }
-html.mobile-land .first-main { max-width: 560px; }
+html.mobile-land .first-main { flex: 1 1 0; max-width: 560px; margin: 0; padding-bottom: 12px; }
 html.mobile .first-head { margin-bottom: 8px; }
 html.mobile .first-head h1 { font-size: 24px; }
 html.mobile .first-logo { margin-right: 12px; }
@@ -119,7 +126,7 @@ html.mobile .first-main .onboarding-steps { font-size: 14px; line-height: 1.45; 
 html.mobile .first-actions > .btn, html.mobile .first-actions > .btn.quiet { width: 100%; min-height: 48px; height: auto; padding: 10px 16px; margin: 0 0 8px; font-size: 15px; white-space: normal; text-align: center; }
 html.mobile .first-more { flex-wrap: wrap; margin-top: 0; }
 html.mobile .first-more > .btn { min-height: 44px; min-width: 44px; height: auto; margin: 0 8px 8px 0; padding: 10px 14px; font-size: 14px; white-space: normal; }
-html.mobile .first-main .disclaimer { width: 100%; margin-top: 8px; font-size: 14px; line-height: 1.4; padding: 0; }
+html.mobile .first-main .disclaimer { width: 100%; margin-top: 8px; font-size: 14px; line-height: 1.4; padding: 0; text-align: left; }
 html.mobile .first-phone { width: 100%; max-width: 340px; margin: 12px auto 0; padding: 14px; flex: none; }
 html.mobile .first-phone h2 { font-size: 16px; margin-bottom: 8px; }
 html.mobile .first-phone p { font-size: 14px; margin: 8px 10px 0; }

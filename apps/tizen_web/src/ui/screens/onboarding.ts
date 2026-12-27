@@ -23,7 +23,7 @@ export function onboardingSteps(text: string): string[] {
 type PhonePhase = 'idle' | 'creating' | 'waiting' | 'failed';
 /** Tempo da confirmação na tela antes de seguir para o carregamento. */
 const CONFIRM_MS = 2500;
-interface Action { label: string; run: () => void; primary?: boolean; small?: boolean; quiet?: boolean }
+interface Action { label: string; run: () => void; primary?: boolean; small?: boolean; quiet?: boolean; group?: 'lang' }
 
 export class OnboardingScreen implements Screen {
   readonly el = h('div', { class: 'screen', style: { flexDirection: 'column' } });
@@ -185,6 +185,7 @@ export class OnboardingScreen implements Screen {
       for (const l of ['pt-BR', 'en', 'es'] as Lang[]) {
         a.push({
           label: l === 'pt-BR' ? 'Português' : l === 'en' ? 'English' : 'Español',
+          group: 'lang',
           run: () => {
             this.ctx.savePrefs({ langMode: l });
             this.ctx.dispatch({ type: 'set_language', lang: l });
@@ -272,6 +273,8 @@ export class OnboardingScreen implements Screen {
       this.el.appendChild(this.firstRunView(acts, btns));
       return;
     }
+    const langBtns = btns.filter((_, i) => acts[i].group === 'lang');
+    const navBtns = btns.filter((_, i) => acts[i].group !== 'lang');
     this.el.appendChild(
       h(
         'div',
@@ -281,7 +284,8 @@ export class OnboardingScreen implements Screen {
         snap.onboarding.step === 'welcome'
           ? h('ol', { class: 'onboarding-steps' }, ...onboardingSteps(tr('onb.instructions')).map(step => h('li', { text: step })))
           : h('p', { text: snap.onboarding.body }),
-        h('div', { class: 'btns', style: { justifyContent: 'center' } }, ...btns),
+        langBtns.length ? h('div', { class: 'btns langs', style: { justifyContent: 'center' } }, ...langBtns) : null,
+        navBtns.length ? h('div', { class: 'btns', style: { justifyContent: 'center' } }, ...navBtns) : null,
         h('div', { class: 'disclaimer', text: tr('onb.disclaimer') }),
       ),
     );
