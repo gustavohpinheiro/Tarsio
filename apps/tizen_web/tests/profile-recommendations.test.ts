@@ -40,8 +40,8 @@ interface FakeNode {
   removeAttribute(k: string): void;
   addEventListener(): void;
   removeEventListener(): void;
-  querySelectorAll(): any[];
-  querySelector(): any;
+  querySelectorAll(sel?: string): any[];
+  querySelector(sel?: string): any;
   getElementsByTagName(tag: string): any[];
   getBoundingClientRect(): { width: number; height: number; top: number; left: number };
   scrollIntoView(): void;
