@@ -20,6 +20,8 @@ const CLIP: &[u8] = include_bytes!("../../tests/fixtures/clip.m2t");
 #[derive(Default)]
 struct Log {
     paths: Vec<String>,
+    /// Total TCP connections accepted by the test server.
+    accepted: usize,
     /// Most connections open at the moment a request arrived, itself included.
     concurrent: usize,
     /// Most bodies being sent at the same time.
@@ -124,6 +126,7 @@ fn serve(files: Vec<(&'static str, Vec<u8>)>, slow: bool) -> Server {
     let files = Arc::new(files);
     std::thread::spawn(move || {
         for socket in listener.incoming().flatten() {
+            lock(&shared).accepted += 1;
             let (files, log) = (Arc::clone(&files), Arc::clone(&shared));
             std::thread::spawn(move || {
                 let mut reader = BufReader::new(socket.try_clone().expect("clone"));
@@ -424,7 +427,28 @@ fn a_failed_item_of_a_plain_playlist_does_not_start_the_next_one() {
     open(&player, 1, &format!("{}/list.m3u", server.base), false);
     assert!(wait_for(&events, |e| e["t"] == "error"), "{:?}", lock(&events));
     std::thread::sleep(Duration::from_millis(500));
+    let log = lock(&server.log);
+    assert_eq!(log.paths, vec!["/list.m3u", "/gone.ts"]);
+    assert!((1..=2).contains(&log.accepted), "expected 1 (keep-alive) or 2 sockets, got {}", log.accepted);
+    drop(log);
+    player.shutdown();
+}
+
+#[test]
+fn a_failed_item_in_a_plain_playlist_never_opens_a_socket_to_the_next_host() {
+    let _turn = alone();
+    let next_server = serve(vec![("/two.ts", CLIP.to_vec())], false);
+    let list = format!("#EXTM3U\n#EXTINF:-1,a\ngone.ts\n#EXTINF:-1,b\n{}/two.ts\n", next_server.base).into_bytes();
+    let server = serve(vec![("/list.m3u", list)], false);
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/list.m3u", server.base), false);
+    assert!(wait_for(&events, |e| e["t"] == "error"), "{:?}", lock(&events));
+    std::thread::sleep(Duration::from_millis(500));
     assert_eq!(lock(&server.log).paths, vec!["/list.m3u", "/gone.ts"]);
+    let next_log = lock(&next_server.log);
+    assert_eq!(next_log.accepted, 0, "opened a socket to the second provider: {:?}", next_log.paths);
+    assert!(next_log.paths.is_empty());
+    drop(next_log);
     player.shutdown();
 }
 
@@ -1199,4 +1223,48 @@ fn clipped_and_plain_video_rectangles_apply_without_reopening_the_stream() {
     assert_eq!(log.concurrent, 1);
     drop(log);
     player.shutdown();
+}
+
+#[test]
+fn quick_channel_change_during_on_load_hook_plays_latest_without_stalling() {
+    let _turn = alone();
+    let list = b"#EXTM3U\n#EXTINF:-1,a\none.ts\n#EXTINF:-1,b\ntwo.ts\n".to_vec();
+    let server = serve(
+        vec![("/list.m3u", list), ("/one.ts", CLIP.repeat(4)), ("/two.ts", CLIP.repeat(4))],
+        true,
+    );
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/list.m3u", server.base), true);
+    std::thread::sleep(Duration::from_millis(20));
+    open(&player, 2, &format!("{}/two.ts", server.base), true);
+    assert!(
+        wait_for(&events, |e| e["g"] == 2 && e["t"] == "state" && e["v"] == "playing"),
+        "{:?}",
+        lock(&events)
+    );
+    assert!(lock(&server.log).concurrent <= 1);
+    player.shutdown();
+}
+
+#[test]
+fn closing_while_an_item_is_opening_returns_promptly_without_hanging() {
+    let _turn = alone();
+    let server = serve(vec![("/clip.ts", CLIP.repeat(8))], true);
+    let (player, _events) = player(&SILENT);
+    open(&player, 1, &format!("{}/clip.ts", server.base), false);
+    std::thread::sleep(Duration::from_millis(30));
+
+    let done = Arc::new(AtomicBool::new(false));
+    let marker = Arc::clone(&done);
+    let closing = Arc::clone(&player);
+    let handle = std::thread::spawn(move || {
+        closing.shutdown();
+        marker.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !done.load(std::sync::atomic::Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "shutdown hung while item was opening");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = handle.join();
 }

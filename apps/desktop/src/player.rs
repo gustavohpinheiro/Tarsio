@@ -236,7 +236,7 @@ fn options(window: Option<isize>) -> Vec<(&'static str, String)> {
         ("hwdec", "auto-safe"),
         ("stop-screensaver", "yes"),
         ("network-timeout", "30"),
-        // one item per open request: never go on to another playlist entry
+        // holds only the normal end of an item so EventLoop sees eof-reached; on_load clears next entries
         ("keep-open", "always"),
         // nothing is loaded besides what was asked for
         ("load-unsafe-playlists", "no"),
@@ -571,7 +571,7 @@ impl EventLoop {
         let played = session.loaded;
         session.loaded = false;
         let generation = session.generation;
-        // first of all: clears the playlist, so that nothing else gets opened while the reason is read
+        // stop playback first while reading queued error logs (on_load has already cleared any next entry)
         let _ = self.mpv.command(&["stop"]);
         // libmpv hands out log messages only after other events: the reason may still be queued.
         // A fixed window, because a wait may also return empty before anything arrives.
@@ -668,7 +668,7 @@ impl EventLoop {
             if !session.loaded {
                 continue;
             }
-            // `keep-open` holds the finished item instead of reporting an end of file
+            // keep-open=always holds only a normal end of file; failed items end immediately with an empty next entry
             if self.mpv.flag("eof-reached") {
                 self.finish(&mut session, None);
                 continue;
