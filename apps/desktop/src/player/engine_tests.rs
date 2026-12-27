@@ -1709,10 +1709,14 @@ fn live_hls_with_curl_preserves_http_error_classes() {
     let _turn = alone();
     let server = serve_with(
         |path, _| match path {
-            "/e401.m3u8" => Some(b"STATUS 401".to_vec()),
-            "/e403.m3u8" => Some(b"STATUS 403".to_vec()),
-            "/e404.m3u8" => Some(b"STATUS 404".to_vec()),
-            "/e503.m3u8" => Some(b"STATUS 503".to_vec()),
+            "/m401.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv401.m3u8\n".to_vec()),
+            "/m403.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv403.m3u8\n".to_vec()),
+            "/m404.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv404.m3u8\n".to_vec()),
+            "/m503.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv503.m3u8\n".to_vec()),
+            "/v401.m3u8" => Some(b"STATUS 401".to_vec()),
+            "/v403.m3u8" => Some(b"STATUS 403".to_vec()),
+            "/v404.m3u8" => Some(b"STATUS 404".to_vec()),
+            "/v503.m3u8" => Some(b"STATUS 503".to_vec()),
             _ => None,
         },
         false,
@@ -1720,7 +1724,7 @@ fn live_hls_with_curl_preserves_http_error_classes() {
     );
     let (player, events) = player(&SILENT);
     for (gen, code) in [(1u64, 401), (2, 403), (3, 404), (4, 503)] {
-        open(&player, gen, &format!("{}/e{code}.m3u8", server.base), true);
+        open(&player, gen, &format!("{}/m{code}.m3u8", server.base), true);
         assert!(wait_for(&events, |e| e["g"] == gen && e["t"] == "error"), "code={code}: {:?}", lock(&events));
         let msg = lock(&events)
             .iter()
