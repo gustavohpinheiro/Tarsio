@@ -464,6 +464,7 @@ const S: Record<string, Row> = {
   'first.received': ['Lista recebida do celular.', 'Playlist received from your phone.', 'Lista recibida del móvil.'],
   'first.added': ['Lista cadastrada.', 'Playlist added.', 'Lista añadida.'],
   'first.loading': ['Carregando o conteúdo…', 'Loading the content…', 'Cargando el contenido…'],
+  'first.continue_background': ['Continuar em segundo plano', 'Continue in the background', 'Continuar en segundo plano'],
   'first.failed': ['Não foi possível gerar o código.', "The code couldn't be created.", 'No se pudo generar el código.'],
   'first.failed_hint': ['Confira a internet da TV e tente de novo, ou digite na TV.', "Check the TV's internet connection and try again, or type it on the TV.", 'Revisa la conexión de la TV e inténtalo de nuevo, o escríbelo en la TV.'],
   'first.import_failed': ['Não foi possível carregar a lista.', 'Could not load the playlist.', 'No se pudo cargar la lista.'],

@@ -22,7 +22,7 @@ class Node_ {
   all(): Node_[] { return [this as Node_].concat(...this.children.map(c => c.all())); }
 }
 
-function setup(over: { relay?: boolean; child?: boolean; fail?: boolean; sources?: number; touch?: boolean; relayUrl?: string; account?: boolean; fetched?: Record<string, number>; sourceErrors?: Record<string, string>; counts?: { live: number; vod: number; series: number }; diag?: (raw: string) => string } = {}) {
+function setup(over: { relay?: boolean; child?: boolean; fail?: boolean; sources?: number; touch?: boolean; relayUrl?: string; account?: boolean; fetched?: Record<string, number>; sourceErrors?: Record<string, string>; sourceEnabled?: (id: string) => boolean; counts?: { live: number; vod: number; series: number }; diag?: (raw: string) => string } = {}) {
   const state = { step: 'welcome', sources: Array.from({ length: over.sources ?? 0 }, (_, i) => ({ id: 's' + (i + 1), name: 'Lista ' + (i + 1) })) as { id: string; name?: string }[] };
   const storeData = new Map<string, unknown>([
     ['fetched', { ...(over.fetched ?? {}) }],
@@ -51,7 +51,7 @@ function setup(over: { relay?: boolean; child?: boolean; fail?: boolean; sources
     relayUrl: over.relayUrl,
     modal: { closeAll },
     store,
-    core: { raw: { t: (k: string) => k, diagnostic_key: (json: string) => over.diag ? over.diag(json) : 'unknown', profiles: () => JSON.stringify({ active: 'p', profiles: [{ id: 'p', child: !!over.child }] }) } },
+    core: { raw: { t: (k: string) => k, diagnostic_key: (json: string) => over.diag ? over.diag(json) : 'unknown', source_enabled: (id: string) => over.sourceEnabled ? over.sourceEnabled(id) : true, profiles: () => JSON.stringify({ active: 'p', profiles: [{ id: 'p', child: !!over.child }] }) } },
     snap: () => ({ onboarding: { step: state.step, title: 'Bem-vindo', body: '', last: false }, sources: state.sources, ...(over.counts ? { counts: over.counts } : {}) }),
     dispatch, toast, savePrefs: vi.fn(),
   } as unknown as Ctx;
@@ -210,6 +210,37 @@ describe('primeira abertura', () => {
     } finally {
       overrideStrings({});
     }
+  });
+
+  it('tela de carregamento oferece Continuar em segundo plano, aceita Voltar e sai quando a carga termina sem sucesso nem erro', () => {
+    const t1 = setup();
+    t1.state.sources = [{ id: 's1', name: 'Grande' }];
+    t1.screen.refresh();
+    expect(t1.buttons().map(b => b.textContent)).toEqual(['Continuar em segundo plano']);
+    expect(t1.focused()).toBe('Continuar em segundo plano');
+    expect(t1.screen.onKey('ok')).toBe(true);
+    expect(t1.dispatch).toHaveBeenCalledTimes(1);
+    expect(t1.dispatch).toHaveBeenCalledWith({ type: 'onboarding_skip' });
+
+    const t2 = setup();
+    t2.state.sources = [{ id: 's1', name: 'Grande' }];
+    t2.screen.refresh();
+    expect(t2.screen.onKey('back')).toBe(true);
+    expect(t2.dispatch).toHaveBeenCalledTimes(1);
+    expect(t2.dispatch).toHaveBeenCalledWith({ type: 'onboarding_skip' });
+
+    const t3 = setup();
+    t3.state.sources = [{ id: 's1', name: 'Grande' }];
+    t3.screen.refresh();
+    (t3.screen as unknown as { onLoadIdle?: (id: string) => void }).onLoadIdle?.('s1');
+    expect(t3.dispatch).toHaveBeenCalledTimes(1);
+    expect(t3.dispatch).toHaveBeenCalledWith({ type: 'onboarding_skip' });
+
+    const t4 = setup({ sourceEnabled: () => false });
+    t4.state.sources = [{ id: 's1', name: 'Desligada' }];
+    t4.screen.refresh();
+    expect(t4.dispatch).toHaveBeenCalledTimes(1);
+    expect(t4.dispatch).toHaveBeenCalledWith({ type: 'onboarding_skip' });
   });
 
   it('com o QR aberto o foco fica em fechá-lo, e quem desiste não deixa a sala aberta', async () => {

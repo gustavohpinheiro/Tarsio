@@ -9,6 +9,7 @@ import type { LogicalKey } from '../../input/keys';
 import type { Ctx, Screen } from '../ctx';
 import { clear, h, LOGO_SVG } from '../dom';
 import { isDesktopUi, shellCall } from '../desktopmode';
+import { isListEnabled } from '../../core/source-gate';
 import { isTouchUi } from '../touch';
 import { resolveSourceErrorMessage, setLang, tr, type Lang } from '../strings';
 import { loadingIndicator } from '../loading';
@@ -37,6 +38,7 @@ export class OnboardingScreen implements Screen {
   private readonly empty: boolean;
   private finished = false;
   private loading = false;
+  private leftLoading = false;
   private failed: { id: string; error: string } | null = null;
   private dismissedError: string | null = null;
   private phoneClosed = false;
@@ -83,8 +85,13 @@ export class OnboardingScreen implements Screen {
             this.failed = { id: failedSrc.id, error: err };
           }
           this.loading = false;
-        } else {
+        } else if (!this.leftLoading) {
+          if (snap.sources.every(s => !isListEnabled(this.ctx.core.raw, s.id))) {
+            this.leaveLoading();
+            return;
+          }
           this.failed = null;
+          if (!this.loading) this.idx = 0;
           this.loading = true;
         }
       }
@@ -110,6 +117,20 @@ export class OnboardingScreen implements Screen {
     this.idx = 0;
     this.draw();
     this.ctx.dispatch({ type: 'refresh_source', id });
+  }
+
+  private leaveLoading(): void {
+    if (this.leftLoading) return;
+    this.leftLoading = true;
+    this.loading = false;
+    this.ctx.dispatch({ type: 'onboarding_skip' });
+  }
+
+  /** Sai da tela de carregamento quando a carga termina sem sucesso nem erro (cancelada, adiada ou desligada). */
+  onLoadIdle(sourceId?: string): void {
+    if (!this.loading) return;
+    const sources = this.ctx.snap().sources ?? [];
+    if (!sourceId || sources.some(s => s.id === sourceId)) this.leaveLoading();
   }
 
   private leaveFailure(): void {
@@ -189,6 +210,10 @@ export class OnboardingScreen implements Screen {
       a.push({ label: tr('first.retry'), primary: true, run: () => this.retryImport(id) });
       if (this.openEditSource) a.push({ label: tr('first.edit_playlist'), run: () => this.openEditSource!(id) });
       a.push({ label: t('onboarding.skip'), run: () => this.ctx.dispatch({ type: 'onboarding_skip' }) });
+      return a;
+    }
+    if (this.loading) {
+      a.push({ label: tr('first.continue_background'), primary: true, run: () => this.leaveLoading() });
       return a;
     }
     if (snap.onboarding.step === 'language') {
@@ -276,7 +301,8 @@ export class OnboardingScreen implements Screen {
     }
     if (this.loading) {
       this.el.appendChild(h('div', { class: 'center-box first-done' },
-        loadingIndicator(tr('first.loading'))));
+        loadingIndicator(tr('first.loading')),
+        h('div', { class: 'btns', style: { justifyContent: 'center' } }, ...btns)));
       return;
     }
     if (this.firstRun()) {
@@ -322,7 +348,11 @@ export class OnboardingScreen implements Screen {
   }
 
   onKey(k: LogicalKey): boolean {
-    if (this.finished || this.loading) return true;
+    if (this.finished) return true;
+    if (this.loading) {
+      if (k === 'ok' || k === 'back') this.leaveLoading();
+      return true;
+    }
     const acts = this.actions();
     const vertical = !this.failed && this.firstRun();
     if (k === 'left' || (vertical && k === 'up')) this.idx = Math.max(0, this.idx - 1);

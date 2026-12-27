@@ -1137,7 +1137,10 @@ export class App implements Ctx {
       text = tr('status.downloading', src) + amount;
     } else if (e.phase === 'parse') text = tr('status.parsing', src);
     else if (e.phase === 'epg') text = tr('status.epg');
-    else if (e.phase === 'idle') text = '';
+    else if (e.phase === 'idle') {
+      text = '';
+      if (this.screen instanceof OnboardingScreen) this.screen.onLoadIdle(e.sourceId);
+    }
     else if (e.phase === 'done' && e.sourceId?.startsWith('epg:')) {
       // Guia (EPG): já foi publicado e recasado pelo gerenciador; nada de registro de lista, erro de lista nem novo recasamento.
       text = '';
