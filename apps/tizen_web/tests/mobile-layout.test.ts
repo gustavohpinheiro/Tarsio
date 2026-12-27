@@ -129,3 +129,13 @@ it('avisos, estado vazio e gravações têm rolagem, texto >= 14px e botão apag
   expect(css).toMatch(/html\.mobile\s+\.empty-art\s*\{[^}]*font-size:\s*64px/);
   expect(css).toMatch(/html\.mobile\s+\.empty-state\s+p\s*\{[^}]*font-size:\s*1[4-9]px/);
 });
+
+it('seletor de perfil, grade de avatares e diálogo de PIN cabem no celular com alvos >= 44px', () => {
+  const css = readFileSync(join(__dirname, '../src/ui/mobile.css'), 'utf8');
+  expect(css).toMatch(/html\.mobile\s+\.avatar-grid\s*\{[^}]*grid-template-columns:\s*repeat\(4,/);
+  expect(css).toMatch(/html\.mobile\s+\.avatar-choice\s*\{[^}]*min-width:\s*48px[^}]*min-height:\s*48px/);
+  expect(css).toMatch(/html\.mobile\s+\.pin-modal\s+\.search-box\.pin-slots\s*\{[^}]*height:\s*48px/);
+  expect(css).toMatch(/html\.mobile\s+\.numpad\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(/);
+  expect(css).toMatch(/html\.mobile\s+\.numpad\s+\.key\s*\{[^}]*min-height:\s*4[48]px/);
+  expect(css).toMatch(/html\.mobile\s+\.choose-list\s*\{[^}]*touch-action:\s*pan-y/);
+});

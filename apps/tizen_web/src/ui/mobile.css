@@ -83,7 +83,18 @@ html.mobile .backup-qr { width: 180px; height: 180px; margin: 10px auto; padding
 html.mobile-land .backup-qr { width: 140px; height: 140px; }
 html.mobile .account-lgpd { font-size: 14px; line-height: 1.45; max-height: 55vh; }
 html.mobile .account-diff { font-size: 14px; line-height: 1.45; padding: 10px 12px; }
-html.mobile .choose-list { max-height: 60vh; overflow-y: auto; }
+html.mobile .choose-list { max-height: 60vh; overflow-y: auto; touch-action: pan-y; -webkit-overflow-scrolling: touch; }
+html.mobile .choose-list .setting { min-height: 46px; font-size: 15px; }
+html.mobile .profile-avatar-frame { width: 36px; height: 36px; flex-basis: 36px; margin-right: 10px; }
+html.mobile .avatar-grid { grid-template-columns: repeat(4, minmax(56px, 1fr)); grid-gap: 8px; justify-items: center; max-width: 100%; }
+html.mobile-land .avatar-grid { grid-template-columns: repeat(6, minmax(48px, 1fr)); }
+html.mobile .avatar-choice { min-width: 48px; min-height: 48px; padding: 4px; }
+html.mobile .avatar-choice .profile-avatar, html.mobile .avatar-choice .profile-avatar-frame { width: 44px; height: 44px; flex-basis: 44px; margin: 0; }
+html.mobile .pin-modal .search-box.pin-slots { height: 48px; font-size: 22px; margin-bottom: 10px; padding: 0 14px; border-radius: 10px; }
+html.mobile .numpad { grid-template-columns: repeat(3, minmax(64px, 84px)); grid-gap: 8px; margin-top: 10px; }
+html.mobile .numpad .key { min-height: 48px; height: 48px; font-size: 18px; }
+html.mobile-land .numpad { grid-gap: 6px; margin-top: 8px; }
+html.mobile-land .numpad .key { min-height: 44px; height: 44px; font-size: 16px; }
 html.mobile .toast { bottom: calc(var(--nav-h) + 12px); font-size: 14px; padding: 10px 14px; max-width: 90%; width: max-content; }
 html.mobile .status-bar { left: 12px; bottom: calc(var(--nav-h) + 6px); font-size: 12px; }
 html.mobile-land .status-bar { left: calc(var(--side-w) + 8px); bottom: 4px; }
