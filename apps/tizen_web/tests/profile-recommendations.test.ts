@@ -1176,7 +1176,7 @@ describe('isolamento de caches por perfil em Busca, Filmes e Séries', () => {
     };
     core.nowNext = () => ({});
 
-    let lastPinHandler: ((pin: string) => string | void) | null = null;
+    const pinState: { submit?: (pin: string) => string | void } = {};
     const ctx = makeCtx(core, store, resume, {
       playback: { currentId: 'ch-open', state: 'idle', stopPreview: () => {}, onChange: () => () => {} } as unknown as Ctx['playback'],
       modal: {
@@ -1184,7 +1184,7 @@ describe('isolamento de caches por perfil em Busca, Filmes e Séries', () => {
         confirm: () => {},
         pin: (_title: string, onSubmit: (pin: string) => string | void) => {
           pinPrompts++;
-          lastPinHandler = onSubmit;
+          pinState.submit = onSubmit;
         },
         form: () => {},
       } as unknown as Ctx['modal'],
@@ -1210,7 +1210,7 @@ describe('isolamento de caches por perfil em Busca, Filmes e Séries', () => {
       // Abre categoria protegida, erra o PIN e dispara múltiplos refresh(): PIN não pode reabrir
       view.selectCategory('locked');
       expect(pinPrompts).toBe(1);
-      expect(lastPinHandler?.('0000')).toBeTruthy();
+      expect(pinState.submit?.('0000')).toBeTruthy();
       epgMatched++;
       live.refresh();
       accessRev++;
@@ -1218,7 +1218,7 @@ describe('isolamento de caches por perfil em Busca, Filmes e Séries', () => {
       expect(pinPrompts).toBe(1);
 
       // Acerta o PIN e refresca: busca e escopo permanecem preservados no mesmo perfil
-      expect(lastPinHandler?.('1234')).toBeUndefined();
+      expect(pinState.submit?.('1234')).toBeUndefined();
       live.refresh();
       expect(view.field.value()).toBe('Canal');
       expect(view.allCats).toBe(true);
@@ -1268,7 +1268,7 @@ describe('isolamento de caches por perfil em Busca, Filmes e Séries', () => {
     let anon = false;
     let catLocked = true;
     let pinPrompts = 0;
-    let lastPinHandler: ((pin: string) => string | void) | null = null;
+    const pinState: { submit?: (pin: string) => string | void } = {};
     const openItems = Array.from({ length: 30 }, (_, i) => ({ id: `m${i}`, kind: 'vod' as const, name: `Filme ${i}`, cat: 'c2' }));
     const raw = {
       profiles: () => JSON.stringify({ active: 'adult', profiles: [{ id: 'adult', name: 'Adulto', child: false, has_pin: true }] }),
@@ -1314,7 +1314,7 @@ describe('isolamento de caches por perfil em Busca, Filmes e Séries', () => {
         confirm: () => {},
         pin: (_title: string, onSubmit: (pin: string) => string | void) => {
           pinPrompts++;
-          lastPinHandler = onSubmit;
+          pinState.submit = onSubmit;
         },
         form: () => {},
       } as unknown as Ctx['modal'],
@@ -1342,14 +1342,14 @@ describe('isolamento de caches por perfil em Busca, Filmes e Séries', () => {
       // Seleciona categoria bloqueada, erra PIN e recebe refresh(): PIN não reabre
       view.selectCategory('locked');
       expect(pinPrompts).toBe(1);
-      expect(lastPinHandler?.('0000')).toBeTruthy();
+      expect(pinState.submit?.('0000')).toBeTruthy();
       accessRev++;
       catalog.refresh();
       await vi.advanceTimersByTimeAsync(20);
       expect(pinPrompts).toBe(1);
 
       // Acerta PIN e desbloqueia, depois re-bloqueia: refresh() limpa itens sem pedir PIN
-      expect(lastPinHandler?.('1234')).toBeUndefined();
+      expect(pinState.submit?.('1234')).toBeUndefined();
       await vi.advanceTimersByTimeAsync(20);
       expect(collectText(catalog.el)).toContain('Filme Restrito Catalogo');
 
