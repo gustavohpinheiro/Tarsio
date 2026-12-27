@@ -45,7 +45,7 @@ const ACCEPTED: Record<string, RegExp> = {
   'o nativo persiste sozinho; a página só usa estes para gravar no armazenamento dela':
     /^(user_json|load_user_json|settings_json|sources_json|drop_rebinding_aids)$/,
   // Limite conhecido: desfazer "não assistido" não traz a posição de volta no casco fino (depende de user_json).
-  'sem efeito visível: a página tem valor de reserva': /^(recommendation_revision|xtream_preferred_format)$/,
+  'sem efeito visível: a página tem valor de reserva': /^xtream_preferred_format$/,
   'gaveta da conta montada pela página, fora do casco fino': /^account_(create_bundle|unlock_|rewrap_|rotate_|seal_|open_|transfer_|send_)/,
 };
 

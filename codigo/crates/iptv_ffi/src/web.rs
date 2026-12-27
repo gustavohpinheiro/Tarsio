@@ -423,6 +423,20 @@ impl Engine {
         !self.rt.read(|st| st.has_pin()).unwrap_or(false) || self.web_is_unlocked()
     }
 
+    fn web_recommendation_revision(&self) -> String {
+        let sources = self.web_sources();
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}",
+            self.profile_id(),
+            self.rt.pending_profile_id().is_some() as u8,
+            self.anonymous() as u8,
+            self.web_session_unlocked() as u8,
+            self.access_revision(),
+            self.recommendation_revision.load(Ordering::SeqCst),
+            self.web_signature(&sources),
+        )
+    }
+
     /// Mesma regra do wasm e do UniFFI (`require_sensitive`): sem troca de perfil pendente e (perfil adulto ou sessão desbloqueada).
     fn web_sensitive_allowed(&self) -> bool {
         self.require_sensitive().is_ok()
@@ -1574,6 +1588,7 @@ impl Engine {
                     return Err("perfil pendente".into());
                 }
                 self.set_anonymous(arg_bool(a, 0));
+                self.bump_recommendation_revision();
                 undef()
             }
             "stamp_undated_votes" => b(false),
@@ -1864,6 +1879,7 @@ impl Engine {
             }
             "retired_cleanup_step" => b(true),
             "access_revision" => n(self.access_revision() as f64),
+            "recommendation_revision" => s(self.web_recommendation_revision()),
             // como o wasm: ticket inteiro, ainda válido, e o item ainda visível para a sessão (PIN, categoria, perfil)
             "confirm_playback" => {
                 let ticket = arg_f64(a, 1);
@@ -1900,6 +1916,7 @@ impl Engine {
                 match action.as_str() {
                     "hide" | "show" => {
                         self.hide_categories(src, mk, ids, action == "hide").map_err(|e| e.to_string())?;
+                        self.bump_recommendation_revision();
                     }
                     "up" | "down" | "top" => {
                         self.reorder_categories(src, mk, ids, action).map_err(|e| e.to_string())?;
@@ -2016,12 +2033,14 @@ impl Engine {
                         Ok(())
                     })
                     .map_err(|e| e.to_string())?;
+                self.bump_recommendation_revision();
                 undef()
             }
             "clear_history" => {
                 let pid = self.profile_id();
                 if pid > 0 && self.rt.pending_profile_id().is_none() {
                     self.clear_history(pid).map_err(|e| e.to_string())?;
+                    self.bump_recommendation_revision();
                 }
                 undef()
             }
@@ -2065,6 +2084,7 @@ impl Engine {
                     } else {
                         self.clear_preferences().map_err(|e| e.to_string())?;
                     }
+                    self.bump_recommendation_revision();
                 }
                 undef()
             }

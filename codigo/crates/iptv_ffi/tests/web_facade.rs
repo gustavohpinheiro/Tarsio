@@ -3538,3 +3538,58 @@ fn sugestoes_diagnostico_e_desfazer_respondem_pela_ponte() {
     assert_eq!(call(&e, "restore_last_channel", r#"["lixo"]"#), "u");
     assert_eq!(call(&e, "clear_epg", "[]"), "u");
 }
+
+#[test]
+fn recommendation_revision_muda_com_bloqueio_voto_fonte_e_perfil() {
+    let (_dir, e, source) = engine_with_list();
+    let rev = || {
+        let r = call(&e, "recommendation_revision", "[]");
+        assert!(r.starts_with('s') && r.len() > 1, "esperava texto em recommendation_revision: {r}");
+        r
+    };
+    let r0 = rev();
+    let movie_id = json(&e, "items_page", r#"["vod","",0,5]"#)["items"][0]["id"].as_str().unwrap().to_string();
+
+    // bloqueio por categoria + PIN
+    let cats = json(&e, "categories", r#"["vod"]"#);
+    let cat_id = cats[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "set_pin", r#"["1234"]"#), "u");
+    assert_eq!(call(&e, "set_category_locked", &serde_json::json!([cat_id, true]).to_string()), "u");
+    let r_locked = rev();
+    assert_ne!(r_locked, r0);
+    assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
+    let r_unlocked = rev();
+    assert_ne!(r_unlocked, r_locked);
+    assert_eq!(call(&e, "lock", "[]"), "u");
+    let r_relocked = rev();
+    assert_ne!(r_relocked, r_unlocked);
+
+    // voto ("não me interessa") e desfaz
+    assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
+    let r_reopen = rev();
+    assert_eq!(call(&e, "toggle_vote", &serde_json::json!([movie_id, -1]).to_string()), "n-1");
+    let r_voted = rev();
+    assert_ne!(r_voted, r_reopen);
+    assert_eq!(call(&e, "toggle_vote", &serde_json::json!([movie_id, -1]).to_string()), "n0");
+    let r_unvoted = rev();
+    assert_ne!(r_unvoted, r_voted);
+
+    // fonte desabilitada / reabilitada
+    assert_eq!(call(&e, "set_source_enabled", &serde_json::json!([source, false]).to_string()), "u");
+    let r_disabled = rev();
+    assert_ne!(r_disabled, r_unvoted);
+    assert_eq!(call(&e, "set_source_enabled", &serde_json::json!([source, true]).to_string()), "u");
+    let r_enabled = rev();
+    assert_ne!(r_enabled, r_disabled);
+
+    // troca de perfil (adulto -> segundo perfil / infantil)
+    let profs = json(&e, "profiles", "[]")["profiles"].as_array().unwrap().len();
+    assert_eq!(call(&e, "add_profile", r#"["1234","Infantil"]"#), "u");
+    let list = json(&e, "profiles", "[]")["profiles"].as_array().unwrap().clone();
+    assert_eq!(list.len(), profs + 1);
+    let child_id = list.iter().find(|p| p["name"] == "Infantil").unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "configure_child", &serde_json::json!([child_id, true, "1234"]).to_string()), "u");
+    assert_eq!(call(&e, "select_profile", &serde_json::json!([child_id]).to_string()), "u");
+    let r_profile = rev();
+    assert_ne!(r_profile, r_enabled);
+}

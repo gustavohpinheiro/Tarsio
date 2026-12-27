@@ -493,6 +493,7 @@ impl Engine {
     /// Limpa caches derivados de contagens/categorias/acesso (`hide_category`, perfil infantil, `invalidate`).
     /// Preserva `candidates` enquanto a assinatura das fontes e `ratings_rev` não mudarem.
     pub(crate) fn forget_web_caches(&self) {
+        self.bump_recommendation_revision();
         let mut cache = lock(&self.web_versions);
         cache.counts = None;
         cache.totals.clear();
@@ -510,6 +511,7 @@ impl Engine {
     /// Limpa caches derivados quando `set_category_locked` muda categorias, evitando revarrer e só
     /// invalidando `ready` se alguma categoria alterada participar de algum grupo de duplicatas.
     pub(crate) fn on_web_category_lock_changed(&self, targets: &[(String, CategoryKind, String)]) {
+        self.bump_recommendation_revision();
         let need_rebuild = {
             let mut cache = lock(&self.web_versions);
             cache.counts = None;

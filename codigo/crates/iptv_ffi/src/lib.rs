@@ -167,6 +167,8 @@ pub struct Engine {
     web_live_context: Mutex<String>,
     /// Revisão do progresso de retomada (muda a cada gravação/limpeza de `progress`).
     progress_revision: AtomicU64,
+    /// Revisão das sugestões na tela inicial do casco fino (voto, favorito, bloqueio, fonte, perfil).
+    recommendation_revision: AtomicU64,
     /// Casco web fino: índice persistido de repetidos, cursores, irmãs e progresso.
     web_versions: Arc<Mutex<web::versions::VersionCache>>,
     /// Sinaliza trabalho em segundo plano do índice de versões (`> 0` = montando).
@@ -695,6 +697,7 @@ impl Engine {
             web_unlocked: AtomicU64::new(0),
             web_live_context: Mutex::default(),
             progress_revision: AtomicU64::new(0),
+            recommendation_revision: AtomicU64::new(0),
             web_versions: Arc::default(),
             versions_cond: Arc::new((Mutex::new(0), Condvar::new())),
         });
@@ -2640,9 +2643,10 @@ impl Engine {
         vote: i8,
     ) -> Res<()> {
         let pid = self.profile_id();
-        Ok(self
-            .rt
-            .write(|st| st.set_preference(pid, &source_id, kind.store_kind(), &item_id, vote))?)
+        self.rt
+            .write(|st| st.set_preference(pid, &source_id, kind.store_kind(), &item_id, vote))?;
+        self.bump_recommendation_revision();
+        Ok(())
     }
 
     pub fn preference(&self, kind: MediaKind, source_id: String, item_id: String) -> Res<i8> {
@@ -2654,7 +2658,9 @@ impl Engine {
 
     pub fn clear_preferences(&self) -> Res<()> {
         let pid = self.profile_id();
-        Ok(self.rt.write(|st| st.clear_preferences(pid))?)
+        self.rt.write(|st| st.clear_preferences(pid))?;
+        self.bump_recommendation_revision();
+        Ok(())
     }
     pub fn set_favorite(
         &self,
@@ -2665,13 +2671,15 @@ impl Engine {
     ) -> Res<()> {
         let pid = self.profile_id();
         let k = kind.store_kind();
-        Ok(self.rt.write(|st| {
+        self.rt.write(|st| {
             if on {
                 st.add_favorite(pid, &source_id, k, &item_id)
             } else {
                 st.remove_favorite(pid, &source_id, k, &item_id).map(|_| ())
             }
-        })?)
+        })?;
+        self.bump_recommendation_revision();
+        Ok(())
     }
 
     pub fn favorites(&self, kind: MediaKind) -> Res<Vec<MediaItem>> {
@@ -3498,8 +3506,13 @@ impl Engine {
         Ok(())
     }
 
+    pub(crate) fn bump_recommendation_revision(&self) {
+        self.recommendation_revision.fetch_add(1, Ordering::SeqCst);
+    }
+
     /// Casco web fino: sessão bloqueada ou liberada invalida os tickets de reprodução em voo.
     pub(crate) fn web_access_changed(&self) {
+        self.bump_recommendation_revision();
         let access_gate = lock(&self.access_gate);
         if let Ok(mut change) = self.begin_access_change(true, access_gate) {
             change.changed = true;
