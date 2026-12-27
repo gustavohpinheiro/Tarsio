@@ -59,7 +59,7 @@ struct WindowStage {
     /// The data folder of the app.
     data: PathBuf,
     plane: OnceLock<surface::Plane>,
-    rect: Mutex<Option<layout::Share>>,
+    rect: Mutex<Option<layout::Clipped>>,
     /// Last real client size: a minimized window reports zero.
     size: Mutex<(u32, u32)>,
 }
@@ -89,9 +89,10 @@ impl WindowStage {
         surface::place(plane.backdrop, 0, 0, client_width as i32, client_height as i32);
         // copied out: no lock is held while windows move
         let rect = *self.rect.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(rect) = rect {
-            let (x, y, w, h) = layout::from_share(rect, width, height);
-            surface::place(plane.video, x, y, w, h);
+        if let Some(placed) = rect {
+            let ((cx, cy, cw, ch), (vx, vy, vw, vh)) = layout::place_clipped(placed, width, height);
+            surface::place(plane.clip, cx, cy, cw, ch);
+            surface::place(plane.video, vx, vy, vw, vh);
         }
     }
 }
@@ -140,20 +141,39 @@ impl Stage for WindowStage {
     }
 
     fn set_video_rect(&self, x: f64, y: f64, width: f64, height: f64, css_width: f64) {
+        self.set_video_rect_clipped(x, y, width, height, x, y, width, height, css_width);
+    }
+
+    fn set_video_rect_clipped(
+        &self,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        bx: f64,
+        by: f64,
+        bw: f64,
+        bh: f64,
+        css_width: f64,
+    ) {
         let Some((client_width, client_height)) = self.client_size() else { return };
         if css_width <= 0.0 {
             return;
         }
-        let factor = f64::from(client_width) / css_width;
-        let rect = layout::to_share(
-            x * factor,
-            y * factor,
-            width * factor,
-            height * factor,
+        let placed = layout::clipped_shares(
+            x,
+            y,
+            width,
+            height,
+            bx,
+            by,
+            bw,
+            bh,
+            css_width,
             f64::from(client_width),
             f64::from(client_height),
         );
-        *self.rect.lock().unwrap_or_else(|e| e.into_inner()) = Some(rect);
+        *self.rect.lock().unwrap_or_else(|e| e.into_inner()) = Some(placed);
         let app = self.app.clone();
         self.on_window_thread(move || {
             if let Some(shell) = app.try_state::<Shell>() {

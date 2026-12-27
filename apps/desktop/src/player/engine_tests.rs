@@ -324,6 +324,8 @@ struct Probe {
     open_paths: Mutex<Vec<Option<String>>>,
     /// Every keep-awake change, in order.
     awake: Mutex<Vec<bool>>,
+    /// Every `set_video_rect` / `set_video_rect_clipped` call: `(clipped, args)`.
+    rects: Mutex<Vec<(bool, [f64; 9])>>,
     /// How many times the background downloads were told to stop.
     holds: std::sync::atomic::AtomicUsize,
 }
@@ -336,7 +338,23 @@ impl Stage for Recorder {
     fn hold_background(&self) {
         self.1.holds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
-    fn set_video_rect(&self, _: f64, _: f64, _: f64, _: f64, _: f64) {}
+    fn set_video_rect(&self, x: f64, y: f64, width: f64, height: f64, css_width: f64) {
+        lock(&self.1.rects).push((false, [x, y, width, height, x, y, width, height, css_width]));
+    }
+    fn set_video_rect_clipped(
+        &self,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        bx: f64,
+        by: f64,
+        bw: f64,
+        bh: f64,
+        css_width: f64,
+    ) {
+        lock(&self.1.rects).push((true, [x, y, width, height, bx, by, bw, bh, css_width]));
+    }
     fn run_script(&self, script: String) {
         let start = script.rfind("onPlayer(").expect("event") + "onPlayer(".len();
         lock(&self.0).push(serde_json::from_str(&script[start..script.len() - 1]).expect("json"));
@@ -1146,4 +1164,47 @@ fn the_page_can_keep_the_computer_awake_while_it_waits_to_reconnect() {
     player.call("playerKeepAwake", &[json!(true)]);
     player.call("playerKeepAwake", &[json!(false)]);
     assert_eq!(*lock(&probe.awake), [false, true, false]);
+}
+
+#[test]
+fn clipped_and_plain_video_rectangles_apply_without_reopening_the_stream() {
+    let _turn = alone();
+    let server = serve(vec![("/clip.ts", CLIP.repeat(12))], true);
+    let (player, events, probe) = probed_player(&SILENT);
+    open(&player, 1, &format!("{}/clip.ts", server.base), true);
+    assert!(wait_for(&events, |e| e["t"] == "quality"), "{:?}", lock(&events));
+    assert!(wait_for(&events, state("playing")), "{:?}", lock(&events));
+    assert_eq!(player.current().expect("engine").get("keepaspect").as_deref(), Some("no"));
+    let requests_before = lock(&server.log).paths.len();
+
+    player.call(
+        "playerRectClipped",
+        &[json!(0), json!(-150), json!(1600), json!(1200), json!(0), json!(0), json!(1600), json!(900), json!(1600)],
+    );
+    player.call(
+        "playerRectClipped",
+        &[json!(33), json!(50), json!(533), json!(300), json!(100), json!(50), json!(400), json!(300), json!(1280)],
+    );
+    player.call("playerRect", &[json!(0), json!(0), json!(1280), json!(720), json!(1280)]);
+    std::thread::sleep(Duration::from_millis(200));
+
+    let rects = lock(&probe.rects).clone();
+    assert_eq!(
+        rects,
+        vec![
+            (true, [0.0, -150.0, 1600.0, 1200.0, 0.0, 0.0, 1600.0, 900.0, 1600.0]),
+            (true, [33.0, 50.0, 533.0, 300.0, 100.0, 50.0, 400.0, 300.0, 1280.0]),
+            (false, [0.0, 0.0, 1280.0, 720.0, 0.0, 0.0, 1280.0, 720.0, 1280.0]),
+        ]
+    );
+    let recorded_events = lock(&events).clone();
+    assert_eq!(recorded_events.iter().filter(|e| e["t"] == "state" && e["v"] == "loading").count(), 1);
+    assert!(!recorded_events.iter().any(|e| e["t"] == "error"), "{recorded_events:?}");
+    drop(recorded_events);
+    let log = lock(&server.log);
+    assert_eq!(log.paths.len(), requests_before);
+    assert_eq!(log.paths, vec!["/clip.ts"]);
+    assert_eq!(log.concurrent, 1);
+    drop(log);
+    player.shutdown();
 }
