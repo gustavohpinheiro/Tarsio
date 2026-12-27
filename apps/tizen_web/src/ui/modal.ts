@@ -100,18 +100,23 @@ export class ModalHost {
   repositionForViewport(viewportH: number): void {
     if (!this.bg) return;
     const top = this.stack[this.stack.length - 1];
+    const reset = () => {
+      this.bg!.style.alignItems = '';
+      this.bg!.style.paddingTop = '';
+      this.bg!.style.paddingBottom = '';
+      if (top) {
+        top.el.style.maxHeight = '';
+        top.el.style.overflow = '';
+      }
+    };
     if (!top || !isTouchUi() || viewportH <= 0) {
-      this.bg.style.alignItems = '';
-      this.bg.style.paddingTop = '';
-      this.bg.style.paddingBottom = '';
+      reset();
       return;
     }
     const scale = stageMetrics().scale || 1;
     const visibleStageH = Math.min(BASE_H, viewportH / scale);
     if (visibleStageH >= BASE_H - 16) {
-      this.bg.style.alignItems = '';
-      this.bg.style.paddingTop = '';
-      this.bg.style.paddingBottom = '';
+      reset();
       return;
     }
     this.bg.style.alignItems = 'flex-start';

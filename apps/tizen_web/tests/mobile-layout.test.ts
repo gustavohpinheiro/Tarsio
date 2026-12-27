@@ -273,3 +273,70 @@ it('esconde o cartão "Conectando… 0%" ao chegar o primeiro quadro e move Volt
   screen.refresh();
   expect(statusEl.style.display).toBe('block');
 });
+
+it('tablet deitado restaura altura e posicionamento do diálogo depois que o teclado fecha', async () => {
+  vi.resetModules();
+  const classes = new Set(['touch']);
+  const inp = { tagName: 'INPUT', isContentEditable: false } as unknown as HTMLElement;
+  let winH = 800;
+  class MEl {
+    tagName = 'DIV';
+    className = '';
+    style: Record<string, string> = {};
+    children: MEl[] = [];
+    parentElement: MEl | null = null;
+    classList = {
+      contains: (c: string) => classes.has(c),
+      toggle: (c: string, f?: boolean) => { if (f === undefined) classes.has(c) ? classes.delete(c) : classes.add(c); else f ? classes.add(c) : classes.delete(c); },
+      add: (...cs: string[]) => cs.forEach(c => classes.add(c)),
+      remove: (...cs: string[]) => cs.forEach(c => classes.delete(c)),
+    };
+    appendChild(c: MEl) { c.parentElement = this; this.children.push(c); return c; }
+    remove() { this.parentElement = null; }
+    contains() { return false; }
+    setAttribute() {}
+    addEventListener() {}
+    querySelector() { return null; }
+    getBoundingClientRect() { return { top: 0, bottom: 0, height: 0, width: 0 }; }
+  }
+  const docEl = new MEl();
+  vi.stubGlobal('document', {
+    documentElement: docEl,
+    activeElement: inp,
+    createElement: () => new MEl(),
+    createTextNode: (t: string) => Object.assign(new MEl(), { textContent: t }),
+    querySelectorAll: () => [],
+  });
+  vi.stubGlobal('window', {
+    get innerWidth() { return 1280; },
+    get innerHeight() { return winH; },
+    screen: { width: 1280, height: 800 },
+  });
+
+  const { ModalHost } = await import('../src/ui/modal');
+  const { App } = await import('../src/ui/app');
+  const modalEl = new MEl() as unknown as HTMLElement;
+  const host = new ModalHost(new MEl() as unknown as HTMLElement);
+  host.show({ el: modalEl, onKey: () => false });
+
+  const app = Object.create(App.prototype) as any;
+  app.stage = new MEl();
+  app.modal = host;
+  app.fitKey = '';
+  app.fitSize = null;
+  app.playback = null;
+  app.screen = null;
+
+  app.fit();
+  expect(modalEl.style.maxHeight || '').toBe('');
+
+  winH = 420;
+  app.fit();
+  expect(modalEl.style.maxHeight).toMatch(/^\d+px$/);
+  expect(modalEl.style.overflow).toBe('auto');
+
+  winH = 800;
+  app.fit();
+  expect(modalEl.style.maxHeight).toBe('');
+  expect(modalEl.style.overflow).toBe('');
+});

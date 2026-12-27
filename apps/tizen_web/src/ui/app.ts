@@ -886,6 +886,7 @@ export class App implements Ctx {
   private immersive = false;
 
   private fitKey = '';
+  private modalRepositioned = false;
 
   /** Escala o palco para a janela; só refaz se o tamanho mudou (barato para chamar no `tick`). */
   private fit(): void {
@@ -897,14 +898,24 @@ export class App implements Ctx {
       { w: window.screen?.width ?? 0, h: window.screen?.height ?? 0 },
     );
     const key = v.w + 'x' + v.h;
-    if (key === this.fitKey) return;
+    if (key === this.fitKey) {
+      if (this.modalRepositioned) {
+        this.modal?.repositionForViewport(0);
+        this.modalRepositioned = false;
+      }
+      return;
+    }
     const a = document.activeElement as HTMLElement | null;
     const typing = !!a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable);
     if (shouldKeepStageForKeyboard(this.fitSize, v, typing, isDesktopUi(), isFluidUi())) {
-      if (isTouchUi()) this.modal?.repositionForViewport(v.h);
+      if (isTouchUi()) {
+        this.modal?.repositionForViewport(v.h);
+        this.modalRepositioned = true;
+      }
       return;
     }
     this.modal?.repositionForViewport(0);
+    this.modalRepositioned = false;
     this.fitKey = key;
     this.fitSize = v;
     const wasMobile = isMobileUi();
