@@ -139,3 +139,13 @@ it('seletor de perfil, grade de avatares e diálogo de PIN cabem no celular com 
   expect(css).toMatch(/html\.mobile\s+\.numpad\s+\.key\s*\{[^}]*min-height:\s*4[48]px/);
   expect(css).toMatch(/html\.mobile\s+\.choose-list\s*\{[^}]*touch-action:\s*pan-y/);
 });
+
+it('player móvel adapta cartão estacionado, status de reconexão, selo REC e próximo episódio', () => {
+  const css = readFileSync(join(__dirname, '../src/ui/mobile.css'), 'utf8');
+  expect(css).toMatch(/html\.mobile\s+\.player-pause-card\s*\{[^}]*max-height:\s*92%[^}]*overflow-y:\s*auto/);
+  expect(css).toMatch(/html\.mobile\s+\.player-pause-thumb\.live-logo\s*\{[^}]*width:\s*64px/);
+  expect(css).toMatch(/html\.mobile\s+\.player-pause-meta,\s*html\.mobile\s+\.player-pause-btn\s*\{[^}]*font-size:\s*14px/);
+  expect(css).toMatch(/html\.mobile\s+\.player-status\s+\.loading-label\s*\{[^}]*font-size:\s*14px/);
+  expect(css).toMatch(/html\.mobile\s+\.player-rec-badge\s*\{[^}]*font-size:\s*12px/);
+  expect(css).toMatch(/html\.mobile\s+\.next-episode-card\s+\.btn\s*\{[^}]*min-height:\s*44px/);
+});
