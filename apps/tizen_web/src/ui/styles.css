@@ -2973,3 +2973,4 @@ body.theme-light:not(.anonymous) .primary.focus { background: #004a5c; border-co
 /* casco Android: a navegação por setas da WebView põe o foco do DOM num item qualquer; o anel é o da classe .focus */
 html.android-shell .focusable:focus,
 html.android-shell .pbtn:focus { outline: none; }
+.cat-strip { display: none; }

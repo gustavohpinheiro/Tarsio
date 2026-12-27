@@ -19,6 +19,7 @@ import { displayCategoryNames } from '../catnames';
 import { appendCover } from '../cover';
 import { baseRectOf } from '../layout';
 import { MainScreen } from '../shell';
+import { CategoryChipStrip } from '../catchips';
 import { SearchField } from '../searchfield';
 import { isDesktopUi } from '../desktopmode';
 import { isTouchUi } from '../touch';
@@ -71,6 +72,7 @@ export class LiveScreen extends MainScreen {
   /** Canal que o último clique pediu para a prévia (computador): o clique seguinte nele abre em tela cheia. */
   private pickedId = '';
   private catTitle = h('div', { class: 'col-title ell', text: tr('nav.live') });
+  private catChips: CategoryChipStrip;
   private previewedRow: Element | null = null;
 
   constructor(ctx: Ctx) {
@@ -101,6 +103,13 @@ export class LiveScreen extends MainScreen {
         this.catView.setFocus(i, false);
         this.pickCategory();
       },
+    });
+    this.catChips = new CategoryChipStrip((_i, c) => {
+      const idx = this.cats.findIndex((x) => x.id === c.id);
+      if (idx < 0) return;
+      this.setSub('cats');
+      this.catView.setFocus(idx, false);
+      this.pickCategory();
     });
     this.chView = new VirtualView<Item>({
       rowH: 76,
@@ -177,7 +186,7 @@ export class LiveScreen extends MainScreen {
       if (it) this.openEpgPicker(it);
     });
     const bar = h('div', { class: 'search-bar' }, this.field.el, this.toggle, this.countEl);
-    const left = h('div', { class: 'col', style: { width: '440px' } }, this.catTitle, this.catView.el);
+    const left = h('div', { class: 'col', style: { width: '440px' } }, this.catTitle, this.catView.el, this.catChips.el);
     const mid = h('div', { class: 'col', style: { width: '660px' } }, bar, this.chView.el, this.loading.el, this.empty);
     const right = h(
       'div',
@@ -230,6 +239,7 @@ export class LiveScreen extends MainScreen {
       ),
     ];
     this.catView.setData(this.cats.length, (i) => this.cats[i]);
+    this.catChips.setData(this.cats);
   }
 
   refresh(): void {
@@ -306,6 +316,7 @@ export class LiveScreen extends MainScreen {
 
   onShow(): void {
     super.onShow();
+    this.catChips.refresh();
     this.offPlayback = this.ctx.playback.onChange(() => this.paintPreview());
     this.paintPreview();
     this.paintFocus();
@@ -352,6 +363,7 @@ export class LiveScreen extends MainScreen {
     const name = this.cats.find((c) => c.id === this.catId)?.name;
     this.catTitle.textContent = name ? `${tr('nav.live')}  ·  ${name}` : tr('nav.live');
     this.catView.el.querySelectorAll<HTMLElement>('[data-i]').forEach((cell) => cell.classList.toggle('current', this.cats[Number(cell.getAttribute('data-i'))]?.id === this.catId));
+    this.catChips.setSelected(this.catId, true);
   }
 
   /** O canal em foco é o da prévia, mas o foco visível está em outro lugar. */

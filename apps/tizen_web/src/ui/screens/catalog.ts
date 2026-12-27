@@ -16,6 +16,7 @@ import type { Ctx } from '../ctx';
 import { h } from '../dom';
 import { displayCategoryNames } from '../catnames';
 import { MainScreen } from '../shell';
+import { CategoryChipStrip } from '../catchips';
 import { SearchField } from '../searchfield';
 import { tr } from '../strings';
 import { applyWatchFilter, filterLabel, toggleWatched, watchedCandidates, watchToggleClick, WATCH_FILTERS, type WatchFilter } from '../watched';
@@ -54,6 +55,7 @@ export class CatalogScreen extends MainScreen {
   private sub: Sub = 'grid';
   private catId = '';
   private catTitle: HTMLElement;
+  private catChips: CategoryChipStrip;
   private field: SearchField;
   private toggle: HTMLElement;
   private filterChip: HTMLElement;
@@ -100,6 +102,12 @@ export class CatalogScreen extends MainScreen {
         this.catView.setFocus(i, false);
         this.pickCategory();
       },
+    });
+    this.catChips = new CategoryChipStrip((_i, c) => {
+      const idx = this.cats.findIndex((x) => x.id === c.id);
+      if (idx < 0) return;
+      this.catView.setFocus(idx, false);
+      this.pickCategory();
     });
     this.grid = new VirtualView<Item>({
       prefetchUrl: it => it.kind === 'live' ? null : it.cover || it.logo,
@@ -163,7 +171,7 @@ export class CatalogScreen extends MainScreen {
     this.loading = new CatalogLoading(kind, () => this.ctx.snap().counts[kind]);
     const bar = h('div', { class: 'search-bar' }, this.field.el, this.toggle, this.sortChip, this.filterChip, this.countEl);
     watchToggleClick(this.grid.el, (n) => this.grid.indexOf(n), (i) => this.toggleAt(i));
-    const left = h('div', { class: 'col', style: { width: '456px' } }, this.catTitle, this.catView.el);
+    const left = h('div', { class: 'col', style: { width: '456px' } }, this.catTitle, this.catView.el, this.catChips.el);
     const right = h('div', { class: 'col col-grid', style: { flex: '1', padding: '12px 0' } }, bar, this.grid.el, this.loading.el, this.empty);
     this.content.appendChild(h('div', { class: 'cols' }, left, right));
     this.build();
@@ -192,6 +200,8 @@ export class CatalogScreen extends MainScreen {
     ];
     this.catView.setData(this.cats.length, (i) => this.cats[i]);
     this.catView.setFocus(Math.max(0, this.cats.findIndex((c2) => c2.id === this.catId)));
+    this.catChips.setData(this.cats);
+    this.catChips.setSelected(this.catId, true);
     clearTimeout(this.buildTimer);
     this.buildTimer = setTimeout(() => { this.buildTimer = undefined; this.selectCategory(this.catId); }, 0);
     this.updateToggle();
@@ -206,6 +216,7 @@ export class CatalogScreen extends MainScreen {
     const name = this.cats.find((c) => c.id === id)?.name;
     this.catTitle.textContent = name ? `${section}  ·  ${name}` : section;
     this.catView.refreshVisible();
+    this.catChips.setSelected(id, true);
     const [sortKey, min10] = sortParams(this.sort);
     const cache = new PageCache<Item>((o, l, cursor) =>
       this.sort === 'default' ? this.ctx.core.page(this.kind, id, o, l, cursor) : this.ctx.core.pageSorted(this.kind, id, o, l, sortKey, min10, cursor),
