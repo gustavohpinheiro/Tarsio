@@ -153,7 +153,7 @@ it('player móvel adapta cartão estacionado, status de reconexão, selo REC e p
 it('player em pé coloca Voltar no canto superior esquerdo sobre o vídeo (>=44px, área segura) e controles numa única linha', () => {
   const css = readFileSync(join(__dirname, '../src/ui/mobile.css'), 'utf8');
   expect(css).toMatch(/html\.mobile-portrait\s+\.player\s*>\s*\.pbtn\.back\s*\{[^}]*position:\s*absolute[^}]*top:\s*calc\(48px\s*\+\s*env\(safe-area-inset-top[^}]*left:\s*calc\(10px\s*\+\s*env\(safe-area-inset-left[^}]*width:\s*44px[^}]*height:\s*44px/);
-  expect(css).toMatch(/html\.mobile-portrait\s+\.osd\s+\.ctl\s*\{[^}]*flex-wrap:\s*nowrap[^}]*overflow-x:\s*auto/);
+  expect(css).toMatch(/html\.mobile-portrait\s+\.osd\s+\.ctl\s*\{[^}]*flex-wrap:\s*nowrap[^}]*overflow-x:\s*visible/);
   expect(css).toMatch(/html\.mobile-portrait\s+\.osd\s+\.ctl\s+\.pbtn\s*\{[^}]*width:\s*44px[^}]*height:\s*44px/);
   expect(css).toMatch(/html\.mobile-portrait\s+\.osd\s+\.ctl\s+\.pbtn-label\s*\{\s*display:\s*none;\s*\}/);
 });
@@ -339,4 +339,118 @@ it('tablet deitado restaura altura e posicionamento do diálogo depois que o tec
   app.fit();
   expect(modalEl.style.maxHeight).toBe('');
   expect(modalEl.style.overflow).toBe('');
+});
+
+it('controles em retrato cabem em 360 px sem rolagem oculta e levam ações secundárias para Mais', async () => {
+  vi.resetModules();
+  const classes = new Set(['touch', 'mobile', 'mobile-portrait']);
+  class PEl {
+    tagName = 'DIV';
+    className = '';
+    textContent = '';
+    innerHTML = '';
+    style: Record<string, string> = {};
+    dataset: Record<string, string> = {};
+    attributes: Record<string, string> = {};
+    children: PEl[] = [];
+    parentElement: PEl | null = null;
+    listeners: Record<string, ((e?: { stopPropagation?: () => void }) => void)[]> = {};
+    classList = {
+      contains: (c: string) => classes.has(c) || this.className.split(/\s+/).includes(c),
+      toggle: (c: string, f?: boolean) => { if (f !== undefined) { const has = this.className.split(/\s+/).includes(c); if (f && !has) this.className += ' ' + c; if (!f && has) this.className = this.className.split(/\s+/).filter(x => x !== c).join(' '); } },
+      add: (...cs: string[]) => cs.forEach(c => { this.className = (this.className + ' ' + c).trim(); }),
+      remove: (...cs: string[]) => { this.className = this.className.split(/\s+/).filter(x => !cs.includes(x)).join(' '); },
+    };
+    appendChild(c: PEl) { if (c.parentElement) c.parentElement.children = c.parentElement.children.filter(x => x !== c); c.parentElement = this; this.children.push(c); return c; }
+    insertBefore(c: PEl, ref: PEl | null) {
+      if (c.parentElement) c.parentElement.children = c.parentElement.children.filter(x => x !== c);
+      c.parentElement = this;
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      if (idx >= 0) this.children.splice(idx, 0, c);
+      else this.children.push(c);
+      return c;
+    }
+    setAttribute(k: string, v: string) { this.attributes[k] = v; }
+    addEventListener(ev: string, fn: (e?: { stopPropagation?: () => void }) => void) { (this.listeners[ev] ??= []).push(fn); }
+    click() { for (const fn of this.listeners.click ?? []) fn({ stopPropagation() {} }); }
+    querySelector(sel: string) { return this.all().find(n => n.className.split(/\s+/).includes(sel.replace(/^\./, ''))) ?? null; }
+    getBoundingClientRect() { return { left: 0, width: 100 }; }
+    all(): PEl[] { return [this as PEl].concat(...this.children.map(c => c.all())); }
+  }
+  vi.stubGlobal('document', {
+    documentElement: { classList: { contains: (c: string) => classes.has(c) } },
+    createElement: () => new PEl(),
+    createTextNode: (t: string) => Object.assign(new PEl(), { textContent: t }),
+    querySelectorAll: () => [],
+    hidden: false,
+  });
+
+  const { PlayerScreen } = await import('../src/ui/screens/player');
+  const choose = vi.fn();
+  const ctx = {
+    core: {
+      raw: {
+        t: (k: string) => k,
+        video_resolution: () => '',
+        subtitle_delay: (ms: number) => ms,
+        sleep_due: () => false,
+        sleep_warning: () => false,
+        next_offer: () => false,
+        next_episode_due: () => false,
+        subtitle_queue: () => ({ add() {}, text_at: () => '', clear() {}, free() {} }),
+      },
+      nowNext: () => ({}),
+      item: () => null,
+    },
+    snap: () => ({
+      session: { id: 1, channel: { id: 'c1', name: 'Canal', live: true, catchup_days: 7 } },
+      entry: null,
+      settings: {},
+    }),
+    playback: {
+      state: 'playing',
+      live: true,
+      reconnecting: 0,
+      frameRendered: true,
+      hasPlayed: true,
+      currentId: 'c1',
+      currentUrl: 'http://example.com/a.m3u8',
+      hasCustomHeaders: false,
+      currentFormat: 'hls',
+      adapter: { name: 'android', duration: () => 0, position: () => 0, bufferPercent: () => null },
+      videoFilters: () => ['normal'],
+      videoFilter: 'normal',
+      aspect: 'auto',
+      errorMessage: () => '',
+      position: () => 0,
+      nextEpisodeCached: () => null,
+      providerBusy: () => false,
+      onChange: () => () => {},
+      tracks: () => [],
+    },
+    recorder: { activeState: () => null, isRecordingEnabled: () => true, isRecordingChannel: () => false },
+    cast: { canCast: () => true, isCasting: () => false, state: () => ({ available: true }), onChange: () => () => {} },
+    prefs: () => ({}),
+    resume: { get: () => undefined },
+    modal: { open: false, confirm() {}, choose },
+    nowSec: () => 1000,
+    toast() {}, dispatch() {}, savePrefs() {},
+  } as never;
+
+  const screen = new PlayerScreen(ctx);
+  const root = screen.el as unknown as PEl;
+  const ctl = root.all().find(c => c.classList.contains('ctl'))!;
+  const visibleCtl = () => ctl.children.filter(b => b.style.display !== 'none');
+
+  expect(visibleCtl().length).toBeLessThanOrEqual(6);
+  const moreBtn = visibleCtl().find(b => b.dataset.more === '1')!;
+  moreBtn.click();
+  expect(choose).toHaveBeenCalledTimes(1);
+  const labels = (choose.mock.calls[0][1] as { label: string }[]).map(o => o.label);
+  expect(labels.length).toBeGreaterThanOrEqual(6);
+
+  // Sem modo em pé mantém todos os botões na barra
+  classes.delete('mobile-portrait');
+  screen.refresh();
+  expect(visibleCtl().length).toBeGreaterThanOrEqual(8);
 });

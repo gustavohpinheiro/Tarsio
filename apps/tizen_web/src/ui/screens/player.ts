@@ -23,6 +23,7 @@ import { fmtBytes, fmtRecDuration } from '../../core/recorder';
 import type { Ctx, Screen } from '../ctx';
 import { h, ICONS, LOGO_SVG } from '../dom';
 import { isDesktopUi, ignoreCarriedClicks } from '../desktopmode';
+import { isPortraitMobileUi } from '../touch';
 import { decoratePlayer } from '../desktop';
 import { imageUrl } from '../img';
 import { loadingIndicator, setLoadingLabel } from '../loading';
@@ -115,6 +116,10 @@ export class PlayerScreen implements Screen {
   private sleepWarningOpen = false;
   private btnSkip: HTMLElement;
   private btnRecord: HTMLElement;
+  private btnFav: HTMLElement;
+  private btnLast: HTMLElement;
+  private btnCatchup: HTMLElement;
+  private btnNext: HTMLElement;
   private recBadge: HTMLElement;
   private btnMiniGuide: HTMLElement;
   private miniGuide: HTMLElement;
@@ -176,12 +181,12 @@ export class PlayerScreen implements Screen {
     this.btnUp = mk(tr('player.channel_up'), 'channelUp', () => this.channelStep('ch_up'), '', 'live');
     const btnAudio = mk(tr('player.audio'), 'audio', () => this.trackMenu('audio'));
     const btnSub = mk(tr('player.subtitles'), 'subtitles', () => this.trackMenu('subtitle'));
-    const btnNext = mk(tr('player.next_button'), 'next', () => { const id = ctx.playback.currentId; if (id) void ctx.playback.nextEpisodeOf(id).then(next => { if (next && ctx.playback.currentId === id) ctx.playItem(next.id, 'start'); }).catch(() => ctx.toast('Não foi possível carregar os episódios')); }, '', 'vod');
-    btnNext.dataset.nextEpisode = '1';
-    const btnCatchup = mk(tr('player.catchup'), 'catchup', () => this.catchupMenu(), '', 'live');
-    btnCatchup.dataset.catchup = '1';
-    const btnFav = mk(tr('live.favorite'), 'star', () => this.onKey('red'), '', 'live');
-    const btnLast = mk(tr('player.last'), 'lastChannel', () => this.onKey('yellow'), '', 'live');
+    this.btnNext = mk(tr('player.next_button'), 'next', () => { const id = ctx.playback.currentId; if (id) void ctx.playback.nextEpisodeOf(id).then(next => { if (next && ctx.playback.currentId === id) ctx.playItem(next.id, 'start'); }).catch(() => ctx.toast('Não foi possível carregar os episódios')); }, '', 'vod');
+    this.btnNext.dataset.nextEpisode = '1';
+    this.btnCatchup = mk(tr('player.catchup'), 'catchup', () => this.catchupMenu(), '', 'live');
+    this.btnCatchup.dataset.catchup = '1';
+    this.btnFav = mk(tr('live.favorite'), 'star', () => this.onKey('red'), '', 'live');
+    this.btnLast = mk(tr('player.last'), 'lastChannel', () => this.onKey('yellow'), '', 'live');
     this.btnMiniGuide = mk(tr('player.mini_guide'), 'guide', () => this.openMiniGuide(), '', 'live');
     this.btnSkip = mk(tr('series.skip_intro'), 'skipIntro', () => this.skipIntro(), '', 'vod');
     this.btnRecord = mk(tr('rec.button'), 'record', () => this.toggleRecord());
@@ -192,7 +197,7 @@ export class PlayerScreen implements Screen {
     const btnMore = mk(tr('player.more'), 'more', () => this.moreMenu());
     btnMore.dataset.more = '1';
     this.btnBack = mk(tr('common.back'), 'back', () => this.onKey('back'), 'back');
-    this.ctl = h('div', { class: 'ctl' }, this.btnRew, this.btnPlay, this.btnFwd, this.btnDown, this.btnUp, btnAudio, btnSub, btnNext, btnCatchup, btnFav, btnLast, this.btnMiniGuide, this.btnSkip, this.btnRecord, this.btnCast, this.btnRetry, btnMore, this.btnBack);
+    this.ctl = h('div', { class: 'ctl' }, this.btnRew, this.btnPlay, this.btnFwd, this.btnDown, this.btnUp, btnAudio, btnSub, this.btnNext, this.btnCatchup, this.btnFav, this.btnLast, this.btnMiniGuide, this.btnSkip, this.btnRecord, this.btnCast, this.btnRetry, btnMore, this.btnBack);
     // clique na barra = ir para aquele ponto (somente VOD)
     this.bar.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -496,17 +501,21 @@ export class PlayerScreen implements Screen {
     }
     this.updateConveniences();
     const id = pb.currentId;
-    const catchupButton = this.buttons.find(b => b.el.dataset.catchup === '1');
-    if (catchupButton) catchupButton.el.style.display = !isLocal && live && ch && ch.catchup_days > 0 ? '' : 'none';
-    const nextButton = this.buttons.find(b => b.el.dataset.nextEpisode === '1');
-    if (nextButton) {
-      nextButton.el.style.display = !isLocal && !live && id && pb.nextEpisodeCached(id) ? '' : 'none';
+    this.btnCatchup.style.display = !isLocal && live && ch && ch.catchup_days > 0 ? '' : 'none';
+    if (!isLocal && !live && id && pb.nextEpisodeCached(id)) {
+      this.btnNext.style.display = '';
+    } else {
+      this.btnNext.style.display = 'none';
       if (!isLocal && !live && id && !pb.nextEpisodeCached(id) && !pb.providerBusy() && this.nextButtonLoading !== id) {
         this.nextButtonLoading = id;
         void pb.nextEpisodeOf(id).then(next => {
-          if (pb.currentId === id) nextButton.el.style.display = next ? '' : 'none';
+          if (pb.currentId === id && !isPortraitMobileUi()) this.btnNext.style.display = next ? '' : 'none';
         }).catch(() => undefined).then(() => { if (this.nextButtonLoading === id) this.nextButtonLoading = null; });
       }
+    }
+    // Em retrato a barra tem no máximo 336 px (em 360 px): ações menos usadas vão para Mais
+    if (isPortraitMobileUi()) {
+      for (const b of [this.btnLast, this.btnCatchup, this.btnMiniGuide, this.btnNext, this.btnSkip, this.btnRecord, this.btnCast]) b.style.display = 'none';
     }
     this.paintFocus();
     this.set('num', this.chNum, !isLocal && ch?.number ? String(ch.number) : '');
@@ -1132,8 +1141,35 @@ export class PlayerScreen implements Screen {
   /** Controles pouco usados, num painel que só abre ao clicar; Voltar fecha sem sair do vídeo. */
   private moreMenu(): void {
     const pb = this.ctx.playback;
+    const snap = this.ctx.snap();
+    const ch = snap.session?.channel;
+    const live = ch ? (pb.live && ch.live) : pb.live;
+    const isLocal = !ch && !!pb.localTitle;
     const options: { label: string; value: () => void }[] = [];
     const add = (label: string, run: () => void) => options.push({ label, value: run });
+    if (isPortraitMobileUi()) {
+      if (!isLocal && live) {
+        add(tr('player.mini_guide'), () => this.openMiniGuide());
+        add(tr('player.last'), () => this.onKey('yellow'));
+        if (ch && ch.catchup_days > 0) add(tr('player.catchup'), () => this.catchupMenu());
+      } else if (!isLocal && !live) {
+        const id = pb.currentId;
+        if (id && pb.nextEpisodeCached(id)) {
+          add(tr('player.next_button'), () => { void pb.nextEpisodeOf(id).then(next => { if (next && pb.currentId === id) this.ctx.playItem(next.id, 'start'); }).catch(() => this.ctx.toast('Não foi possível carregar os episódios')); });
+        }
+        const sid = this.seriesId();
+        const hasMark = !!(sid && this.ctx.prefs?.().introBySeries?.[sid]);
+        const canSkip = (hasMark && this.introTarget() !== null) || this.canManualSkip(sid, live);
+        if (canSkip) add(hasMark ? tr('series.skip_intro') : tr('series.skip_intro_manual', this.manualSkipSeconds()), () => this.skipIntro());
+      }
+      if (!isLocal && this.ctx.recorder?.isRecordingEnabled()) {
+        const recThis = !!(pb.currentId && this.ctx.recorder.isRecordingChannel(pb.currentId));
+        add(tr(recThis ? 'rec.stop' : 'rec.button'), () => this.toggleRecord());
+      }
+      const castOk = !isLocal && !pb.isCatchup?.() && castItemEligible(live, pb.currentUrl, pb.hasCustomHeaders, pb.currentFormat, u => this.ctx.core.raw?.xtream_live_format?.(u, 'hls'));
+      const castMode = castButtonMode(this.ctx.cast, pb.currentId, castOk);
+      if (castMode !== 'hidden') add(tr(castMode === 'stop' ? 'cast.stop' : 'cast.button'), () => this.castNow());
+    }
     if (pb.videoFilters().length > 1) add(`${tr('filter.title')}: ${tr('filter.' + pb.videoFilter)}`, () => this.filterMenu());
     add(tr('player.aspect'), () => this.aspectMenu());
     add(tr('sleep.menu'), () => this.sleepMenu());

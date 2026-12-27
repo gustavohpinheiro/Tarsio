@@ -445,9 +445,8 @@ html.mobile-portrait .player > .pbtn.back { position: absolute; top: calc(48px +
 html.mobile-portrait .player > .pbtn.back .pbtn-label { display: none; }
 html.mobile-portrait .osd .top { flex-wrap: wrap; }
 html.mobile-portrait .osd .chname { white-space: normal; }
-html.mobile-portrait .osd .ctl { flex-wrap: nowrap; justify-content: flex-start; width: fit-content; max-width: 100%; margin: 14px auto 0; overflow-x: auto; overflow-y: hidden; touch-action: pan-x; scrollbar-width: none; }
-html.mobile-portrait .osd .ctl::-webkit-scrollbar { display: none; }
-html.mobile-portrait .osd .ctl > * { flex: none; margin: 0 2px; }
+html.mobile-portrait .osd .ctl { flex-wrap: nowrap; justify-content: center; width: 100%; max-width: 100%; margin: 14px auto 0; overflow-x: visible; overflow-y: visible; }
+html.mobile-portrait .osd .ctl > * { flex: none; margin: 0 1px; }
 html.mobile-portrait .osd .ctl .pbtn { width: 44px; min-width: 44px; height: 44px; padding: 0; justify-content: center; border-radius: 22px; }
 html.mobile-portrait .osd .ctl .pbtn-label { display: none; }
 html.mobile-portrait .player-status { top: calc(40px + 28.125vw); }
