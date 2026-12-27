@@ -62,6 +62,7 @@ struct Session {
     options: Value,
     /// Original URL before redirect or variant pick, to go back to once if the resolved URL is refused.
     fallback: Option<String>,
+    resolved: bool,
     choices: Choices,
 }
 
@@ -206,10 +207,15 @@ fn apply_track(mpv: &Mpv, kind: &str, index: f64) {
     }
 }
 
-/// The master playlist to open again after its variant was refused: once, and only while the
-/// variant never started (going back later would restart from the beginning).
+/// The original playlist/URL to open again after a resolved variant or redirect failed:
+/// once, and before playback starts. Resolved addresses retry on any failure before first picture;
+/// unresolved streams keep the 401/403 rule.
 fn retry_address(played: bool, status: Option<u32>, fallback: &mut Option<String>) -> Option<String> {
-    if played || !matches!(status, Some(401 | 403)) {
+    retry_address_for(played, false, status, fallback)
+}
+
+fn retry_address_for(played: bool, resolved: bool, status: Option<u32>, fallback: &mut Option<String>) -> Option<String> {
+    if played || (!resolved && !matches!(status, Some(401 | 403))) {
         return None;
     }
     fallback.take()
@@ -610,7 +616,9 @@ impl Player {
         session.entry = mpv.number("playlist/0/id").unwrap_or(0.0) as i64;
         session.current_url = address.to_string();
         session.options = options.clone();
-        session.fallback = target.as_ref().filter(|t| t.url != url).map(|_| url.to_string());
+        let can_retry = target.as_ref().is_some_and(|t| t.url != url);
+        session.resolved = can_retry;
+        session.fallback = can_retry.then(|| url.to_string());
         Ok(())
     }
 
@@ -633,7 +641,7 @@ impl Player {
             }
         };
         let mut session = lock(&self.session);
-        if !session.active || session.generation != generation {
+        if !session.active || session.generation != generation || self.closing.load(Ordering::SeqCst) {
             return;
         }
         self.configure(&mpv, options, live, &session.choices);
@@ -641,6 +649,8 @@ impl Player {
         if apply_stream_settings(&mpv, self.curl_prop(), master, live, false) {
             self.curl_used.store(true, Ordering::SeqCst);
         }
+        session.current_url = master.to_string();
+        session.resolved = false;
         match mpv.command(&["loadfile", master, "replace"]) {
             Ok(()) => {
                 session.entry = mpv.number("playlist/0/id").unwrap_or(0.0) as i64;
@@ -829,7 +839,9 @@ impl EventLoop {
         }
         // the address of a variant/redirected playlist may be good for one use only: ask for the original again, once
         let refused = if error.is_some() { session.http_error } else { None };
-        if let Some(master) = retry_address(played, refused, &mut session.fallback) {
+        let resolved = session.resolved;
+        if let Some(master) = retry_address_for(played, resolved, refused, &mut session.fallback) {
+            session.resolved = false;
             let had_curl = self.curl_used.load(Ordering::SeqCst);
             let same = iptv_core::hls::same_origin(&master, &session.current_url);
             if had_curl && !same {
@@ -843,7 +855,7 @@ impl EventLoop {
                     options: session.options.clone(),
                 };
             }
-            let use_curl = !session.live || (had_curl && same);
+            let use_curl = had_curl && same;
             if apply_stream_settings(&self.mpv, "curl-enabled", &master, session.live, use_curl) {
                 self.curl_used.store(true, Ordering::SeqCst);
             }
@@ -1047,6 +1059,14 @@ mod tests {
         assert_eq!(retry_address(false, None, &mut fallback), None);
         assert_eq!(retry_address(false, Some(401), &mut fallback).as_deref(), Some("http://a/master.m3u8"));
         assert_eq!(retry_address(false, Some(401), &mut fallback), None, "once");
+
+        // Resolved targets retry once on any refusal before first picture, never after.
+        let mut resolved_fb = Some("http://panel/redir.m3u8".to_string());
+        assert_eq!(retry_address_for(true, true, Some(404), &mut resolved_fb), None);
+        assert_eq!(retry_address_for(false, true, Some(410), &mut resolved_fb).as_deref(), Some("http://panel/redir.m3u8"));
+        assert_eq!(retry_address_for(false, true, None, &mut resolved_fb), None, "once");
+        let mut drop_fb = Some("http://panel/drop.m3u8".to_string());
+        assert_eq!(retry_address_for(false, true, None, &mut drop_fb).as_deref(), Some("http://panel/drop.m3u8"));
     }
 
     #[test]

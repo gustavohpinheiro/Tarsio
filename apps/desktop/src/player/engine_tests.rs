@@ -123,6 +123,7 @@ fn answer(socket: &mut TcpStream, body: Option<&[u8]>, offset: Option<usize>, sl
             401 => "Unauthorized",
             403 => "Forbidden",
             404 => "Not Found",
+            410 => "Gone",
             503 => "Service Unavailable",
             _ => "Error",
         };
@@ -2084,4 +2085,126 @@ fn live_hls_master_variant_redirect_or_split_segments_keeps_one_connection() {
     assert!(log.paths.iter().any(|p| p == "/c0.ts"), "{:?}", log.paths);
     assert!(log.paths.iter().any(|p| p == "/edge_var.m3u8"), "{:?}", log.paths);
     assert_eq!(log.concurrent, 1, "opened {} connections across panel+edge+cdn: {:?}", log.concurrent, log.paths);
+}
+
+#[test]
+fn single_use_redirect_and_variant_fall_back_on_any_failure_before_picture() {
+    let _turn = alone();
+    let shared = Arc::new(Mutex::new(Log::default()));
+    let drop_bytes = b"DROP #EXTM3U\n#EXT-X-TARGETDURATION:1\n".to_vec();
+
+    let stream = serve_shared(
+        Arc::clone(&shared),
+        move |path, hit| {
+            // /once_<kind>_0.m3u8 succeeds for the core pre-read (hit 0), then refuses mpv (hit 1).
+            // /mvar_<kind>_0.m3u8 refuses immediately or on mpv; *_1.m3u8 plays cleanly.
+            if let Some(rest) = path.strip_prefix("/once_").and_then(|s| s.strip_suffix(".m3u8")) {
+                let (kind, n) = rest.split_once('_')?;
+                if n == "0" && hit == 0 {
+                    return Some(media_playlist(&SEGMENTS, true));
+                }
+                if n == "0" {
+                    return match kind {
+                        "401" => Some(b"STATUS 401".to_vec()),
+                        "403" => Some(b"STATUS 403".to_vec()),
+                        "404" => Some(b"STATUS 404".to_vec()),
+                        "410" => Some(b"STATUS 410".to_vec()),
+                        "drop" => Some(drop_bytes.clone()),
+                        _ => None,
+                    };
+                }
+                return Some(media_playlist(&SEGMENTS, true));
+            }
+            if let Some(rest) = path.strip_prefix("/mvar_").and_then(|s| s.strip_suffix(".m3u8")) {
+                let (kind, n) = rest.split_once('_')?;
+                if n == "0" {
+                    return match kind {
+                        "401" => Some(b"STATUS 401".to_vec()),
+                        "403" => Some(b"STATUS 403".to_vec()),
+                        "404" => Some(b"STATUS 404".to_vec()),
+                        "410" => Some(b"STATUS 410".to_vec()),
+                        "drop" => Some(drop_bytes.clone()),
+                        _ => None,
+                    };
+                }
+                return Some(media_playlist(&SEGMENTS, true));
+            }
+            if path == "/dead.m3u8" {
+                return Some(b"STATUS 410".to_vec());
+            }
+            if path.starts_with("/s") && path.ends_with(".ts") {
+                return Some(CLIP.repeat(2));
+            }
+            None
+        },
+        false,
+        false,
+    );
+    let stream_base = stream.base.clone();
+    let panel = serve_shared(
+        Arc::clone(&shared),
+        move |path, hit| {
+            if let Some(kind) = path.strip_prefix("/redir_").and_then(|s| s.strip_suffix(".m3u8")) {
+                let n = if hit == 0 { 0 } else { 1 };
+                return Some(format!("REDIRECT {stream_base}/once_{kind}_{n}.m3u8").into_bytes());
+            }
+            if let Some(kind) = path.strip_prefix("/master_").and_then(|s| s.strip_suffix(".m3u8")) {
+                let n = if hit == 0 { 0 } else { 1 };
+                return Some(
+                    format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n{stream_base}/mvar_{kind}_{n}.m3u8\n")
+                        .into_bytes(),
+                );
+            }
+            if path == "/loop.m3u8" {
+                return Some(format!("REDIRECT {stream_base}/dead.m3u8").into_bytes());
+            }
+            if path == "/other.m3u8" {
+                return Some(media_playlist(&SEGMENTS, true));
+            }
+            if path.starts_with("/s") && path.ends_with(".ts") {
+                return Some(CLIP.repeat(2));
+            }
+            None
+        },
+        false,
+        false,
+    );
+
+    let (player, events) = player(&SILENT);
+    let mut gen = 1u64;
+    for kind in ["401", "403", "404", "410", "drop"] {
+        for prefix in ["redir", "master"] {
+            let g = gen;
+            gen += 1;
+            open(&player, g, &format!("{}/{prefix}_{kind}.m3u8", panel.base), true);
+            assert!(
+                wait_for(&events, |e| e["g"] == g && e["v"] == "playing"),
+                "{prefix}_{kind} failed: {:?}",
+                lock(&events)
+            );
+        }
+    }
+
+    // Persistent 410 behind a redirect falls back once (2 hits to /loop.m3u8) and stops with error.
+    let g_loop = gen;
+    gen += 1;
+    open(&player, g_loop, &format!("{}/loop.m3u8", panel.base), true);
+    assert!(wait_for(&events, |e| e["g"] == g_loop && e["t"] == "error"), "{:?}", lock(&events));
+    assert_eq!(lock(&shared).paths.iter().filter(|p| *p == "/loop.m3u8").count(), 2);
+
+    // Channel change while failing/returning cancels the return and plays the new channel.
+    let g_cancel = gen;
+    let g_next = gen + 1;
+    open(&player, g_cancel, &format!("{}/loop.m3u8", panel.base), true);
+    let until = Instant::now() + Duration::from_secs(10);
+    while !lock(&shared).paths.iter().any(|p| p == "/dead.m3u8") {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    open(&player, g_next, &format!("{}/other.m3u8", panel.base), true);
+    assert!(wait_for(&events, |e| e["g"] == g_next && e["v"] == "playing"), "{:?}", lock(&events));
+    player.shutdown();
+
+    let log = lock(&shared);
+    assert_eq!(log.concurrent, 1, "opened {} connections across panel+stream: {:?}", log.concurrent, log.paths);
 }
