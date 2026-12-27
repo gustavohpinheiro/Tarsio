@@ -1133,6 +1133,7 @@ export class App implements Ctx {
   }
   private wasPlaying = false;
   private wasWatching = false;
+  private manualRefreshes = new Set<string>();
 
   private onStatus(e: StatusEvent): void {
     const src = this.core.snapshot().sources.find((s) => s.id === e.sourceId)?.name ?? e.message;
@@ -1154,6 +1155,7 @@ export class App implements Ctx {
     else if (e.phase === 'epg') text = tr('status.epg');
     else if (e.phase === 'idle') {
       text = '';
+      if (e.sourceId) this.manualRefreshes?.delete(e.sourceId);
       if (this.screen instanceof OnboardingScreen) this.screen.onLoadIdle(e.sourceId);
     }
     else if (e.phase === 'done' && e.sourceId?.startsWith('epg:')) {
@@ -1167,6 +1169,9 @@ export class App implements Ctx {
       this.persistUser();
       if (e.sourceId) {
         const f = this.store.load<Record<string, number>>('fetched', {});
+        const first = !(e.sourceId in f);
+        const manual = this.manualRefreshes?.delete(e.sourceId) ?? false;
+        const thin = isThinShell();
         f[e.sourceId] = this.nowSec();
         this.store.save('fetched', f);
         const errors = this.store.load<Record<string, string>>('source_errors', {});
@@ -1179,14 +1184,16 @@ export class App implements Ctx {
           const results = this.store.load<Record<string, { added: number; removed: number }>>('source_results', {});
           results[e.sourceId] = { added: e.diff.added.reduce((a, b) => a + b, 0), removed: e.diff.removed.reduce((a, b) => a + b, 0) };
           this.store.save('source_results', results);
-          this.toast(tr('source.updated', src, e.diff.added[1], e.diff.added[2], e.diff.added[0]));
-        } else this.toast(tr('status.done', src));
-        void this.epg?.rematch().catch(() => {});
+          if (!thin || first || manual) this.toast(tr('source.updated', src, e.diff.added[1], e.diff.added[2], e.diff.added[0]));
+        } else if (!thin || first || manual) this.toast(tr('status.done', src));
+        // No casco fino o núcleo nativo já atualiza o casamento do EPG ao gravar a fonte.
+        if (!thin) void this.epg?.rematch().catch(() => {});
       }
       this.refresh();
     } else if (e.phase === 'error') {
       text = '';
       if (e.sourceId) {
+        this.manualRefreshes?.delete(e.sourceId);
         const errors = this.store.load<Record<string, string>>('source_errors', {});
         errors[e.sourceId] = this.core.raw.sanitize_source_error?.(e.message) ?? e.message;
         this.store.save('source_errors', errors);
@@ -1266,6 +1273,11 @@ export class App implements Ctx {
         this.tick();
         if (this.entryTimer) clearTimeout(this.entryTimer);
         this.entryTimer = setTimeout(() => this.tick(), 1500);
+      }
+      if (action.type === 'refresh_source' && typeof action.id === 'string') {
+        (this.manualRefreshes ??= new Set()).add(action.id);
+      } else if (action.type === 'add_source' && action.source && typeof (action.source as { id?: unknown }).id === 'string') {
+        (this.manualRefreshes ??= new Set()).add((action.source as { id: string }).id);
       }
       fx = this.core.dispatch(action);
     } catch (e) {

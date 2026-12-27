@@ -158,4 +158,53 @@ describe('stored source diagnosis keys', () => {
       }
     }
   });
+
+  it('onStatus done in Android thin shell toasts only first or user-started loads and skips epg.rematch', () => {
+    vi.stubGlobal('location', { origin: 'https://appassets.androidplatform.net', protocol: 'https:', hostname: 'appassets.androidplatform.net' });
+    vi.stubGlobal('window', { TarsioCore: { call: () => 'u' } });
+    const storeData = new Map<string, unknown>([
+      ['fetched', {}],
+      ['source_errors', {}],
+    ]);
+    const toast = vi.fn();
+    const rematch = vi.fn(async () => {});
+    const app = Object.create(App.prototype) as any;
+    app.core = {
+      snapshot: () => ({ screen: 'home', sources: [{ id: 's1', name: 'Lista', kind: 'm3u_url', url: 'http://a/m3u' }] }),
+      dispatch: () => [],
+      raw: {},
+    };
+    app.store = {
+      load: <T,>(k: string, fb: T) => (storeData.has(k) ? (storeData.get(k) as T) : fb),
+      save: (k: string, v: unknown) => { storeData.set(k, v); return true; },
+    };
+    app.backgroundStages = { begin: vi.fn(), end: vi.fn() };
+    app.stagePercent = { next: vi.fn(() => undefined), end: vi.fn() };
+    app.altOffers = new AltOfferGate();
+    app.persistUser = vi.fn();
+    app.refresh = vi.fn();
+    app.nowSec = () => 1000;
+    app.epg = { rematch };
+    app.toast = toast;
+    app.recorder = null;
+    app.exec = { execute: vi.fn() };
+    app.manualRefreshes = new Set<string>();
+
+    // First load: toasts, skips epg.rematch
+    app.onStatus({ phase: 'done', sourceId: 's1', message: '' });
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(rematch).not.toHaveBeenCalled();
+
+    // Automatic subsequent refresh: silent, skips epg.rematch
+    toast.mockClear();
+    app.onStatus({ phase: 'done', sourceId: 's1', message: '' });
+    expect(toast).not.toHaveBeenCalled();
+    expect(rematch).not.toHaveBeenCalled();
+
+    // User-started refresh: toasts, skips epg.rematch
+    app.dispatch({ type: 'refresh_source', id: 's1' });
+    app.onStatus({ phase: 'done', sourceId: 's1', message: '' });
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(rematch).not.toHaveBeenCalled();
+  });
 });
