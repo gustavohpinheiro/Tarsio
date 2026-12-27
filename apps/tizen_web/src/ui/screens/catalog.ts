@@ -216,7 +216,7 @@ export class CatalogScreen extends MainScreen {
     const name = this.cats.find((c) => c.id === id)?.name;
     this.catTitle.textContent = name ? `${section}  ·  ${name}` : section;
     this.catView.refreshVisible();
-    this.catChips.setSelected(id, true);
+    this.catChips?.setSelected(id, true);
     const [sortKey, min10] = sortParams(this.sort);
     const cache = new PageCache<Item>((o, l, cursor) =>
       this.sort === 'default' ? this.ctx.core.page(this.kind, id, o, l, cursor) : this.ctx.core.pageSorted(this.kind, id, o, l, sortKey, min10, cursor),

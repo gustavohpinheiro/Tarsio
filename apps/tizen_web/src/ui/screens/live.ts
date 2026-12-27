@@ -363,7 +363,7 @@ export class LiveScreen extends MainScreen {
     const name = this.cats.find((c) => c.id === this.catId)?.name;
     this.catTitle.textContent = name ? `${tr('nav.live')}  ·  ${name}` : tr('nav.live');
     this.catView.el.querySelectorAll<HTMLElement>('[data-i]').forEach((cell) => cell.classList.toggle('current', this.cats[Number(cell.getAttribute('data-i'))]?.id === this.catId));
-    this.catChips.setSelected(this.catId, true);
+    this.catChips?.setSelected(this.catId, true);
   }
 
   /** O canal em foco é o da prévia, mas o foco visível está em outro lugar. */
