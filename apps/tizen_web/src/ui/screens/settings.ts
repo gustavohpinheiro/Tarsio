@@ -73,7 +73,7 @@ import { TMDB_SITE } from '../../core/tmdb';
 import { epgErrorText, getLang, setLang, sourceErrorText, storageName, tr, browserDeviceLang, mapLocaleToLang, readTizenLocale, type Lang } from '../strings';
 import { applyTheme, THEME_PREFS, type ThemePref } from '../theme';
 import { isDesktopUi, shellCall } from '../desktopmode';
-import { isFluidUi } from '../touch';
+import { isFluidUi, isMobileUi, isTouchUi } from '../touch';
 import { VirtualView } from '../virtual';
 import QRCode from 'qrcode';
 import { isRelayConfigured } from '../../core/relay';
@@ -184,6 +184,17 @@ export function imdbProgressLines(st: ImdbState): string[] {
 /** O seletor de arquivo não existe no Tizen nem no WebView do app Android. */
 export function canPickLocalFile(): boolean {
   return !isTizen() && !isAndroidShell();
+}
+
+/** Nome padrão do aparelho ao vincular ou criar conta, evitando "TV" fora da TV. */
+export function defaultDeviceName(): string {
+  const lang = getLang();
+  if (isDesktopUi()) return lang === 'en' ? 'Computer' : lang === 'es' ? 'Equipo' : 'Computador';
+  if (isTouchUi()) {
+    if (!isMobileUi()) return 'Tablet';
+    return lang === 'en' ? 'Phone' : lang === 'es' ? 'Móvil' : 'Celular';
+  }
+  return 'TV';
 }
 
 /** Aparelho preparado pelo painel e ainda sem TV tem `last_sync_at` zero. */
@@ -2339,7 +2350,7 @@ export class SettingsScreen extends MainScreen {
     const userInput = h('input', { attrs: { type: 'text', autocomplete: 'username', value: opts.initialUser || '', ...(opts.userEditable ? {} : { readonly: 'readonly' }) } }) as HTMLInputElement;
     const pwInput = h('input', { attrs: { type: 'password', autocomplete: 'new-password' } }) as HTMLInputElement;
     const pw2Input = opts.confirmPw ? h('input', { attrs: { type: 'password', autocomplete: 'new-password' } }) as HTMLInputElement : null;
-    const devInput = opts.askDevice ? h('input', { attrs: { type: 'text', placeholder: tr('account.device_placeholder'), value: opts.initialDevice || 'TV' } }) as HTMLInputElement : null;
+    const devInput = opts.askDevice ? h('input', { attrs: { type: 'text', placeholder: tr('account.device_placeholder'), value: opts.initialDevice || defaultDeviceName() } }) as HTMLInputElement : null;
     let rememberSession = true;
     const rememberBtn = opts.askRemember && !isNativeAccountVault(this.ctx.core.raw)
       ? h('span', { class: 'btn focusable', text: tr('account.tizen_remember', tr('common.yes')) })
@@ -2575,7 +2586,7 @@ export class SettingsScreen extends MainScreen {
       value: () => {
         this.ctx.modal.form(
           tr('account.device_name'),
-          [{ key: 'name', label: tr('account.device_name'), value: isDesktopUi() ? (getLang() === 'en' ? 'Computer' : getLang() === 'es' ? 'Equipo' : 'Computador') : 'TV' }],
+          [{ key: 'name', label: tr('account.device_name'), value: defaultDeviceName() }],
           tr('common.ok'),
           (v) => {
             const name = v.name.trim();

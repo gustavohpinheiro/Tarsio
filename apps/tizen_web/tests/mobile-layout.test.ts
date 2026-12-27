@@ -111,3 +111,12 @@ it('primeira abertura no celular usa uma coluna, mascote menor em cima, áreas s
   expect(css).not.toMatch(/html\.mobile\s+\.(?:first-main\s+\.)?disclaimer\s*\{[^}]*font-size:\s*1[0-3]px/);
   expect(css).toMatch(/html\.mobile\s+\.first-done\s+h1\s*\{[^}]*font-size:\s*(?:1[4-9]|[2-3]\d)px/);
 });
+
+it('telas da Conta e recuperação adaptam código, QR, LGPD, resumo e rótulos para leitura e toque', () => {
+  const css = readFileSync(join(__dirname, '../src/ui/mobile.css'), 'utf8');
+  expect(css).toMatch(/html\.mobile\s+\.backup-code\s*\{[^}]*font-size:\s*(?:1[4-9]|20)px[^}]*word-break:\s*break-all/);
+  expect(css).toMatch(/html\.mobile\s+\.backup-qr\s*\{[^}]*width:\s*(?:1[4-9]\d|200)px/);
+  expect(css).toMatch(/html\.mobile\s+\.account-lgpd\s*\{[^}]*font-size:\s*1[4-9]px/);
+  expect(css).toMatch(/html\.mobile\s+\.account-diff\s*\{[^}]*font-size:\s*1[4-9]px/);
+  expect(css).toMatch(/\.field\s*>\s*span[^}]*font-size:\s*1[4-9]px/);
+});

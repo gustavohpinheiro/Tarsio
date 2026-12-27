@@ -66,14 +66,21 @@ html.mobile .center-box p { font-size: 14px; }
 html.mobile .disclaimer { font-size: 14px; line-height: 1.4; margin-top: 12px; padding: 10px 14px; }
 
 /* ---------- diálogos e avisos ---------- */
-html.mobile .modal, html.mobile .news-modal { width: 94vw; max-width: 560px; max-height: 92%; overflow: auto; padding: 14px 16px; border-radius: 12px; }
+html.mobile .modal, html.mobile .news-modal { width: 94vw; max-width: 560px; max-height: 92%; overflow: auto; touch-action: pan-y; -webkit-overflow-scrolling: touch; padding: 14px 16px; border-radius: 12px; }
 html.mobile .modal h2 { font-size: 18px; }
 html.mobile .modal .modal-body, html.mobile .note.note-title, html.mobile .news-body { font-size: 14px; }
-html.mobile .field-warn, html.mobile .modal .hint, html.mobile .modal .warn, html.mobile .note { font-size: 12px; }
+html.mobile .field-warn, html.mobile .modal .hint, html.mobile .modal .warn, html.mobile .note { font-size: 14px; line-height: 1.4; }
 html.touch .setting.choose-danger { color: var(--danger); }
-html.mobile .field { margin: 8px 0; }
-html.mobile .field label { font-size: 12px; margin-bottom: 4px; }
-html.mobile .field input, html.mobile .field select, html.mobile .epg-pick-input { height: 44px; font-size: 16px; }
+html.mobile .field { display: block; margin: 8px 0; }
+html.mobile .field label, html.mobile .field > span { display: block; font-size: 14px; color: var(--muted); margin-bottom: 4px; }
+html.mobile .field input, html.mobile .field select, html.mobile .epg-pick-input, html.mobile .modal input.focusable { width: 100%; height: 44px; font-size: 16px; padding: 0 12px; box-sizing: border-box; }
+html.mobile .modal .btns { flex-wrap: wrap; }
+html.mobile .modal .btn { min-height: 44px; min-width: 44px; height: auto; padding: 8px 14px; font-size: 14px; white-space: normal; text-align: center; }
+html.mobile .backup-code { font-size: 16px; letter-spacing: 1px; padding: 10px 12px; margin: 10px 0; word-break: break-all; }
+html.mobile .backup-qr { width: 180px; height: 180px; margin: 10px auto; padding: 6px; }
+html.mobile-land .backup-qr { width: 140px; height: 140px; }
+html.mobile .account-lgpd { font-size: 14px; line-height: 1.45; max-height: 55vh; }
+html.mobile .account-diff { font-size: 14px; line-height: 1.45; padding: 10px 12px; }
 html.mobile .choose-list { max-height: 60vh; overflow-y: auto; }
 html.mobile .toast { bottom: calc(var(--nav-h) + 12px); font-size: 14px; padding: 10px 14px; max-width: 90%; width: max-content; }
 html.mobile .status-bar { left: 12px; bottom: calc(var(--nav-h) + 6px); font-size: 12px; }
