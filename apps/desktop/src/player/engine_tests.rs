@@ -1462,6 +1462,11 @@ fn live_hls_uses_one_connection_when_server_ignores_connection_close() {
     assert!(log.range_requests.iter().all(|(_, off)| *off == 0), "live HLS seeked: {:?}", log.range_requests);
 }
 
+/// Protects bounded `< 2 s` teardown in `playerStop` / `shutdown` and `concurrent == 1` across
+/// preview-to-fullscreen switches when the server ignores `Connection: close`: covers mid-transfer
+/// HLS (`a.m3u8`, `master.m3u8`), live TS (`long.ts`), and immediate socket release after `stop`
+/// (unlike completed/errored curl responses, whose idle `CURLM` retirement is covered by
+/// `ended_or_errored_curl_stream_closes_socket_within_two_seconds`).
 #[test]
 fn never_closing_server_keeps_one_connection_on_stop_and_preview_switches() {
     let _turn = alone();
@@ -1491,6 +1496,18 @@ fn never_closing_server_keeps_one_connection_on_stop_and_preview_switches() {
         let stop_t0 = Instant::now();
         player.call("playerStop", &[]);
         assert!(stop_t0.elapsed() < Duration::from_secs(2), "playerStop took {:?}", stop_t0.elapsed());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let mut log = lock(&server.log);
+            log.sockets.retain(|(_, s)| still_open(s));
+            if log.sockets.is_empty() {
+                break;
+            }
+            let left = log.sockets.len();
+            drop(log);
+            assert!(Instant::now() < deadline, "gen={gen} path={path}: {left} socket(s) still open 2s after playerStop");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
     let shutdown_t0 = Instant::now();
     player.shutdown();
