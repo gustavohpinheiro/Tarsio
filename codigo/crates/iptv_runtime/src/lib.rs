@@ -2276,9 +2276,11 @@ mod hls_target_tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
 
+    type RequestLog = Arc<Mutex<Vec<(&'static str, String, Vec<String>)>>>;
+
     fn serve_hls(
         name: &'static str,
-        log: Arc<Mutex<Vec<(&'static str, String, Vec<String>)>>>,
+        log: RequestLog,
         responder: impl Fn(&str) -> String + Send + Sync + 'static,
     ) -> (String, Arc<AtomicBool>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
