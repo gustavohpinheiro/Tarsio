@@ -1142,13 +1142,6 @@ export class App implements Ctx {
     const known = !!e.total && (e.loaded ?? 0) <= e.total;
     const percent = this.stagePercent.next(taskId, `${e.phase} ${e.message}`, known ? (e.loaded ?? 0) * 100 / e.total! : undefined);
     if (e.phase === 'download') {
-      if (e.sourceId) {
-        const errors = this.store.load<Record<string, string>>('source_errors', {});
-        if (e.sourceId in errors) {
-          delete errors[e.sourceId];
-          this.store.save('source_errors', errors);
-        }
-      }
       const amount = percent !== undefined ? ` ${percent}%` : e.loaded ? ` ${(e.loaded / 1048576).toFixed(1)} MB` : '';
       text = tr('status.downloading', src) + amount;
     } else if (e.phase === 'parse') text = tr('status.parsing', src);

@@ -187,7 +187,22 @@ describe('Início com fonte inicial falhada (caminho real)', () => {
     expect(btns[0].classList.contains('focus')).toBe(true);
     btns[0].click();
     expect(t.dispatched).toContainEqual({ type: 'refresh_source', id: 'x1' });
-    expect(t.store.load<Record<string, string>>('source_errors', {})['x1']).toBeUndefined();
+    expect(t.store.load<Record<string, string>>('source_errors', {})['x1']).toBe('auth');
+    expect((home.el as unknown as El).querySelector('.home-failed-empty')).not.toBeNull();
+
+    // Mesmo se `download` começar e depois for cancelado/adiado (`idle`) antes de um resultado, o motivo permanece na Home
+    const app = Object.create(App.prototype) as any;
+    app.core = t.core;
+    app.store = t.store;
+    app.backgroundStages = { begin: vi.fn(), end: vi.fn() };
+    app.stagePercent = { next: () => undefined, end: vi.fn() };
+    app.refresh = () => home.refresh();
+    app.screen = home;
+    app.onStatus({ phase: 'download', sourceId: 'x1', message: '' });
+    app.onStatus({ phase: 'idle', sourceId: 'x1', message: '' });
+    const afterCancel = (home.el as unknown as El).querySelector('.home-failed-empty');
+    expect(afterCancel).not.toBeNull();
+    expect(afterCancel!.all().map(n => n.textContent)).toContain(tr('diagnosis.auth'));
   });
 
   it('cobre falha após Continuar em segundo plano / Pular e some quando o conteúdo chega', () => {

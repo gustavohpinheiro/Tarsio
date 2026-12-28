@@ -558,11 +558,6 @@ export class HomeScreen extends MainScreen {
     this.failedActions = [retry, edit];
     this.failedIdx = Math.min(this.failedIdx, this.failedActions.length - 1);
     const runRetry = () => {
-      const errors = this.ctx.store.load<Record<string, string>>('source_errors', {});
-      if (source.id in errors) {
-        delete errors[source.id];
-        this.ctx.store.save('source_errors', errors);
-      }
       this.ctx.dispatch({ type: 'refresh_source', id: source.id });
     };
     const runEdit = () => {
