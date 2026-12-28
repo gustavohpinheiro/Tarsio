@@ -659,6 +659,7 @@ impl Player {
             Ok(()) => {
                 session.entry = mpv.number("playlist/0/id").unwrap_or(0.0) as i64;
                 session.http_error = None;
+                session.probe_error = None;
             }
             Err(message) => {
                 session.active = false;
@@ -851,6 +852,7 @@ impl EventLoop {
             if had_curl && !same {
                 session.entry = -1;
                 session.http_error = None;
+                session.probe_error = None;
                 session.current_url = master.clone();
                 return FinishAction::RetryCrossOrigin {
                     generation,
@@ -867,6 +869,7 @@ impl EventLoop {
             if self.mpv.command(&["loadfile", &master, "replace"]).is_ok() {
                 session.entry = self.mpv.number("playlist/0/id").unwrap_or(0.0) as i64;
                 session.http_error = None;
+                session.probe_error = None;
                 return FinishAction::Continue;
             }
         }
@@ -1296,5 +1299,55 @@ mod tests {
             assert!(!took_engine_early, "window existed where engine became None before retiring was held (helper={use_instance_helper})");
         }
         player.shutdown();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn finish_clears_probe_error_on_cross_origin_fallback() {
+        struct NoopStage;
+        impl Stage for NoopStage {
+            fn video_window(&self) -> Option<isize> { None }
+            fn set_video_visible(&self, _v: bool) {}
+            fn set_video_rect(&self, _x: f64, _y: f64, _w: f64, _h: f64, _c: f64) {}
+            fn set_video_rect_clipped(&self, _s: layout::Rect, _c: layout::Rect, _cw: f64) {}
+            fn run_script(&self, _s: String) {}
+            fn set_awake(&self, _a: bool) {}
+            fn filter_folder(&self) -> PathBuf { PathBuf::new() }
+            fn hls_variant(&self, _u: &str, _a: &str, _l: bool, _c: &AtomicBool) -> HlsProbe { HlsProbe::default() }
+            fn hold_background(&self) {}
+        }
+
+        let vendor = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vendor");
+        let mut opts = options(None);
+        opts.extend([("vo", "null".into()), ("ao", "null".into())]);
+        let mpv = Arc::new(Mpv::open(&mpv::library_candidates(&vendor), &opts).expect("libmpv"));
+        let player = Arc::new(Player::new(Arc::new(NoopStage), vendor));
+        let curl_used = Arc::new(AtomicBool::new(true));
+        let discard = Arc::new(AtomicBool::new(false));
+        let events = EventLoop {
+            mpv: Arc::clone(&mpv),
+            player: Arc::downgrade(&player),
+            stage: Arc::clone(&player.stage),
+            session: Arc::clone(&player.session),
+            engine: Arc::clone(&player.engine),
+            retiring: Arc::clone(&player.retiring),
+            closing: Arc::clone(&player.closing),
+            quit: Arc::clone(&player.quit),
+            discard,
+            curl_used,
+        };
+        let mut session = Session {
+            generation: 1,
+            active: true,
+            live: true,
+            resolved: true,
+            probe_error: Some(403),
+            current_url: "http://edge.invalid/v.m3u8".into(),
+            fallback: Some("http://panel.invalid/m.m3u8".into()),
+            ..Session::default()
+        };
+        let action = events.finish(&mut session, Some("loading failed".into()));
+        assert!(matches!(action, FinishAction::RetryCrossOrigin { .. }));
+        assert_eq!(session.probe_error, None);
     }
 }

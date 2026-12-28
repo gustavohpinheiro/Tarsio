@@ -2280,3 +2280,34 @@ fn single_use_redirect_and_variant_fall_back_on_any_failure_before_picture() {
     let log = lock(&shared);
     assert_eq!(log.concurrent, 1, "opened {} connections across panel+stream: {:?}", log.concurrent, log.paths);
 }
+
+#[test]
+fn fallback_drop_after_variant_probe_403_does_not_keep_old_http_status() {
+    let _turn = alone();
+    let drop_bytes = b"DROP #EXTM3U\n#EXT-X-TARGETDURATION:1\n".to_vec();
+    let server = serve_with(
+        move |path, hit| match path {
+            "/chan.m3u8" if hit == 0 => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvar.m3u8\n".to_vec()),
+            "/chan.m3u8" => Some(drop_bytes.clone()),
+            "/var.m3u8" => Some(b"STATUS 403".to_vec()),
+            _ => None,
+        },
+        false,
+        false,
+    );
+
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/chan.m3u8", server.base), true);
+    assert!(wait_for(&events, |e| e["g"] == 1 && e["t"] == "error"), "{:?}", lock(&events));
+    player.shutdown();
+
+    let paths = lock(&server.log).paths.clone();
+    assert!(paths.iter().filter(|p| *p == "/chan.m3u8").count() >= 2, "{paths:?}");
+    let msg = lock(&events)
+        .iter()
+        .find(|e| e["g"] == 1 && e["t"] == "error")
+        .and_then(|e| e["msg"].as_str())
+        .unwrap_or("")
+        .to_string();
+    assert!(!msg.contains("403") && !msg.contains("HTTP"), "stale probe_error leaked into msg={msg:?}");
+}
