@@ -167,3 +167,60 @@ fn a_guide_started_as_the_video_opens_is_deferred() {
     assert!(events.try_iter().all(|event| !matches!(event, RuntimeEvent::EpgFailed { .. })));
     assert!(server.try_recv().is_err());
 }
+
+#[test]
+fn a_replaced_list_request_does_not_emit_ended_or_clear_busy_for_its_successor() {
+    use std::io::Write;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let (req_tx, req_rx) = mpsc::channel::<u32>();
+    let (release2_tx, release2_rx) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        let mut seq = 0u32;
+        let mut release2 = Some(release2_rx);
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            seq += 1;
+            let n = seq;
+            let tx = req_tx.clone();
+            let r2 = if n == 2 { release2.take() } else { None };
+            thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                if !matches!(stream.read(&mut buf), Ok(k) if k > 0) { return; }
+                let _ = tx.send(n);
+                if let Some(rx) = r2 {
+                    let _ = rx.recv_timeout(Duration::from_secs(10));
+                    let body = "#EXTM3U\n#EXTINF:-1,Canal 1\nhttp://127.0.0.1/1.ts\n";
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                    let _ = stream.flush();
+                } else {
+                    while matches!(stream.read(&mut buf), Ok(k) if k > 0) {}
+                }
+            });
+        }
+    });
+
+    let (_dir, rt, events) = setup(&format!("{base}/list.m3u"));
+    rt.dispatch(Action::RefreshSource("s1".into()));
+    assert_eq!(req_rx.recv_timeout(Duration::from_secs(5)), Ok(1));
+
+    // Replace the in-flight request while #1 has not finished
+    rt.dispatch(Action::RefreshSource("s1".into()));
+    assert_eq!(req_rx.recv_timeout(Duration::from_secs(5)), Ok(2));
+
+    // Let aborted request #1 finish cancelling while request #2 is still held open
+    thread::sleep(Duration::from_millis(120));
+    assert_eq!(rt.busy_sources(), vec!["s1".to_string()], "replaced job #1 must not clear busy while #2 runs");
+    release2_tx.send(()).unwrap();
+    assert!(rt.wait_idle(Duration::from_secs(20)));
+
+    let drained: Vec<_> = events.try_iter().collect();
+    assert!(
+        !drained.iter().any(|e| matches!(e, RuntimeEvent::SourceRefreshEnded { source_id } if source_id == "s1")),
+        "replaced request #1 emitted SourceRefreshEnded while #2 superseded it: {drained:?}",
+    );
+    assert!(
+        drained.iter().any(|e| matches!(e, RuntimeEvent::SourceRefreshed { source_id, .. } if source_id == "s1")),
+        "expected replacement #2 to succeed: {drained:?}",
+    );
+}
