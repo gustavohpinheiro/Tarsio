@@ -31,8 +31,8 @@ nunca. Antes de abrir HLS en directo, el núcleo lee la lista secuencialmente �
 variante, lee también la variante elegida — cerrando cada conexión y siguiendo redirecciones; entrega a mpv la dirección
 final (conservando la original como respaldo único ante cualquier fallo antes del primer cuadro, abierta directamente sin
 volver a leerla) y activa libcurl solo si segmentos, claves y mapa de inicialización comparten esquema, host y puerto con
-esa dirección final. Las variantes y listas con distinto origen o ilegibles — así como las maestras abiertas sin variante elegida
-(subtítulos, cámaras, variables o audio solo en pista aparte) — siguen en HTTP de FFmpeg para que servidores normales
+esa dirección final. Las variantes y listas con distinto origen o ilegibles — así como las maestras abiertas sin
+variante elegida (subtítulos, cámaras, variables o audio solo en pista aparte) — siguen en HTTP de FFmpeg para que servidores normales
 cierren cada lista antes de los segmentos. Para películas y series solo se predescarga la maestra (sin sondear
 variantes aparte). Límites conocidos: películas y series no se predescargan como medio directo (para no contar dos
 accesos en el panel), por lo que una película redirigida a otro host/puerto mantiene ambas conexiones; del mismo modo,
@@ -40,8 +40,9 @@ un segmento HLS que redirija por sí solo a otro host/puerto abre una segunda co
 descargan un segmento cada vez. La lista maestra HLS elige la calidad de mayor ancho de banda que cabe en la pantalla,
 con códec admitido y el audio dentro. En caso de duda (pistas de subtítulos o de cámara, variables) la app abre la
 propia maestra: en servidores normales que respetan `Connection: close`, las listas y subtítulos secuenciales se cierran
-antes del siguiente pedido (una conexión); en servidores que ignoran `Connection: close` o cuando el audio solo existe en
-una pista aparte hacen falta dos, como en cualquier reproductor.
+antes del siguiente pedido (una conexión); en servidores que ignoran `Connection: close`, en servidores lentos que
+siguen enviando video cuando se piden los subtítulos o cuando el audio solo existe en una pista aparte hacen falta
+dos, como en cualquier reproductor.
 
 Todavía no hay: grabación (oculta), Chromecast, búsqueda por voz.
 
