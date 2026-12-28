@@ -236,10 +236,19 @@ fn emit(stage: &dyn Stage, generation: u64, mut event: Value) {
     ));
 }
 
-/// `HTTP error 403 Forbidden` in an mpv log line; the line itself may hold a URL and is never kept.
+/// `HTTP error 403 Forbidden` or FFmpeg's `Server returned 401 Unauthorized` in an mpv log line;
+/// the line itself may hold a URL and is never kept.
 pub fn http_status(log: &str) -> Option<u32> {
-    let rest = &log[log.find("HTTP error ")? + 11..];
-    rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+    for prefix in ["HTTP error ", "Server returned "] {
+        let Some(pos) = log.find(prefix) else { continue };
+        let rest = &log[pos + prefix.len()..];
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        let next_is_letter = rest[digits.len()..].chars().next().is_some_and(|c| c.is_ascii_alphabetic());
+        if digits.len() == 3 && !next_is_letter {
+            return digits.parse().ok();
+        }
+    }
+    None
 }
 
 /// The `TrackInfo` list of the page from the mpv `track-list` property.
@@ -1096,6 +1105,11 @@ mod tests {
     #[test]
     fn reads_the_http_status_of_a_log_line() {
         assert_eq!(http_status("http: HTTP error 403 Forbidden"), Some(403));
+        assert_eq!(
+            http_status("hls: parse_playlist error Server returned 401 Unauthorized (authorization failed)"),
+            Some(401)
+        );
+        assert_eq!(http_status("Server returned 4XX Client Error"), None);
         assert_eq!(http_status("Failed to open."), None);
     }
 
