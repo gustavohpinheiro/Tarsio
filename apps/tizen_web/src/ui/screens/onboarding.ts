@@ -38,10 +38,11 @@ export class OnboardingScreen implements Screen {
   private readonly empty: boolean;
   private finished = false;
   private loading = false;
+  private loadingId: string | null = null;
   private leftLoading = false;
   private fromFailure = false;
   private failed: { id: string; error: string } | null = null;
-  private dismissedError: string | null = null;
+  private dismissedErrors = new Map<string, string>();
   private phoneClosed = false;
 
   constructor(
@@ -65,15 +66,30 @@ export class OnboardingScreen implements Screen {
     if (this.finished || snap.onboarding.step === 'language') return false;
     const fetched = this.ctx.store?.load<Record<string, number>>('fetched', {}) ?? {};
     const errors = this.ctx.store?.load<Record<string, string>>('source_errors', {}) ?? {};
-    const failedSrc = snap.sources?.find(s => typeof errors[s.id] === 'string' && errors[s.id].length > 0);
+    for (const [id, err] of this.dismissedErrors) {
+      if (errors[id] !== err) this.dismissedErrors.delete(id);
+    }
+    const sources = snap.sources ?? [];
+    const enabled = sources.filter(s => isListEnabled(this.ctx.core.raw, s.id));
+    let target: { id: string } | undefined;
+    let targetErr = '';
+    for (let i = enabled.length - 1; i >= 0; i--) {
+      const s = enabled[i];
+      const err = typeof errors[s.id] === 'string' && errors[s.id].length > 0 ? errors[s.id] : '';
+      if (err && this.dismissedErrors.get(s.id) === err) continue;
+      target = s;
+      targetErr = err;
+      break;
+    }
     if (!this.empty && !this.fromFailure) {
-      if (!failedSrc || snap.sources?.some(s => (fetched[s.id] ?? 0) > 0)) return false;
+      if (!target || !targetErr || enabled.some(s => (fetched[s.id] ?? 0) > 0)) return false;
       this.fromFailure = true;
     }
-    if (!snap.sources?.length) {
+    if (!sources.length) {
       this.loading = false;
+      this.loadingId = null;
       this.failed = null;
-      this.dismissedError = null;
+      this.dismissedErrors.clear();
       return false;
     }
     // a lista chegou pelo celular com o formulário de digitação aberto: ele não tem mais o que fazer
@@ -81,33 +97,38 @@ export class OnboardingScreen implements Screen {
       this.phoneClosed = true;
       this.ctx.modal?.closeAll();
     }
-    const succeeded = snap.sources.some(s => (fetched[s.id] ?? 0) > 0);
+    const succeeded = enabled.some(s => (fetched[s.id] ?? 0) > 0);
     if (succeeded) {
       this.failed = null;
       this.loading = false;
+      this.loadingId = null;
       this.finished = true;
       // confirma só depois da primeira carga concluir; seguir leva à Início
       setTimeout(() => this.ctx.dispatch({ type: 'onboarding_skip' }), CONFIRM_MS);
-    } else if (failedSrc) {
-      const err = errors[failedSrc.id];
-      const key = `${failedSrc.id}:${err}`;
-      if (this.dismissedError !== key) {
-        if (!this.failed || this.failed.id !== failedSrc.id || this.failed.error !== err) this.idx = 0;
-        this.failed = { id: failedSrc.id, error: err };
-      }
+    } else if (target && targetErr) {
+      if (!this.failed || this.failed.id !== target.id || this.failed.error !== targetErr) this.idx = 0;
+      this.failed = { id: target.id, error: targetErr };
       this.loading = false;
+      this.loadingId = null;
     } else if (!this.leftLoading) {
-      if (snap.sources.every(s => !isListEnabled(this.ctx.core.raw, s.id))) {
+      if (enabled.length === 0) {
         this.leaveLoading();
         return true;
       }
-      if (snap.sources.some(s => isListEnabled(this.ctx.core.raw, s.id) && this.coreIdleFor(s.id) && this.sourceHasContent(s.id))) {
+      if (!target) {
+        this.failed = null;
+        this.loading = false;
+        this.loadingId = null;
+        return false;
+      }
+      if (this.coreIdleFor(target.id) && this.sourceHasContent(target.id)) {
         this.leaveLoading();
         return true;
       }
       this.failed = null;
-      if (!this.loading) this.idx = 0;
+      if (!this.loading || this.loadingId !== target.id) this.idx = 0;
       this.loading = true;
+      this.loadingId = target.id;
     }
     return false;
   }
@@ -151,9 +172,10 @@ export class OnboardingScreen implements Screen {
         this.ctx.store.save('source_errors', errors);
       }
     }
-    this.dismissedError = null;
+    this.dismissedErrors.delete(id);
     this.failed = null;
     this.loading = true;
+    this.loadingId = id;
     this.idx = 0;
     this.draw();
     this.ctx.dispatch({ type: 'refresh_source', id });
@@ -163,20 +185,23 @@ export class OnboardingScreen implements Screen {
     if (this.leftLoading) return;
     this.leftLoading = true;
     this.loading = false;
+    this.loadingId = null;
     this.ctx.dispatch({ type: 'onboarding_skip' });
   }
 
   /** Sai da tela de carregamento quando a carga termina sem sucesso nem erro (cancelada, adiada ou desligada). */
   onLoadIdle(sourceId?: string): void {
     if (!this.loading) return;
+    if (sourceId && this.loadingId && this.loadingId !== sourceId) return;
     const sources = this.ctx.snap().sources ?? [];
     if (!sourceId || sources.some(s => s.id === sourceId)) this.leaveLoading();
   }
 
   private leaveFailure(): void {
     if (!this.failed) return;
-    this.dismissedError = `${this.failed.id}:${this.failed.error}`;
+    this.dismissedErrors.set(this.failed.id, this.failed.error);
     this.failed = null;
+    this.loadingId = null;
     this.idx = 0;
     if (this.ctx.snap().onboarding.step !== 'welcome') this.ctx.dispatch({ type: 'onboarding_back' });
     this.draw();

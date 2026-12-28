@@ -304,6 +304,116 @@ describe('primeira abertura', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it.each(['web', 'android', 'desktop'] as const)(
+    'após Voltar na tela de falha, segunda lista mostra carregamento, depois sucesso ou segunda falha com motivo próprio (%s)',
+    async (shell) => {
+      vi.useFakeTimers();
+      try {
+        const { App, thinSourcePhase } = await import('../src/ui/app');
+        const { resolveSourceErrorMessage } = await import('../src/ui/strings');
+        const { OnboardingScreen } = await import('../src/ui/screens/onboarding');
+        const diagMap: Record<string, string> = {
+          auth: 'auth',
+          'wrong password': 'auth',
+          removed: 'removed',
+          '404 not found': 'removed',
+        };
+        const runScenario = (outcome: 'success' | 'second_failure') => {
+          const state = { step: 'welcome', sources: [] as { id: string; name: string }[] };
+          const storeData = new Map<string, unknown>();
+          const store = {
+            load: <T,>(k: string, fb: T): T => (storeData.has(k) ? (storeData.get(k) as T) : fb),
+            save: (k: string, v: unknown) => { storeData.set(k, v); return true; },
+          };
+          const dispatch = vi.fn();
+          const app = Object.create(App.prototype) as any;
+          let loading = false;
+          app.store = store;
+          app.core = {
+            snapshot: () => ({ onboarding: { step: state.step, title: 'T', body: '', last: false }, sources: state.sources, counts: { live: 0, vod: 0, series: 0 } }),
+            raw: {
+              t: (k: string) => k,
+              diagnostic_key: (raw: string) => (raw.includes('wrong password') || raw.includes('"auth"') || raw === 'auth' ? 'auth' : raw.includes('404') || raw === 'removed' ? 'removed' : diagMap[raw] ?? 'unknown'),
+              sanitize_source_error: (s: string) => s,
+              source_enabled: () => true,
+              profiles: () => JSON.stringify({ active: 'p', profiles: [{ id: 'p', child: false }] }),
+            },
+          };
+          app.backgroundStages = { begin() {}, end() {} };
+          app.stagePercent = { next: () => undefined, end() {} };
+          app.altOffers = { failed: () => false, ok() {} };
+          app.toast = vi.fn();
+          app.persistUser = vi.fn();
+          app.nowSec = () => 1000;
+          app.exec = { isLoading: () => loading };
+          app.followNativeIds = () => {};
+          app.reconcileAltServers = () => {};
+          app.epg = { maintainNative() {}, rematch: async () => {} };
+
+          const onb = new OnboardingScreen(
+            Object.assign(app, { snap: () => app.core.snapshot(), dispatch, modal: { closeAll() {} } }) as unknown as Ctx,
+            vi.fn(),
+          );
+          app.screen = onb;
+          app.refresh = () => onb.refresh();
+
+          const emit = (phase: 'download' | 'done' | 'error', id: string, message = '', code = '') => {
+            if (shell === 'web') {
+              loading = phase === 'download';
+              app.onStatus({ phase, sourceId: id, message });
+              onb.refresh();
+              return;
+            }
+            const d = message ? app.core.raw.diagnostic_key(message) : null;
+            const errText = d && d !== 'unknown' ? message : (code || message || '');
+            const p = thinSourcePhase(phase);
+            app.onStatus({ phase: p, sourceId: id, message: errText });
+            if (p === 'download' || p === 'idle') app.refresh();
+            // Android e Desktop disparam __tnThinChanged em seguida
+            app.refresh();
+          };
+
+          const texts = () => (onb.el as unknown as Node_).all().map(n => n.textContent);
+          const authMsg = resolveSourceErrorMessage(app.core.raw, 'auth', 'first.import_failed_hint');
+          const removedMsg = resolveSourceErrorMessage(app.core.raw, 'removed', 'first.import_failed_hint');
+
+          // 1. Primeira lista falha por senha errada
+          state.sources = [{ id: 's1', name: 'Lista 1' }];
+          emit('download', 's1');
+          emit('error', 's1', 'wrong password', 'auth');
+          expect(texts()).toContain('Não foi possível carregar a lista.');
+          expect(texts()).toContain(authMsg);
+
+          // 2. Voltar na tela de falha
+          expect(onb.onKey('back')).toBe(true);
+          expect(texts()).not.toContain('Não foi possível carregar a lista.');
+
+          // 3. Adiciona segunda lista e entra em carregamento
+          state.sources = [{ id: 's1', name: 'Lista 1' }, { id: 's2', name: 'Lista 2' }];
+          emit('download', 's2');
+          expect(texts()).toContain('Carregando o conteúdo…');
+          expect(texts()).not.toContain('Não foi possível carregar a lista.');
+
+          // 4. Sucesso ou segunda falha com motivo próprio
+          if (outcome === 'success') {
+            emit('done', 's2');
+            expect(texts()).toContain('Lista cadastrada.');
+            vi.advanceTimersByTime(2500);
+            expect(dispatch).toHaveBeenCalledWith({ type: 'onboarding_skip' });
+          } else {
+            emit('error', 's2', '404 not found', 'removed');
+            expect(texts()).toContain('Não foi possível carregar a lista.');
+            expect(texts()).toContain(removedMsg);
+            expect(texts()).not.toContain(authMsg);
+          }
+        };
+
+        runScenario('success');
+        runScenario('second_failure');
+      } finally { vi.useRealTimers(); }
+    },
+  );
+
   it('__tnThinSourceStatus com idle encerra aviso de download sem erro', async () => {
     const { App } = await import('../src/ui/app');
     const app = Object.create(App.prototype) as any;
