@@ -390,6 +390,12 @@
     <string name="source_health_disabled">Off</string>
     <string name="source_never_refreshed">Not synced yet</string>
     <string name="source_kind_m3u_file">M3U (file)</string>
+    <string name="playlist_picker_unavailable">This device has no file picker.</string>
+    <string name="playlist_file_too_large">The playlist file exceeds the %1$d MiB limit.</string>
+    <string name="playlist_import_failed">Could not import the file. Choose a valid M3U or M3U8 playlist.</string>
+    <string name="playlist_access_denied">Unlock an adult profile to import a playlist.</string>
+    <string name="playlist_importing">Importing playlist…</string>
+    <string name="playlist_imported">Playlist imported.</string>
 
     <string name="runtime_hm" formatted="true">%1$dh %2$dm</string>
     <string name="runtime_h" formatted="true">%1$dh</string>

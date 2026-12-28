@@ -74,6 +74,25 @@ fn engine(dir: &std::path::Path) -> Arc<Engine> {
 }
 
 #[test]
+fn local_playlist_path_import_keeps_an_owned_copy_and_rejects_invalid_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let staged = dir.path().join("selected.m3u");
+    let path = staged.to_string_lossy().into_owned();
+    std::fs::write(&staged, "#EXTM3U\n#EXTINF:-1,Missing stream\n").unwrap();
+    assert!(e.add_source_m3u_path("Selected playlist".into(), path.clone()).is_err());
+    assert!(e.snapshot().sources.is_empty());
+    assert_eq!(std::fs::read_dir(dir.path().join("lists")).unwrap().count(), 0);
+
+    let content = "#EXTM3U\n#EXTINF:-1,Sample\nhttps://example.invalid/sample.ts\n";
+    std::fs::write(&staged, content).unwrap();
+    let id = e.add_source_m3u_path("Selected playlist".into(), path).unwrap();
+    std::fs::remove_file(staged).unwrap();
+    assert_eq!(std::fs::read_to_string(dir.path().join("lists").join(format!("{id}.m3u"))).unwrap(), content);
+    assert!(e.snapshot().sources.iter().any(|source| source.id == id));
+}
+
+#[test]
 fn sessao_anonima_nao_grava_progresso_e_reinicia_desligada() {
     let dir = tempfile::tempdir().unwrap();
     let e = engine(dir.path());

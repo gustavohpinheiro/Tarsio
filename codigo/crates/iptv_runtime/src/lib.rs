@@ -891,12 +891,20 @@ impl Runtime {
 
     /// Importa uma lista M3U a partir de bytes (arquivo escolhido pelo usuário).
     pub fn import_m3u_bytes(&self, source: &Source, bytes: &[u8]) -> Result<RefreshStats> {
+        self.import_m3u_reader(source, bytes)
+    }
+
+    /// Imports a local playlist without buffering the input in memory.
+    pub fn import_m3u_reader(&self, source: &Source, reader: impl std::io::Read) -> Result<RefreshStats> {
         self.inner.flush_persist();
         let profile = self.snapshot().profile.id.parse().unwrap_or(1);
         if lock(&self.inner.reader).child_policy(profile).map_or(true, |p| p.child) {
             return Err(iptv_store::StoreError::Locked.into());
         }
-        let fetched = sync::from_m3u_bytes(source, bytes);
+        let base = url::Url::parse(&source.url).ok();
+        let parsed = iptv_core::m3u::parse_catalog_reader(reader, base.as_ref(), &source.id)
+            .map_err(|e| RuntimeError::Io(e.to_string()))?;
+        let fetched = sync::from_parsed_catalog(source, parsed);
         self.inner.store_fetched(source, fetched, &Arc::new(AtomicBool::new(false)))
     }
 

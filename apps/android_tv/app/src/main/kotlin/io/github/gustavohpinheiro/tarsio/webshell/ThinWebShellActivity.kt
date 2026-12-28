@@ -4,10 +4,16 @@
 package io.github.gustavohpinheiro.tarsio.webshell
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
 import android.webkit.WebView
+import android.widget.Toast
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import io.github.gustavohpinheiro.tarsio.R
 import io.github.gustavohpinheiro.tarsio.TarsioApp
 import io.github.gustavohpinheiro.tarsio.cast.CastBridge
 import io.github.gustavohpinheiro.tarsio.cast.CastGateway
@@ -18,6 +24,8 @@ import io.github.gustavohpinheiro.tarsio.cast.UnavailableCastGateway
 import io.github.gustavohpinheiro.tarsio.home.HomePublisher
 import io.github.gustavohpinheiro.tarsio.home.HomeResolveResult
 import io.github.gustavohpinheiro.tarsio.home.parseHomeUrl
+import java.util.Locale
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.iptv_ffi.AccessListener
@@ -36,10 +44,60 @@ class ThinWebShellActivity : WebShellActivity() {
     private var cast: CastGateway? = null
     private val pendingHomeUri = PendingHomeLink()
     private var homeEngine: Engine? = null
+    private var playlistPicker = PlaylistPicker()
+    private val playlistImporter get() = (application as TarsioApp).playlistImporter
+    private var catalogPageReady = false
+    private val playlistDocument = registerForActivityResult(PlaylistDocument()) { uri ->
+        val profile = playlistPicker.complete(uri != null)
+        if (uri != null && profile != null && playlistImporter.start(uri, profile)) {
+            showPlaylistMessage(R.string.playlist_importing)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        playlistPicker = PlaylistPicker(savedInstanceState?.getLong(PLAYLIST_PROFILE, -1)?.takeIf { it >= 0 })
         if (savedInstanceState == null) captureHomeUri(intent)
         super.onCreate(savedInstanceState)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                playlistImporter.status.collect { deliverPlaylistResult() }
+            }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        playlistPicker.pendingProfile?.let { outState.putLong(PLAYLIST_PROFILE, it) }
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun openPlaylist(engine: Engine) {
+        if (!isTrusted() || isFinishing || isDestroyed) return
+        deliverPlaylistResult()
+        val message = playlistPicker.open(playlistImporter.status.value, { activePlaylistProfile(engine) }) {
+            playlistDocument.launch(Unit)
+        }
+        if (message != null) showPlaylistMessage(message)
+    }
+
+    private fun deliverPlaylistResult() {
+        if (!isTrusted() || isFinishing || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+        if (playlistImporter.status.value == PlaylistImportStatus.IMPORTED && !catalogPageReady) return
+        val result = playlistImporter.takeResult() ?: return
+        if (result == PlaylistImportStatus.TOO_LARGE) showPlaylistMessage(R.string.playlist_file_too_large, MAX_PLAYLIST_MIB)
+        else result.message?.let { showPlaylistMessage(it) }
+        if (result == PlaylistImportStatus.IMPORTED) {
+            runInPage("window.__tnThinChanged&&window.__tnThinChanged()")
+            HomePublisher.refreshAsync(application as TarsioApp, explicit = true)
+        }
+    }
+
+    private fun showPlaylistMessage(message: Int, vararg args: Any) {
+        val language = homeEngine?.snapshot()?.language
+        val localized = if (language.isNullOrBlank()) this else createConfigurationContext(
+            Configuration(resources.configuration).apply { setLocale(Locale.forLanguageTag(language)) },
+        )
+        val duration = if (message == R.string.playlist_importing) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
+        Toast.makeText(applicationContext, localized.getString(message, *args), duration).show()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -89,13 +147,20 @@ class ThinWebShellActivity : WebShellActivity() {
         app.ensureHomePublisher()
         ThinDebugHooks.apply(this, engine, intent)
         homeEngine = engine
+        web.addJavascriptInterface(PlaylistDocumentBridge(::isTrusted) { runOnUiThread { openPlaylist(engine) } }, "TarsioPlaylist")
         pendingHomeUri.profileChanged(homeProfile(engine))
         web.addJavascriptInterface(
             ThinCoreBridge(
                 engine = engine,
                 trusted = ::isTrusted,
                 deviceProfile = { DeviceProfile.descriptor(this) },
-                onMark = { runOnUiThread { scheduleIdleTrim() } },
+                onMark = { mark -> runOnUiThread {
+                    scheduleIdleTrim()
+                    if (mark == """["catalog_ready"]""") {
+                        catalogPageReady = true
+                        deliverPlaylistResult()
+                    }
+                } },
                 onHomeDirty = { HomePublisher.refreshAsync(app, explicit = true) },
                 homeHandler = { method, argsJson -> handleHomeBridge(engine, method, argsJson) },
             ),
@@ -220,6 +285,7 @@ class ThinWebShellActivity : WebShellActivity() {
     }
 
     private companion object {
+        const val PLAYLIST_PROFILE = "playlist_profile"
         const val LISTENER_KEY = "web-fino"
         const val CAST_ACCESS_KEY = "web-fino-cast"
         const val THIN_ACCESS_KEY = "web-fino-access"

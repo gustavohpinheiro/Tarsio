@@ -424,25 +424,48 @@ impl Engine {
             .unwrap_or_default()
     }
 
-    /// Guarda o arquivo da lista no diretório do app e importa na hora.
-    fn import_m3u_file(&self, mut source: Source, bytes: &[u8]) -> Res<()> {
+    /// Stages a local playlist beside its final copy and imports it immediately.
+    fn import_m3u_file(&self, mut source: Source, mut reader: impl std::io::Read) -> Res<()> {
+        use std::fs::File;
+        use std::io::{BufReader, copy};
+
         let dir = self.data_dir.join("lists");
         std::fs::create_dir_all(&dir).map_err(|e| FfiError::Store { detail: e.to_string() })?;
         let path = dir.join(format!("{}.m3u", source.id));
-        // ao lado até ser aceita: um arquivo inválido não troca a cópia de uma lista boa
         let incoming = path.with_extension("m3u.new");
-        std::fs::write(&incoming, bytes).map_err(|e| FfiError::Store { detail: e.to_string() })?;
         source.url = path.to_string_lossy().into_owned();
-        let _ = self.source_restored(&source.id);
-        if let Err(error) = self.rt.import_m3u_bytes(&source, bytes) {
+        let store_err = |e: std::io::Error| FfiError::Store { detail: e.to_string() };
+        let result = (|| -> Res<()> {
+            copy(&mut reader, &mut File::create(&incoming).map_err(store_err)?).map_err(store_err)?;
+            let staged = BufReader::new(File::open(&incoming).map_err(store_err)?);
+            let _ = self.source_restored(&source.id);
+            self.rt.import_m3u_reader(&source, staged)?;
+            std::fs::rename(&incoming, &path).map_err(store_err)
+        })();
+        if result.is_err() {
             let _ = std::fs::remove_file(&incoming);
-            return Err(error.into());
         }
-        std::fs::rename(&incoming, &path).map_err(|e| FfiError::Store { detail: e.to_string() })?;
+        result?;
         self.rt.reload_sources()?;
         self.after_source_added();
         self.ensure_versions_bg();
         Ok(())
+    }
+
+    fn add_local_m3u(&self, name: String, reader: impl std::io::Read) -> Res<String> {
+        let id = iptv_core::m3u::stable_id(&format!("bytes:{name}:{}", unix_now()));
+        let source = Source {
+            id: id.clone(),
+            name: name_or(name, "Lista M3U"),
+            kind: SourceKind::M3uFile,
+            url: String::new(),
+            username: None,
+            secret_ref: None,
+            user_agent: None,
+            refresh_hours: None,
+        };
+        self.import_m3u_file(source, reader)?;
+        Ok(id)
     }
 
     fn register_source(&self, source: Source) -> String {
@@ -866,19 +889,15 @@ impl Engine {
     /// Fonte M3U a partir de bytes (arquivo escolhido pelo usuário). Importa na hora.
     pub fn add_source_m3u_bytes(&self, name: String, bytes: Vec<u8>) -> Res<String> {
         self.require_adult()?;
-        let id = iptv_core::m3u::stable_id(&format!("bytes:{name}:{}", unix_now()));
-        let source = Source {
-            id: id.clone(),
-            name: name_or(name, "Lista M3U"),
-            kind: SourceKind::M3uFile,
-            url: String::new(),
-            username: None,
-            secret_ref: None,
-            user_agent: None,
-            refresh_hours: None,
-        };
-        self.import_m3u_file(source, &bytes)?;
-        Ok(id)
+        self.add_local_m3u(name, bytes.as_slice())
+    }
+
+    /// Imports an app-staged playlist through the native streaming parser.
+    pub fn add_source_m3u_path(&self, name: String, path: String) -> Res<String> {
+        self.require_sensitive()?;
+        self.require_adult()?;
+        let file = std::fs::File::open(path).map_err(|e| FfiError::Store { detail: e.to_string() })?;
+        self.add_local_m3u(name, file)
     }
 
     /// Fonte Xtream: a senha vai direto para o cofre (nunca para o banco).

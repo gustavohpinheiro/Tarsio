@@ -390,6 +390,12 @@
     <string name="source_health_disabled">Desactivada</string>
     <string name="source_never_refreshed">Aún sin sincronizar</string>
     <string name="source_kind_m3u_file">M3U (archivo)</string>
+    <string name="playlist_picker_unavailable">Este dispositivo no tiene un selector de archivos.</string>
+    <string name="playlist_file_too_large">El archivo de la lista supera el límite de %1$d MiB.</string>
+    <string name="playlist_import_failed">No se pudo importar el archivo. Elige una lista M3U o M3U8 válida.</string>
+    <string name="playlist_access_denied">Desbloquea un perfil adulto para importar una lista.</string>
+    <string name="playlist_importing">Importando lista…</string>
+    <string name="playlist_imported">Lista importada.</string>
 
     <string name="runtime_hm" formatted="true">%1$d h %2$d min</string>
     <string name="runtime_h" formatted="true">%1$d h</string>

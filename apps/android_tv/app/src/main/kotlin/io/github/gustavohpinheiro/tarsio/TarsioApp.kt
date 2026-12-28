@@ -16,6 +16,11 @@ import io.github.gustavohpinheiro.tarsio.core.PrefKeys
 import io.github.gustavohpinheiro.tarsio.core.TvCore
 import io.github.gustavohpinheiro.tarsio.net.HttpClients
 import io.github.gustavohpinheiro.tarsio.player.PlaybackController
+import io.github.gustavohpinheiro.tarsio.webshell.PlaylistImporter
+import io.github.gustavohpinheiro.tarsio.webshell.importPlaylistDocument
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import uniffi.iptv_ffi.Engine
 
 /** Application: cria o núcleo Rust, o cliente HTTP e o reprodutor uma única vez. */
@@ -38,6 +43,12 @@ class TarsioApp : Application(), ImageLoaderFactory {
         )
     }
     fun engine(): Engine = nativeEngine
+
+    internal val playlistImporter by lazy {
+        PlaylistImporter(CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)) { uri, profile ->
+            importPlaylistDocument(this, nativeEngine, uri, profile)
+        }
+    }
 
     /**
      * O núcleo só tem UM ouvinte. O multiplexador deixa o app Compose (`EngineCore`) e o casco web fino coexistirem:
