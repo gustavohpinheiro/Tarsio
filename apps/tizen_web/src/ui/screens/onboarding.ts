@@ -40,7 +40,6 @@ export class OnboardingScreen implements Screen {
   private loading = false;
   private loadingId: string | null = null;
   private leftLoading = false;
-  private fromFailure = false;
   private failed: { id: string; error: string } | null = null;
   private dismissedErrors = new Map<string, string>();
   private phoneClosed = false;
@@ -81,10 +80,7 @@ export class OnboardingScreen implements Screen {
       targetErr = err;
       break;
     }
-    if (!this.empty && !this.fromFailure) {
-      if (!target || !targetErr || enabled.some(s => (fetched[s.id] ?? 0) > 0)) return false;
-      this.fromFailure = true;
-    }
+    if (!this.empty) return false;
     if (!sources.length) {
       this.loading = false;
       this.loadingId = null;
@@ -263,7 +259,7 @@ export class OnboardingScreen implements Screen {
   private firstRun(): boolean {
     if (this.finished || this.loading || this.failed) return true;
     const step = this.ctx.snap().onboarding.step;
-    return (this.empty || this.fromFailure) && (step === 'welcome' || step === 'addsource');
+    return this.empty && (step === 'welcome' || step === 'addsource');
   }
 
   private actions(): Action[] {

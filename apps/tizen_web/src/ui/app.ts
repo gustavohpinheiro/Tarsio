@@ -1322,6 +1322,28 @@ export class App implements Ctx {
     this.refresh();
   }
 
+  editSource(id: string): void {
+    if (!this.core.raw.sensitive_allowed()) {
+      let child = false;
+      try {
+        const st = JSON.parse(this.core.raw.profiles()) as { active: string; profiles: { id: string; child?: boolean }[] };
+        child = !!st.profiles.find(p => p.id === st.active)?.child;
+      } catch {
+        child = false;
+      }
+      if (child) {
+        this.toast(tr('profile.child_pin_required'));
+        return;
+      }
+      this.modal.pin(tr('set.pin_unlock'), (pin) => {
+        if (!this.unlockPin(pin)) return tr('set.pin_wrong');
+        window.setTimeout(() => new SettingsScreen(this).editSource(id), 0);
+      }, 4, 8);
+      return;
+    }
+    new SettingsScreen(this).editSource(id);
+  }
+
   private settingsSection?: string;
 
   go(route: Route, section?: string): void {
@@ -2385,7 +2407,7 @@ export class App implements Ctx {
     if (resumed) s = resumed.screen;
     else switch (key) {
       case 'onboarding':
-        s = new OnboardingScreen(this, () => this.chooseSourceType(), () => new SettingsScreen(this).openAccountSignIn(), (id) => new SettingsScreen(this).editSource(id));
+        s = new OnboardingScreen(this, () => this.chooseSourceType(), () => new SettingsScreen(this).openAccountSignIn(), (id) => this.editSource(id));
         break;
       case 'live':
         s = new LiveScreen(this);

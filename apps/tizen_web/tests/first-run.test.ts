@@ -452,16 +452,6 @@ describe('primeira abertura', () => {
     expect(thinSourcePhase('download')).toBe('download');
   });
 
-  it('após reiniciar com a primeira carga ainda falhada mostra tela de erro com motivo e ações', () => {
-    const t = setup({ sources: 1, sourceErrors: { s1: 'removed' } });
-    const texts = t.root.all().map(n => n.textContent);
-    expect(texts).toContain('Não foi possível carregar a lista.');
-    expect(texts).toContain('O conteúdo não foi encontrado no provedor. Atualize a lista ou consulte-o. O Tarsio é apenas o reprodutor.');
-    expect(t.buttons().map(b => b.textContent)).toEqual(['Tentar de novo', 'Editar lista', 'onboarding.skip']);
-    expect(t.screen.onKey('back')).toBe(true);
-    expect(t.buttons().map(b => b.textContent)).toContain('Digitar na TV');
-  });
-
   it('com o QR aberto o foco fica em fechá-lo, e quem desiste não deixa a sala aberta', async () => {
     const t = setup();
     t.screen.onKey('ok');

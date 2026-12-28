@@ -65,6 +65,8 @@ export interface Ctx {
   playCatchup(channelId: string, url: string): void;
   /** Toca um item (filme/episódio/canal) pelo núcleo. `choice` evita a pergunta "Continuar / Do início". */
   playItem(id: string, choice?: 'resume' | 'start'): void;
+  /** Abre a edição de uma fonte (respeitando PIN e perfil ativo). */
+  editSource?(id: string): void;
   /** Equivale a apertar Voltar (botão "← Voltar" e clique direito). */
   pressBack(): void;
   /** Modo leve ativo (sem posters nas listas, sem sombras/transições). */
