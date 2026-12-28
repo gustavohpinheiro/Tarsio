@@ -223,4 +223,115 @@ fn a_replaced_list_request_does_not_emit_ended_or_clear_busy_for_its_successor()
         drained.iter().any(|e| matches!(e, RuntimeEvent::SourceRefreshed { source_id, .. } if source_id == "s1")),
         "expected replacement #2 to succeed: {drained:?}",
     );
+    assert_eq!(event_notice_counts(&drained, "s1"), (1, 1), "expected 1 start and 1 end: {drained:?}");
+}
+
+fn event_notice_counts(events: &[RuntimeEvent], source_id: &str) -> (usize, usize) {
+    let started = events
+        .iter()
+        .filter(|e| matches!(e, RuntimeEvent::SourceRefreshStarted { source_id: id } if id == source_id))
+        .count();
+    let ended = events
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                RuntimeEvent::SourceRefreshed { source_id: id, .. }
+                    | RuntimeEvent::SourceRefreshFailed { source_id: id, .. }
+                    | RuntimeEvent::SourceRefreshEnded { source_id: id }
+                    if id == source_id
+            )
+        })
+        .count();
+    (started, ended)
+}
+
+#[test]
+fn replacement_cancelled_or_postponed_before_starting_still_ends_the_open_notice_once() {
+    use std::io::Write;
+    use iptv_core::model::Vod;
+    use iptv_store::Catalog;
+
+    let (base, server) = silent_server();
+    // Server that holds IMDb requests open until told to answer 500 (so `wait_idle` exits cleanly after cancel).
+    let imdb_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let imdb_base = format!("http://127.0.0.1:{}", imdb_listener.local_addr().unwrap().port());
+    let (imdb_tx, imdb_reqs) = mpsc::channel::<mpsc::Sender<()>>();
+    thread::spawn(move || {
+        for stream in imdb_listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let tx = imdb_tx.clone();
+            thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                if !matches!(stream.read(&mut buf), Ok(n) if n > 0) { return; }
+                let (rel_tx, rel_rx) = mpsc::channel::<()>();
+                let _ = tx.send(rel_tx);
+                let _ = rel_rx.recv_timeout(Duration::from_secs(10));
+                let _ = write!(stream, "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n");
+                let _ = stream.flush();
+            });
+        }
+    });
+
+    let (_dir, rt, events) = setup(&format!("{base}/list.m3u"));
+
+    // Seed 1 VOD item so imdb_start(false) enters network fetch and stays paused while held by `imdb_listener`.
+    let mut cat = Catalog::default();
+    cat.vod.push(Vod {
+        id: "v1".into(),
+        source_id: "s1".into(),
+        title: "Teste".into(),
+        cover: None,
+        plot: None,
+        year: None,
+        rating: None,
+        duration_secs: None,
+        container: None,
+        category_id: None,
+        url: "http://127.0.0.1/v1.mp4".into(),
+    });
+    rt.write(|st| {
+        st.refresh_source("s1", &cat).unwrap();
+        st.set_setting("imdb.base_url", &imdb_base).unwrap();
+    });
+
+    // 1. Replacement cancelled before starting (`cancel_all`) after #1 already showed a notice.
+    rt.dispatch(Action::RefreshSource("s1".into()));
+    assert_eq!(server.recv_timeout(Duration::from_secs(10)), Ok("request"));
+    rt.imdb_start(false);
+    let rel1 = imdb_reqs.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    // Replacement #2 enters the `while imdb.running` wait before `run_fetch` and supersedes #1.
+    rt.dispatch(Action::RefreshSource("s1".into()));
+    assert_eq!(server.recv_timeout(Duration::from_secs(5)), Ok("closed"));
+    rt.cancel_all();
+    let _ = rel1.send(());
+    assert!(rt.wait_idle(Duration::from_secs(20)));
+    assert!(rt.busy_sources().is_empty());
+    let batch1: Vec<_> = events.try_iter().collect();
+    assert_eq!(
+        event_notice_counts(&batch1, "s1"),
+        (1, 1),
+        "expected exactly one end for the shown notice on cancel_all, got {batch1:?}",
+    );
+
+    // 2. Replacement postponed (`hold_for_playback`) before starting after #1 already showed a notice.
+    rt.dispatch(Action::RefreshSource("s1".into()));
+    assert_eq!(server.recv_timeout(Duration::from_secs(10)), Ok("request"));
+    rt.imdb_start(false);
+    let rel2 = imdb_reqs.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    rt.dispatch(Action::RefreshSource("s1".into()));
+    assert_eq!(server.recv_timeout(Duration::from_secs(5)), Ok("closed"));
+    rt.hold_for_playback(60);
+    rt.cancel("imdb");
+    let _ = rel2.send(());
+    assert!(rt.wait_idle(Duration::from_secs(20)));
+    assert!(rt.busy_sources().is_empty());
+    let batch2: Vec<_> = events.try_iter().collect();
+    assert_eq!(
+        event_notice_counts(&batch2, "s1"),
+        (1, 1),
+        "expected exactly one end for the shown notice on playback hold, got {batch2:?}",
+    );
 }

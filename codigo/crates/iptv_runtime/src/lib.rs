@@ -167,6 +167,8 @@ struct Inner {
     persist_tx: Mutex<Sender<PersistItem>>,
     /// Fontes com atualização em andamento.
     busy: Mutex<BTreeSet<String>>,
+    /// Fontes com aviso de download aberto na página (garante um único fim por aviso).
+    active_notices: Mutex<HashSet<String>>,
     /// Último erro por fonte (limpo quando uma atualização termina bem).
     errors: Mutex<HashMap<String, (String, String)>>,
     /// Trabalho de notas do IMDb.
@@ -247,6 +249,7 @@ impl Runtime {
             listener: Mutex::new(None),
             persist_tx: Mutex::new(tx),
             busy: Mutex::new(BTreeSet::new()),
+            active_notices: Mutex::default(),
             errors: Mutex::new(HashMap::new()),
             imdb: Mutex::new(ratings::ImdbRuntimeState::default()),
             tmdb: Mutex::new(tmdb::TmdbRuntimeState::default()),
@@ -347,13 +350,12 @@ impl Runtime {
             .unwrap_or_default();
         for id in &ids {
             lock(&self.inner.busy).insert(id.clone());
-            self.inner.emit(RuntimeEvent::SourceRefreshStarted {
-                source_id: id.clone(),
-            });
+            self.inner.emit_refresh_started(id);
         }
         let _ = lock(&self.inner.writer).run_pending_upgrades();
         for id in ids {
             lock(&self.inner.busy).remove(&id);
+            lock(&self.inner.active_notices).remove(&id);
             let (channels, vod, series) = {
                 let st = lock(&self.inner.reader);
                 (
@@ -1551,6 +1553,24 @@ impl Inner {
         }
     }
 
+    fn emit_refresh_started(&self, source_id: &str) {
+        let show = lock(&self.active_notices).insert(source_id.to_string());
+        if show {
+            self.emit(RuntimeEvent::SourceRefreshStarted {
+                source_id: source_id.to_string(),
+            });
+        }
+    }
+
+    fn emit_refresh_ended(&self, source_id: &str) {
+        let end = lock(&self.active_notices).remove(source_id);
+        if end {
+            self.emit(RuntimeEvent::SourceRefreshEnded {
+                source_id: source_id.to_string(),
+            });
+        }
+    }
+
     fn job_done_marker(&self) {
         let (m, cv) = &self.running;
         let mut n = lock(m);
@@ -1726,18 +1746,26 @@ impl Inner {
     fn execute(self: &Arc<Self>, fx: Effect) {
         match fx {
             Effect::FetchSource { source } => {
+                let key = format!("fetch:{}", source.id);
                 // lista desligada não atualiza nem fala com o provedor (o catálogo guardado fica intacto)
                 if !lock(&self.reader).source_selection().map_or(true, |p| p.enabled(&source.id)) {
+                    let has_job = lock(&self.jobs).contains_key(&key);
+                    if !has_job {
+                        self.emit_refresh_ended(&source.id);
+                    }
                     return;
                 }
                 let deferred = format!("fetch_deferred:{}", source.id);
                 if self.lists_on_hold() {
                     self.set_deferred(&deferred, true);
+                    let has_job = lock(&self.jobs).contains_key(&key);
+                    if !has_job {
+                        self.emit_refresh_ended(&source.id);
+                    }
                     return;
                 }
                 self.set_deferred(&deferred, false);
                 let me = Arc::clone(self);
-                let key = format!("fetch:{}", source.id);
                 let job_key = key.clone();
                 lock(&self.busy).insert(source.id.clone());
                 self.spawn_job_id(key, move |job_id, cancel| {
@@ -1745,11 +1773,13 @@ impl Inner {
                     if cancel.load(Ordering::Relaxed) {
                         if me.is_current_job(&job_key, job_id) {
                             lock(&me.busy).remove(&source.id);
+                            me.emit_refresh_ended(&source.id);
                         }
                     } else if me.lists_on_hold() {
                         // the video arrived while this job was starting
                         if me.is_current_job(&job_key, job_id) {
                             lock(&me.busy).remove(&source.id);
+                            me.emit_refresh_ended(&source.id);
                         }
                         me.set_deferred(&deferred, true);
                         me.emit(RuntimeEvent::StateChanged);
@@ -1891,9 +1921,7 @@ impl Inner {
     // ------------------------------------------------------------------ fontes
 
     fn run_fetch(self: &Arc<Self>, source: Source, cancel: &Arc<AtomicBool>, job_key: &str, job_id: u64) {
-        self.emit(RuntimeEvent::SourceRefreshStarted {
-            source_id: source.id.clone(),
-        });
+        self.emit_refresh_started(&source.id);
         let result = self.refresh_source(&source, cancel);
         if self.is_current_job(job_key, job_id) {
             lock(&self.busy).remove(&source.id);
@@ -1901,6 +1929,7 @@ impl Inner {
         match result {
             Ok(stats) => {
                 lock(&self.errors).remove(&source.id);
+                lock(&self.active_notices).remove(&source.id);
                 self.emit(RuntimeEvent::SourceRefreshed {
                     source_id: source.id.clone(),
                     channels: stats.channels as u32,
@@ -1915,27 +1944,21 @@ impl Inner {
             }
             Err(RuntimeError::Cancelled) => {
                 if self.is_current_job(job_key, job_id) {
-                    self.emit(RuntimeEvent::SourceRefreshEnded {
-                        source_id: source.id.clone(),
-                    });
+                    self.emit_refresh_ended(&source.id);
                     self.emit(RuntimeEvent::StateChanged);
                 }
             }
             // o corte pela reprodução chega como erro de rede: não é falha da lista
             Err(_) if cancel.load(Ordering::Relaxed) => {
                 if self.is_current_job(job_key, job_id) {
-                    self.emit(RuntimeEvent::SourceRefreshEnded {
-                        source_id: source.id.clone(),
-                    });
+                    self.emit_refresh_ended(&source.id);
                     self.emit(RuntimeEvent::StateChanged);
                 }
             }
             Err(_) if self.lists_on_hold() => {
                 if self.is_current_job(job_key, job_id) {
                     self.set_deferred(&format!("fetch_deferred:{}", source.id), true);
-                    self.emit(RuntimeEvent::SourceRefreshEnded {
-                        source_id: source.id.clone(),
-                    });
+                    self.emit_refresh_ended(&source.id);
                     self.emit(RuntimeEvent::StateChanged);
                 }
             }
@@ -1943,6 +1966,7 @@ impl Inner {
                 if !self.is_current_job(job_key, job_id) {
                     return;
                 }
+                lock(&self.active_notices).remove(&source.id);
                 let message = e.user_message();
                 let code = e.diagnostic_code().to_string();
                 lock(&self.errors).insert(source.id.clone(), (message.clone(), code.clone()));
