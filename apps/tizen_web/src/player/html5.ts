@@ -148,6 +148,7 @@ export class Html5Adapter implements PlayerAdapter {
       for (let i = 0; i < v.textTracks.length; i++) attach(v.textTracks[i]);
       v.textTracks.addEventListener?.('addtrack', (event) => { if (event.track) attach(event.track); });
     }
+    v.addEventListener('loadeddata', () => this.ev.emit('firstFrame'));
     v.addEventListener('playing', () => { this.chain?.resume(); if (!this.started) { this.started = true; this.bufferTargetSec = this.resumeSec; } this.setState('playing'); });
     v.addEventListener('pause', () => {
       if (!v.ended) this.setState('paused');

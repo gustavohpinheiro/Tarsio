@@ -13,7 +13,8 @@ import { allKeys, rowOf } from '../src/ui/strings';
 import { computeWindow, itemRange, moveInGrid, PageCache, scrollForRow } from '../src/ui/virtual';
 import { alignWindow, slotLayout } from '../src/ui/screens/guide';
 import { streamType } from '../src/player/adapter';
-import { computeMetrics, keepForKeyboard, rectMapperFor, toScreenRect, viewportSize } from '../src/ui/layout';
+import { computeMetrics, keepForKeyboard, rectMapperFor, shouldKeepStageForKeyboard, toScreenRect, viewportSize } from '../src/ui/layout';
+import { keepFieldVisible } from '../src/ui/modal';
 import { detectWasmFlavor, FEATURE_PROBES, missingWasmFeatures } from '../src/core/wasmfeatures';
 import { SEARCH_DEBOUNCE_MS, searchKey } from '../src/ui/screens/search';
 import { aboutRows, realignRowFocus } from '../src/ui/screens/settings';
@@ -155,6 +156,42 @@ describe('layout', () => {
     expect(keepForKeyboard(full, { w: 1920, h: 540 }, false)).toBe(false); // sem campo de texto: é redimensionamento de verdade
     expect(keepForKeyboard(full, { w: 1280, h: 540 }, true)).toBe(false); // largura mudou: janela mudou
     expect(keepForKeyboard(null, { w: 1920, h: 540 }, true)).toBe(false); // primeira medida
+  });
+
+  it('no celular (fluid UI) deixa o palco acompanhar o encolhimento do teclado; na TV/palco fixo mantém', () => {
+    const tv = { w: 1920, h: 1080 };
+    const phone = { w: 412, h: 839 };
+    expect(shouldKeepStageForKeyboard(tv, { w: 1920, h: 540 }, true, false, false)).toBe(true);
+    expect(shouldKeepStageForKeyboard(phone, { w: 412, h: 527 }, true, false, true)).toBe(false);
+    expect(shouldKeepStageForKeyboard({ w: 863, h: 360 }, { w: 863, h: 180 }, true, false, true)).toBe(false);
+    expect(shouldKeepStageForKeyboard(phone, { w: 412, h: 527 }, true, true, true)).toBe(false);
+  });
+
+  it('rolagem de modal com teclado mantém campo ativo e botão confirmar visíveis sem tirar o campo do topo', () => {
+    const mk = (top: number, bottom: number, scrollTop = 0, clientHeight = bottom - top) => ({
+      scrollTop,
+      clientHeight,
+      getBoundingClientRect: () => ({ top, bottom, height: bottom - top }),
+    });
+    // Caso 1: botão confirmar caiu abaixo da área visível, e há folga acima do campo para rolar ambos à vista
+    const modal = mk(20, 480, 0, 460) as unknown as HTMLElement;
+    const field = mk(220, 264) as unknown as HTMLElement;
+    const submit = mk(490, 534) as unknown as HTMLElement;
+    keepFieldVisible(modal, field, submit);
+    expect(modal.scrollTop).toBe(62);
+
+    // Caso 2: modal curto (celular deitado com teclado): mantém o campo ativo visível sem empurrá-lo para fora
+    const shortModal = mk(10, 170, 0, 160) as unknown as HTMLElement;
+    const lowField = mk(80, 124) as unknown as HTMLElement;
+    const farSubmit = mk(260, 304) as unknown as HTMLElement;
+    keepFieldVisible(shortModal, lowField, farSubmit);
+    expect(shortModal.scrollTop).toBe(62);
+
+    // Caso 3: campo ficou acima do topo visível após rolagem anterior -> sobe até ficar visível
+    const upModal = mk(20, 300, 100, 280) as unknown as HTMLElement;
+    const aboveField = mk(-10, 34) as unknown as HTMLElement;
+    keepFieldVisible(upModal, aboveField, null);
+    expect(upModal.scrollTop).toBe(62);
   });
 
   it('ignora a medida provisória da janela no primeiro boot da TV', () => {

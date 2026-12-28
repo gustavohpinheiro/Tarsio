@@ -25,11 +25,12 @@ class KeepScreenOnTest {
     private val server = ServerSocket(0)
     private val url get() = "http://127.0.0.1:${server.localPort}/a.ts"
     private val surface = SurfaceView(RuntimeEnvironment.getApplication())
+    private val events = mutableListOf<String>()
     private val player = NativePlayer(
         context = RuntimeEnvironment.getApplication(),
         surface = surface,
         http = OkHttpClient(),
-        emit = {},
+        emit = { events += it },
         moveSurface = { _, _, _, _ -> },
         viewWidth = { 1920 },
         exit = {},
@@ -98,5 +99,12 @@ class KeepScreenOnTest {
         assertTrue(surface.keepScreenOn)
         ShadowLooper.idleMainLooper(BETWEEN_ITEMS_MS + 1, java.util.concurrent.TimeUnit.MILLISECONDS)
         assertFalse(surface.keepScreenOn)
+    }
+
+    @Test
+    fun `ao abrir o stream mantem loading em vez de emitir buffering antes do primeiro quadro`() {
+        run { playerOpen(1, url, "{}") }
+        val states = events.mapNotNull { Regex("\"t\":\"state\".*\"v\":\"([^\"]+)\"").find(it)?.groupValues?.get(1) }
+        org.junit.Assert.assertEquals(listOf("loading"), states)
     }
 }

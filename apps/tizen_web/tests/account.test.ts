@@ -27,7 +27,7 @@ import {
 import { allowRelayMessage, relayAccount } from '../src/core/relay';
 import { MemoryKV, Store, type Secrets } from '../src/core/storage';
 import { setLang, tr } from '../src/ui/strings';
-import { deviceLabel } from '../src/ui/screens/settings';
+import { defaultDeviceName, deviceLabel } from '../src/ui/screens/settings';
 import type { EngineApi } from '../src/types';
 
 const { Engine: WasmEngine } = createRequire(import.meta.url)('./wasm-node/iptv_wasm.js');
@@ -856,5 +856,28 @@ describe('TV preparada pelo painel', () => {
     await changeTvAccountPassword(tv, store, RELAY, 'ana', 'nuvem barco folha vento', '');
     expect(sent).toHaveLength(2);
     expect(sent[1]).toBe(sent[0]! + 1);
+  });
+
+  it('nome padrão de aparelho não usa TV no celular, tablet ou computador', () => {
+    setLang('pt-BR');
+    vi.stubGlobal('document', { documentElement: { classList: { contains: () => false } } });
+    expect(defaultDeviceName()).toBe('TV');
+    vi.stubGlobal('document', { documentElement: { classList: { contains: (c: string) => c === 'desktop' } } });
+    expect(defaultDeviceName()).toBe('Computador');
+    vi.stubGlobal('document', { documentElement: { classList: { contains: (c: string) => c === 'touch' } } });
+    expect(defaultDeviceName()).toBe('Tablet');
+    vi.stubGlobal('document', { documentElement: { classList: { contains: (c: string) => c === 'touch' || c === 'mobile' } } });
+    expect(defaultDeviceName()).toBe('Celular');
+    setLang('en');
+    expect(defaultDeviceName()).toBe('Phone');
+    setLang('es');
+    expect(defaultDeviceName()).toBe('Móvil');
+    setLang('pt-BR');
+    vi.stubGlobal('document', { documentElement: { classList: { contains: (c: string) => c === 'touch' || c === 'mobile' || c === 'mobile-portrait' } } });
+    vi.stubGlobal('window', { innerWidth: 800, innerHeight: 1196 });
+    expect(defaultDeviceName()).toBe('Tablet');
+    vi.stubGlobal('window', { innerWidth: 412, innerHeight: 915 });
+    expect(defaultDeviceName()).toBe('Celular');
+    vi.unstubAllGlobals();
   });
 });

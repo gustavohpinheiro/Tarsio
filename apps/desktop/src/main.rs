@@ -206,8 +206,21 @@ impl Listener {
 /// What the page is told when the core finishes background work; `None` for events it does not show.
 fn page_script(event: &EngineEvent) -> Option<String> {
     let changed = "window.__tnThinChanged&&window.__tnThinChanged()";
+    let status = |phase: &str, id: &str, msg: &str, code: &str| {
+        let q = |v: &str| if v.is_empty() { "''".into() } else { serde_json::json!(v).to_string() };
+        format!(
+            "window.__tnThinSourceStatus&&window.__tnThinSourceStatus('{phase}',{},{},{});{changed}",
+            q(id),
+            q(msg),
+            q(code),
+        )
+    };
     match event {
-        EngineEvent::SourceRefreshed { .. } | EngineEvent::SourceRefreshFailed { .. } | EngineEvent::EpgImported { .. } => Some(changed.into()),
+        EngineEvent::SourceRefreshStarted { source_id } => Some(status("download", source_id, "", "")),
+        EngineEvent::SourceRefreshed { source_id, .. } => Some(status("done", source_id, "", "")),
+        EngineEvent::SourceRefreshFailed { source_id, message, code } => Some(status("error", source_id, message, code)),
+        EngineEvent::SourceRefreshEnded { source_id } => Some(status("idle", source_id, "", "")),
+        EngineEvent::EpgImported { .. } => Some(changed.into()),
         EngineEvent::EpgFailed { message } => {
             Some(format!("window.__tnThinEpgFailed&&window.__tnThinEpgFailed({})", serde_json::json!(message)))
         }
@@ -872,5 +885,36 @@ mod tests {
         for url in ["https://tarsio.localhost/", "http://localhost/", "http://tarsio.localhost.example/", "file:///a"] {
             assert!(!is_app_url(&url.parse().expect("url")), "{url}");
         }
+    }
+
+    #[test]
+    fn source_and_epg_events_forward_status_scripts_to_the_page() {
+        let started = page_script(&EngineEvent::SourceRefreshStarted { source_id: "s1".into() }).expect("started");
+        assert!(started.contains(r#"__tnThinSourceStatus('download',"s1",'','')"#), "{started}");
+
+        let done = page_script(&EngineEvent::SourceRefreshed { source_id: "s1".into(), channels: 3, movies: 2, series: 1 }).expect("done");
+        assert!(done.contains(r#"__tnThinSourceStatus('done',"s1",'','')"#), "{done}");
+        assert!(done.contains("__tnThinChanged"), "{done}");
+
+        let failed = page_script(&EngineEvent::SourceRefreshFailed {
+            source_id: "s1".into(),
+            message: "wrong \"auth\"".into(),
+            code: "auth".into(),
+        }).expect("failed");
+        assert!(failed.contains(r#"__tnThinSourceStatus('error',"s1","wrong \"auth\"","auth")"#), "{failed}");
+        assert!(failed.contains("__tnThinChanged"), "{failed}");
+
+        let ended = page_script(&EngineEvent::SourceRefreshEnded { source_id: "s1".into() }).expect("ended");
+        assert!(ended.contains(r#"__tnThinSourceStatus('idle',"s1",'','')"#), "{ended}");
+        assert!(ended.contains("__tnThinChanged"), "{ended}");
+
+        let epg_ok = page_script(&EngineEvent::EpgImported { programmes: 2 }).expect("epg");
+        assert!(epg_ok.contains("__tnThinChanged"), "{epg_ok}");
+
+        let epg_err = page_script(&EngineEvent::EpgFailed { message: "bad xml".into() }).expect("epg err");
+        assert!(epg_err.contains(r#"__tnThinEpgFailed("bad xml")"#), "{epg_err}");
+
+        assert!(page_script(&EngineEvent::ImdbChanged).is_none());
+        assert!(page_script(&EngineEvent::TmdbChanged).is_none());
     }
 }

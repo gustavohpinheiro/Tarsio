@@ -464,8 +464,12 @@ const S: Record<string, Row> = {
   'first.received': ['Lista recebida do celular.', 'Playlist received from your phone.', 'Lista recibida del móvil.'],
   'first.added': ['Lista cadastrada.', 'Playlist added.', 'Lista añadida.'],
   'first.loading': ['Carregando o conteúdo…', 'Loading the content…', 'Cargando el contenido…'],
+  'first.continue_background': ['Continuar em segundo plano', 'Continue in the background', 'Continuar en segundo plano'],
   'first.failed': ['Não foi possível gerar o código.', "The code couldn't be created.", 'No se pudo generar el código.'],
   'first.failed_hint': ['Confira a internet da TV e tente de novo, ou digite na TV.', "Check the TV's internet connection and try again, or type it on the TV.", 'Revisa la conexión de la TV e inténtalo de nuevo, o escríbelo en la TV.'],
+  'first.import_failed': ['Não foi possível carregar a lista.', 'Could not load the playlist.', 'No se pudo cargar la lista.'],
+  'first.import_failed_hint': ['Confira os dados da lista e tente novamente.', 'Check the playlist details and try again.', 'Revisa los datos de la lista e inténtalo de nuevo.'],
+  'first.edit_playlist': ['Editar lista', 'Edit playlist', 'Editar lista'],
   'onb.instructions': ['1. Peça ao seu provedor uma lista M3U (endereço ou arquivo) ou dados Xtream. 2. Em Listas, informe a lista ou endereço, usuário e senha. 3. Atualize a lista e escolha o que assistir.', '1. Ask your provider for an M3U playlist (URL or file) or Xtream details. 2. In Playlists, enter the playlist or server, username and password. 3. Refresh the playlist and choose what to watch.', '1. Pide a tu proveedor una lista M3U (URL o archivo) o datos Xtream. 2. En Listas, introduce la lista o servidor, usuario y contraseña. 3. Actualiza la lista y elige qué ver.'],
   'onb.demo': ['Ver lista de demonstração', 'View demo playlist', 'Ver lista de demostración'],
   'onb.disclaimer': ['O Tarsio é apenas um reprodutor: não fornece canais, listas nem conteúdo.', 'Tarsio is only a player: it provides no channels, playlists or content.', 'Tarsio es solo un reproductor: no ofrece canales, listas ni contenido.'],
@@ -654,6 +658,7 @@ const S: Record<string, Row> = {
   'diagnosis.connection_limit': ['O provedor recusou: limite de conexões da conta.', 'The provider refused: account connection limit.', 'El proveedor rechazó: límite de conexiones de la cuenta.'],
   'diagnosis.rate_limited': ['O servidor limitou os pedidos. Aguarde e tente novamente.', 'The server limited requests. Wait and try again.', 'El servidor limitó las solicitudes. Espera e inténtalo de nuevo.'],
   'diagnosis.provider_down': ['O servidor do provedor está indisponível. Tente novamente ou consulte-o. O Tarsio é apenas o reprodutor.', 'The provider server is unavailable. Retry or contact them. Tarsio is only the player.', 'El servidor del proveedor no está disponible. Inténtalo de nuevo o consúltale. Tarsio es solo el reproductor.'],
+  'diagnosis.server_closed': ['O servidor encerrou a conexão antes de completar a resposta. Tente novamente; se persistir, consulte o provedor. O Tarsio é apenas o reprodutor.', 'The server closed the connection before completing the response. Retry; if it continues, contact the provider. Tarsio is only the player.', 'El servidor cerró la conexión antes de completar la respuesta. Inténtalo de nuevo; si persiste, consulta al proveedor. Tarsio es solo el reproductor.'],
   'diagnosis.network': ['Não foi possível conectar. Confira a internet; se ela funcionar, consulte o provedor. O Tarsio é apenas o reprodutor.', 'Could not connect. Check your internet; if it works, contact the provider. Tarsio is only the player.', 'No se pudo conectar. Comprueba internet; si funciona, consulta al proveedor. Tarsio es solo el reproductor.'],
   'diagnosis.unsupported': ['Este aparelho não reconheceu o formato. Tente outro formato ou consulte seu provedor.', 'This device did not recognize the format. Try another format or contact your provider.', 'Este dispositivo no reconoce el formato. Prueba otro formato o consulta a tu proveedor.'],
   'diagnosis.playlist_invalid': ['A lista está vazia ou incompleta. Confira o endereço com seu provedor. O Tarsio é apenas o reprodutor.', 'The playlist is empty or incomplete. Check its address with your provider. Tarsio is only the player.', 'La lista está vacía o incompleta. Comprueba su dirección con tu proveedor. Tarsio es solo el reproductor.'],
@@ -1220,6 +1225,32 @@ export function fmtNumber(n: number, lang: Lang = current): string {
     /* fallback */
   }
   return String(v);
+}
+
+/** Se o valor guardado já é uma chave de diagnóstico conhecida, devolve direto sem reanalisar. */
+export function resolveSourceDiagnosis(
+  raw: { diagnostic_key?(json: string): string } | undefined,
+  rawErr: string,
+): string | null {
+  const code = rawErr.trim();
+  if (/^[a-z_]+$/.test(code) && code !== 'unknown' && code !== 'connections_refused' && hasKey('diagnosis.' + code)) {
+    return code;
+  }
+  return diagnosticKey(raw, rawErr);
+}
+
+/** Traduz erro guardado (código de diagnóstico ou mensagem bruta) com fallback configurável. */
+export function resolveSourceErrorMessage(
+  raw: { diagnostic_key?(json: string): string; sanitize_source_error?(message: string): string } | undefined,
+  rawErr: string,
+  fallbackKey = 'diagnosis.unknown',
+): string {
+  const diag = resolveSourceDiagnosis(raw, rawErr);
+  if (diag && diag !== 'unknown') return tr('diagnosis.' + diag);
+  const sanitized = raw?.sanitize_source_error?.(rawErr) ?? rawErr;
+  const known = sourceErrorText(sanitized);
+  if (known !== tr('diagnosis.unknown')) return known;
+  return tr(fallbackKey);
 }
 
 export function sourceErrorText(error: string): string {

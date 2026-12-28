@@ -157,7 +157,9 @@ export class PlaybackController implements PlayerPort {
   private meta: ResumeMeta | null = null;
   private lastPosMs = 0;
   private lastDurMs = 0;
-  private hasPlayed = false;
+  hasPlayed = false;
+  /** Primeiro quadro de vídeo já desenhado nesta abertura: "Conectando… 0%" pode sumir. */
+  frameRendered = false;
   private attempts = 0;
   private refusals = 0;
   /** Queda em curso: desde quando, e se começou (ou passou) por um vídeo que tocava. */
@@ -200,6 +202,12 @@ export class PlaybackController implements PlayerPort {
     d.adapter.on('time', (pos, dur) => this.onTime(pos, dur));
     d.adapter.on('tracks', () => this.notify());
     d.adapter.on('subtitle', cue => { for (const cb of this.subtitleListeners) cb(cue); });
+    d.adapter.on('firstFrame', () => {
+      if (!this.frameRendered) {
+        this.frameRendered = true;
+        this.notify();
+      }
+    });
     // a rede sumiu: o ponto fica guardado mesmo que o reprodutor demore a perceber
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') window.addEventListener('offline', () => this.saveProgress(true));
     d.adapter.on('frame', url => {
@@ -300,6 +308,7 @@ export class PlaybackController implements PlayerPort {
       this.trialFormat = null;
       if (!this.hasPlayed && this.currentId && !this.lastOpen?.preview && this.d.core.raw.cache_record_use?.(this.currentId, this.d.nowSec())) this.d.onProgressSaved();
       this.hasPlayed = true;
+      this.frameRendered = true;
       this.reconnecting = 0;
     } else if (s === 'paused' && prev !== 'paused') {
       this.saveProgress(true);
@@ -375,6 +384,7 @@ export class PlaybackController implements PlayerPort {
   }
 
   private closeAdapter(): void {
+    this.frameRendered = false;
     this.closing = true;
     try { this.d.adapter.stop?.(true); } finally { this.closing = false; }
   }
@@ -780,6 +790,7 @@ export class PlaybackController implements PlayerPort {
     this.currentId = a.id;
     this.currentUrl = a.req.url;
     this.live = a.live;
+    this.frameRendered = false;
     if (!reconnect) {
       this.lastError = '';
       this.lastErrorKind = null;
@@ -1024,6 +1035,8 @@ export class PlaybackController implements PlayerPort {
     this.lastPosMs = 0;
     this.lastDurMs = 0;
     this.clearFrameReadyTimer();
+    this.frameRendered = false;
+    this.hasPlayed = false;
     this.reconnecting = 0;
     this.state = 'idle';
     this.notify();

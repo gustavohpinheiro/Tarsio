@@ -54,7 +54,6 @@ import {
 import { customDnsKind, DNS_MODES, type DnsMode } from '../../core/dns';
 import { altOwner, normalizeAltServer } from '../../core/altserver';
 import { applyEdit, losesHiddenSecret, editFields } from '../../core/source-edit';
-import { diagnosticKey } from '../../core/errors';
 import { isTizen } from '../../core/platform';
 import { isAndroidShell, isDesktopShell } from '../../core/net';
 import { exportPlayerPrefs, importPlayerPrefs, randomSalt, readBlobArrayBuffer, REFRESH_ON_OPEN, type Secrets } from '../../core/storage';
@@ -62,7 +61,7 @@ import { fmtBytes, RECORDING_LIMIT_OPTIONS_MB } from '../../core/recorder';
 import type { Ctx } from '../ctx';
 import type { FormField } from '../modal';
 import { EQ_PRESETS, GAIN_STEPS, NORMALIZATIONS, type AudioPrefs } from '../../core/audio';
-import type { ModalBase } from '../modal';
+import { keepFieldVisible, type ModalBase } from '../modal';
 import { clear, h, ICONS } from '../dom';
 import tmdbLogoUrl from '../../assets/brand/tmdb-logo.svg';
 import { avatarImage, type Avatar } from '../avatar';
@@ -70,10 +69,10 @@ import { loadingIndicator, withLoading } from '../loading';
 import { MainScreen } from '../shell';
 import { estimateMb, type ImdbState } from '../../core/imdb';
 import { TMDB_SITE } from '../../core/tmdb';
-import { epgErrorText, getLang, setLang, sourceErrorText, storageName, tr, browserDeviceLang, mapLocaleToLang, readTizenLocale, type Lang } from '../strings';
+import { epgErrorText, getLang, resolveSourceErrorMessage, setLang, storageName, tr, browserDeviceLang, mapLocaleToLang, readTizenLocale, type Lang } from '../strings';
 import { applyTheme, THEME_PREFS, type ThemePref } from '../theme';
 import { isDesktopUi, shellCall } from '../desktopmode';
-import { isFluidUi } from '../touch';
+import { isFluidUi, isTabletUi, isTouchUi } from '../touch';
 import { VirtualView } from '../virtual';
 import QRCode from 'qrcode';
 import { isRelayConfigured } from '../../core/relay';
@@ -184,6 +183,17 @@ export function imdbProgressLines(st: ImdbState): string[] {
 /** O seletor de arquivo não existe no Tizen nem no WebView do app Android. */
 export function canPickLocalFile(): boolean {
   return !isTizen() && !isAndroidShell();
+}
+
+/** Nome padrão do aparelho ao vincular ou criar conta, evitando "TV" fora da TV. */
+export function defaultDeviceName(): string {
+  const lang = getLang();
+  if (isDesktopUi()) return lang === 'en' ? 'Computer' : lang === 'es' ? 'Equipo' : 'Computador';
+  if (isTouchUi()) {
+    if (isTabletUi()) return 'Tablet';
+    return lang === 'en' ? 'Phone' : lang === 'es' ? 'Móvil' : 'Celular';
+  }
+  return 'TV';
 }
 
 /** Aparelho preparado pelo painel e ainda sem TV tem `last_sync_at` zero. */
@@ -630,7 +640,6 @@ export class SettingsScreen extends MainScreen {
         const fetched = this.ctx.store.load<Record<string, number>>('fetched', {});
         const results = this.ctx.store.load<Record<string, { added: number; removed: number }>>('source_results', {});
         for (const s of snap.sources) {
-          const diagnosis = errors[s.id] ? diagnosticKey(this.ctx.core.raw, errors[s.id]) : null;
           const last = fetched[s.id] ? new Date(fetched[s.id] * 1000).toLocaleString() : tr('set.refresh_never');
           const counts = JSON.parse(this.ctx.core.raw.source_counts(s.id)) as { live: number; vod: number; series: number };
           const enabled = this.ctx.core.raw.source_enabled(s.id);
@@ -638,7 +647,7 @@ export class SettingsScreen extends MainScreen {
           rows.push({
             label: s.name,
             value: `${tr('source.health.' + health)} · ${s.kind === 'xtream' ? tr('set.kind_xtream') : s.kind === 'm3u_file' ? tr('set.kind_m3u_file') : tr('set.kind_m3u_url')} · ${s.refresh_hours === 0 ? tr('set.refresh_manual') : s.refresh_hours === REFRESH_ON_OPEN ? tr('set.refresh_on_open') : tr('set.refresh_every', s.refresh_hours ?? 24)}`,
-            hint: (errors[s.id] ? tr('set.source_error', diagnosis && diagnosis !== 'unknown' ? tr('diagnosis.' + diagnosis) : sourceErrorText(this.ctx.core.raw.sanitize_source_error?.(errors[s.id]) ?? errors[s.id])) : `${tr('set.last_refresh', last)}${results[s.id] ? ' · ' + tr('source.result', results[s.id].added, results[s.id].removed) : ''}`) + ` · ${tr('home.counts', counts)}. ${tr('set.source_actions', s.name)}`,
+            hint: (errors[s.id] ? tr('set.source_error', resolveSourceErrorMessage(this.ctx.core.raw, errors[s.id])) : `${tr('set.last_refresh', last)}${results[s.id] ? ' · ' + tr('source.result', results[s.id].added, results[s.id].removed) : ''}`) + ` · ${tr('home.counts', counts)}. ${tr('set.source_actions', s.name)}`,
             run: () => this.sourceMenu(s.id, s.name),
             color: { yellow: () => this.removeSource(s.id, s.name) },
           });
@@ -1556,6 +1565,8 @@ export class SettingsScreen extends MainScreen {
 
   private commitSource(src: SourceRecord, content?: string, after?: () => void, password?: Secrets): void {
     void withLoading(tr('loading.add_source'), () => {
+      const errs = this.ctx.store.load<Record<string, string>>('source_errors', {});
+      if (src.id in errs) { delete errs[src.id]; this.ctx.store.save('source_errors', errs); }
       // junto com a lista nova: uma atualização em curso nunca manda a senha nova ao servidor antigo
       if (password) this.ctx.store.save('secrets', { ...this.ctx.store.load<Secrets>('secrets', {}), ...password });
       if (isThinShell()) {
@@ -2339,7 +2350,7 @@ export class SettingsScreen extends MainScreen {
     const userInput = h('input', { attrs: { type: 'text', autocomplete: 'username', value: opts.initialUser || '', ...(opts.userEditable ? {} : { readonly: 'readonly' }) } }) as HTMLInputElement;
     const pwInput = h('input', { attrs: { type: 'password', autocomplete: 'new-password' } }) as HTMLInputElement;
     const pw2Input = opts.confirmPw ? h('input', { attrs: { type: 'password', autocomplete: 'new-password' } }) as HTMLInputElement : null;
-    const devInput = opts.askDevice ? h('input', { attrs: { type: 'text', placeholder: tr('account.device_placeholder'), value: opts.initialDevice || 'TV' } }) as HTMLInputElement : null;
+    const devInput = opts.askDevice ? h('input', { attrs: { type: 'text', placeholder: tr('account.device_placeholder'), value: opts.initialDevice || defaultDeviceName() } }) as HTMLInputElement : null;
     let rememberSession = true;
     const rememberBtn = opts.askRemember && !isNativeAccountVault(this.ctx.core.raw)
       ? h('span', { class: 'btn focusable', text: tr('account.tizen_remember', tr('common.yes')) })
@@ -2405,7 +2416,19 @@ export class SettingsScreen extends MainScreen {
     const focusables: HTMLElement[] = [];
     const wrapField = (label: string, input: HTMLInputElement): HTMLElement => {
       input.classList.add('focusable');
+      const fi = focusables.length;
       focusables.push(input);
+      input.addEventListener('focus', () => {
+        if (idx !== fi) {
+          focusables[idx]?.classList.remove('focus');
+          idx = fi;
+          input.classList.add('focus');
+        }
+        if (isTouchUi()) {
+          keepFieldVisible(el, input, submitBtn);
+          window.setTimeout(() => keepFieldVisible(el, input, submitBtn), 250);
+        }
+      });
       return h('label', { class: 'field' }, h('span', { text: label }), input);
     };
     const bodyChildren: (HTMLElement | null)[] = [h('h2', { text: title })];
@@ -2430,19 +2453,23 @@ export class SettingsScreen extends MainScreen {
 
     const el = h('div', { class: 'modal' }, ...bodyChildren);
     let idx = 0;
-    const setFocus = (next: number): void => {
+    const setFocus = (next: number, focusInput = true): void => {
       if (focusables[idx]) focusables[idx].classList.remove('focus');
       idx = Math.max(0, Math.min(focusables.length - 1, next));
       const cur = focusables[idx];
       if (cur) {
         cur.classList.add('focus');
-        if (cur instanceof HTMLInputElement) cur.focus();
+        if (focusInput && cur instanceof HTMLInputElement) cur.focus();
       }
     };
-    setFocus(0);
+    setFocus(0, !isTouchUi());
 
     this.ctx.modal.show({
       el,
+      keepFocusVisible: () => {
+        const cur = focusables[idx];
+        if (cur instanceof HTMLInputElement) keepFieldVisible(el, cur, submitBtn);
+      },
       onKey: (k) => {
         if (k === 'back') { this.ctx.modal.closeTop(); return true; }
         if (k === 'down' || k === 'right') { setFocus(idx + 1); return true; }
@@ -2575,7 +2602,7 @@ export class SettingsScreen extends MainScreen {
       value: () => {
         this.ctx.modal.form(
           tr('account.device_name'),
-          [{ key: 'name', label: tr('account.device_name'), value: isDesktopUi() ? (getLang() === 'en' ? 'Computer' : getLang() === 'es' ? 'Equipo' : 'Computador') : 'TV' }],
+          [{ key: 'name', label: tr('account.device_name'), value: defaultDeviceName() }],
           tr('common.ok'),
           (v) => {
             const name = v.name.trim();

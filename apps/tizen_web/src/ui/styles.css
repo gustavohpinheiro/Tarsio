@@ -436,6 +436,19 @@ body.native-video .preview {
   line-height: 1.5;
   color: var(--muted);
 }
+.center-box.home-failed-empty .home-failed-name {
+  color: var(--text);
+  font-weight: 600;
+  margin-top: 8px;
+}
+.center-box.home-failed-empty .home-failed-reason {
+  margin: 8px auto 0;
+  max-width: 720px;
+}
+.center-box.home-failed-empty .btns {
+  justify-content: center;
+  margin-top: 22px;
+}
 .disclaimer {
   margin-top: 30px;
   font-size: 22px;

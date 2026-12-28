@@ -8,6 +8,8 @@ import { isDigit } from '../input/keys';
 import { focusForTyping } from '../input/dictation';
 import { h } from './dom';
 import { isDesktopUi } from './desktopmode';
+import { BASE_H, stageMetrics } from './layout';
+import { isTouchUi } from './touch';
 import { tr } from './strings';
 import { avatarImage, moveAvatarFocus, type Avatar } from './avatar';
 
@@ -31,6 +33,28 @@ export interface ModalBase {
   onRawKey?(e: KeyboardEvent): boolean;
   close?: () => void;
   cancel?: () => void;
+  keepFocusVisible?: () => void;
+}
+
+/** Rola o modal o mínimo para manter o campo ativo e (quando cabe) o botão de confirmar fora do teclado. */
+export function keepFieldVisible(modalEl: HTMLElement, fieldEl: HTMLElement, submitEl?: HTMLElement | null): void {
+  const mr = modalEl.getBoundingClientRect?.();
+  const fr = fieldEl.getBoundingClientRect?.();
+  if (!mr || !fr || mr.height <= 0 || fr.height <= 0) return;
+  const pad = 8;
+  let delta = 0;
+  if (fr.top < mr.top + pad) {
+    delta = fr.top - (mr.top + pad);
+  } else if (fr.bottom > mr.bottom - pad) {
+    delta = fr.bottom - (mr.bottom - pad);
+  }
+  const sr = submitEl?.getBoundingClientRect?.();
+  if (sr && sr.height > 0 && sr.bottom - delta > mr.bottom - pad) {
+    const need = sr.bottom - delta - (mr.bottom - pad);
+    const headroom = Math.max(0, (fr.top - delta) - (mr.top + pad));
+    delta += Math.min(headroom, need);
+  }
+  if (delta !== 0) modalEl.scrollTop += Math.round(delta);
 }
 
 export class ModalHost {
@@ -57,6 +81,50 @@ export class ModalHost {
   closeAll(): void {
     while (this.stack.length) this.stack.pop()?.close?.();
     this.draw();
+  }
+
+  keepFocusVisible(): void {
+    const top = this.stack[this.stack.length - 1];
+    if (!top) return;
+    if (top.keepFocusVisible) {
+      top.keepFocusVisible();
+      return;
+    }
+    const active = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+    if (active && top.el.contains(active)) {
+      keepFieldVisible(top.el, active, top.el.querySelector?.('.btn.primary') as HTMLElement | null);
+    }
+  }
+
+  /** No palco escalado em toque (tablet deitado), sobe o modal acima do teclado virtual. */
+  repositionForViewport(viewportH: number): void {
+    if (!this.bg) return;
+    const top = this.stack[this.stack.length - 1];
+    const reset = () => {
+      this.bg!.style.alignItems = '';
+      this.bg!.style.paddingTop = '';
+      this.bg!.style.paddingBottom = '';
+      if (top) {
+        top.el.style.maxHeight = '';
+        top.el.style.overflow = '';
+      }
+    };
+    if (!top || !isTouchUi() || viewportH <= 0) {
+      reset();
+      return;
+    }
+    const scale = stageMetrics().scale || 1;
+    const visibleStageH = Math.min(BASE_H, viewportH / scale);
+    if (visibleStageH >= BASE_H - 16) {
+      reset();
+      return;
+    }
+    this.bg.style.alignItems = 'flex-start';
+    this.bg.style.paddingTop = '24px';
+    this.bg.style.paddingBottom = `${Math.max(0, Math.round(BASE_H - visibleStageH + 16))}px`;
+    top.el.style.maxHeight = `${Math.max(220, Math.round(visibleStageH - 48))}px`;
+    top.el.style.overflow = 'auto';
+    this.keepFocusVisible();
   }
 
   private draw() {
@@ -306,6 +374,10 @@ export class ModalHost {
         idx = i;
         editing = !(inp instanceof HTMLSelectElement);
         paint();
+        if (isTouchUi()) {
+          keepFieldVisible(el, inp, submitBtn);
+          window.setTimeout(() => keepFieldVisible(el, inp, submitBtn), 250);
+        }
       });
       inp.addEventListener('blur', () => {
         if (idx === i) editing = false;
@@ -363,6 +435,10 @@ export class ModalHost {
     paint();
     const modal: ModalBase = {
       el,
+      keepFocusVisible: () => {
+        const cur = inputs[idx];
+        if (cur) keepFieldVisible(el, cur, submitBtn);
+      },
       onKey: (k) => {
         const typing = editing;
         if (typing) {

@@ -357,8 +357,8 @@ class NativePlayer(
             if (start > 0) p.seekTo(start)
             p.playWhenReady = !o.optBoolean("startPaused", false)
             p.prepare()
-            player = p
             // os primeiros avisos do ExoPlayer saem antes de `player` estar atribuído
+            player = p
             updateScreen()
             state("loading")
             main.postDelayed(ticker, 500)

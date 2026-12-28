@@ -25,7 +25,8 @@ import { dragScroll } from '../drag';
 import { HRail } from '../rail';
 import { profile } from '../perfstate';
 import { MainScreen } from '../shell';
-import { fmtDateTime, fmtDuration, fmtNumber, getLang, tr, type Lang } from '../strings';
+import { fmtDateTime, fmtDuration, fmtNumber, getLang, resolveSourceErrorMessage, tr, type Lang } from '../strings';
+import { isListEnabled } from '../../core/source-gate';
 import { toggleWatched, watchToggleClick } from '../watched';
 import { removeContinue, removeRecentLive } from '../history';
 
@@ -173,6 +174,8 @@ export class HomeScreen extends MainScreen {
   private rails: RailState[] = [];
   private r = 0;
   private cta: HTMLElement | null = null;
+  private failedActions: HTMLElement[] = [];
+  private failedIdx = 0;
   private hero!: HTMLElement;
   private heroBg!: HTMLElement;
   private heroTitle!: HTMLElement;
@@ -214,7 +217,8 @@ export class HomeScreen extends MainScreen {
     const snap = this.ctx.snap();
     const c = snap.counts;
     const fetched = this.ctx.store.load<Record<string, number>>('fetched', {});
-    const fetchSig = snap.sources.map((s) => `${s.id}:${fetched[s.id] ?? 0}`).join(',');
+    const errors = this.ctx.store.load<Record<string, string>>('source_errors', {});
+    const fetchSig = snap.sources.map((s) => `${s.id}:${fetched[s.id] ?? 0}:${isListEnabled(this.ctx.core.raw, s.id) ? 1 : 0}:${errors[s.id] ?? ''}`).join(',');
     const cont = this.ctx.resume.continueList(12).map((e) => `${e.id}@${e.pos}`).join(',');
     const fav = this.ctx.core.favorites(12).map((i) => i.id).join(',');
     const rec = this.ctx.resume.recentLive(12).map((i) => i.id).join(',');
@@ -224,7 +228,7 @@ export class HomeScreen extends MainScreen {
   private build(keys = readProfileKeys(this.ctx)): void {
     const snap = this.ctx.snap();
     const sig = this.signature(keys.access);
-    if (sig === this.sig && this.rails.length + (this.cta ? 1 : 0) > 0) return; // nada mudou
+    if (sig === this.sig && this.rails.length + (this.cta ? 1 : 0) + this.failedActions.length > 0) return; // nada mudou
     const focused = this.rails[this.r];
     const focusedId = focused?.id;
     const focusedIndex = focused?.view.focusIndex ?? 0;
@@ -262,6 +266,7 @@ export class HomeScreen extends MainScreen {
     clear(this.content);
     this.rails = [];
     this.cta = null;
+    this.failedActions = [];
     this.heroFocus = null;
     this.heroKey = '';
     if (snap.sources.length === 0) {
@@ -399,6 +404,11 @@ export class HomeScreen extends MainScreen {
     }
 
     if (this.rails.length === 0) {
+      const failed = this.failedEmptySource();
+      if (failed) {
+        this.renderFailedEmpty(failed.source, failed.error);
+        return;
+      }
       // sem nada ainda: esqueletos enquanto carrega, ou dica
       if (showHomeSkeleton(this.ctx.isLoading(), !!this.ctx.isBootLoading?.(), snap.counts.live + snap.counts.vod + snap.counts.series)) {
         for (let i = 0; i < 2; i++) {
@@ -510,8 +520,91 @@ export class HomeScreen extends MainScreen {
     return defs.filter((d) => d.items.length > 0);
   }
 
+  private sourceHasStoredItems(id: string): boolean {
+    const rawCounts = this.ctx.core.raw.source_counts?.(id);
+    if (typeof rawCounts !== 'string') return false;
+    try {
+      const c = JSON.parse(rawCounts) as { live?: number; vod?: number; series?: number };
+      return (c.live ?? 0) + (c.vod ?? 0) + (c.series ?? 0) > 0;
+    } catch { return false; }
+  }
+
+  private failedEmptySource(): { source: SourceInfo; error: string } | null {
+    const snap = this.ctx.snap();
+    if (!snap.sources.length) return null;
+    if ((snap.counts.live ?? 0) + (snap.counts.vod ?? 0) + (snap.counts.series ?? 0) > 0) return null;
+    if (showHomeSkeleton(this.ctx.isLoading(), !!this.ctx.isBootLoading?.(), 0)) return null;
+    if (snap.sources.some((s) => isListEnabled(this.ctx.core.raw, s.id) && this.sourceHasStoredItems(s.id))) return null;
+    try {
+      const ps = JSON.parse(this.ctx.core.raw.profiles?.() ?? '') as { active?: string; auth_pending?: boolean; profiles?: { id: string; child?: boolean }[] };
+      if (ps.auth_pending) return null;
+      if (ps.profiles?.find((p) => p.id === ps.active)?.child) return null;
+    } catch {
+      /* perfil ausente em mocks mínimos */
+    }
+    const errors = this.ctx.store.load<Record<string, string>>('source_errors', {});
+    for (let i = snap.sources.length - 1; i >= 0; i--) {
+      const s = snap.sources[i];
+      if (!isListEnabled(this.ctx.core.raw, s.id)) continue;
+      const err = errors[s.id];
+      if (typeof err === 'string' && err.length > 0) return { source: s, error: err };
+    }
+    return null;
+  }
+
+  private safeSourceName(name: string): string {
+    const trimmed = name.trim();
+    if (!trimmed || /^https?:\/\//i.test(trimmed) || /@/.test(trimmed)) return tr('set.sources');
+    return trimmed;
+  }
+
+  private renderFailedEmpty(source: SourceInfo, rawError: string): void {
+    clear(this.content);
+    this.content.classList.remove('home-has-summary');
+    const reason = resolveSourceErrorMessage(this.ctx.core.raw, rawError, 'first.import_failed_hint');
+    const retry = h('span', { class: 'btn primary focusable', text: tr('first.retry') });
+    const edit = h('span', { class: 'btn focusable', text: tr('first.edit_playlist') });
+    this.failedActions = [retry, edit];
+    this.failedIdx = Math.min(this.failedIdx, this.failedActions.length - 1);
+    const runRetry = () => {
+      const errors = this.ctx.store.load<Record<string, string>>('source_errors', {});
+      if (source.id in errors) {
+        delete errors[source.id];
+        this.ctx.store.save('source_errors', errors);
+      }
+      this.ctx.dispatch({ type: 'refresh_source', id: source.id });
+    };
+    const runEdit = () => {
+      if (this.ctx.editSource) this.ctx.editSource(source.id);
+      else this.ctx.go('settings', 'sources');
+    };
+    const actions = [runRetry, runEdit];
+    this.failedActions.forEach((b, i) => {
+      b.addEventListener('mouseenter', () => { this.failedIdx = i; this.enterContent(); this.paintFailed(); });
+      b.addEventListener('click', () => { this.failedIdx = i; this.enterContent(); actions[i](); });
+    });
+    this.content.appendChild(
+      h(
+        'div',
+        { class: 'center-box home-failed-empty' },
+        h('div', { class: 'empty-art', html: '<svg viewBox="0 0 64 64" width="1em" height="1em"><rect x="6" y="14" width="52" height="34" rx="5" fill="none" stroke="currentColor" stroke-width="3"/><path d="M22 54h20M32 48v6" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><path d="M32 23v11M32 40h.01" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>' }),
+        h('h1', { text: tr('first.import_failed') }),
+        h('p', { class: 'home-failed-name', text: this.safeSourceName(source.name) }),
+        h('p', { class: 'home-failed-reason', text: reason }),
+        h('div', { class: 'btns' }, retry, edit),
+      ),
+    );
+    this.paintFailed();
+    this.settleFocus();
+  }
+
+  private paintFailed(): void {
+    this.failedActions.forEach((b, i) => b.classList.toggle('focus', this.zone === 'content' && i === this.failedIdx));
+  }
+
   protected zoneChanged(): void {
     this.cta?.classList.toggle('focus', this.zone === 'content');
+    this.paintFailed();
     this.paint();
   }
 
@@ -608,6 +701,27 @@ export class HomeScreen extends MainScreen {
   }
 
   protected contentKey(k: LogicalKey): boolean {
+    if (this.failedActions.length > 0) {
+      if (k === 'left') {
+        if (this.failedIdx <= 0) return false;
+        this.failedIdx--;
+        this.paintFailed();
+        return true;
+      }
+      if (k === 'right') {
+        if (this.failedIdx + 1 < this.failedActions.length) {
+          this.failedIdx++;
+          this.paintFailed();
+        }
+        return true;
+      }
+      if (k === 'ok') {
+        this.failedActions[this.failedIdx]?.click();
+        return true;
+      }
+      if (k === 'up' || k === 'down') return true;
+      return false;
+    }
     if (this.cta) {
       if (k === 'ok') {
         this.ctx.go('settings');

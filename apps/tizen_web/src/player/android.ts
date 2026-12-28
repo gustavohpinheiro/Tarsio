@@ -77,6 +77,7 @@ export type NativePlayerEvent =
   | { t: 'cues'; g: number; p: number; list: string[] }
   | { t: 'quality'; g: number; w: number; h: number; sar: number; bitrate: number; codec: string; dropped?: number }
   | { t: 'filter_off'; g: number; broken?: boolean }
+  | { t: 'frame'; g: number; ms?: number }
   | { t: 'frame_captured'; g: number; fg?: number; url: string }
   | NativeRecEvent
   | { t: 'error'; g: number; msg: string };
@@ -173,6 +174,9 @@ export class AndroidPlayerAdapter implements PlayerAdapter {
       case 'filter_off':
         if (!e.broken) this.pipeline = false;
         this.ev.emit('filterOff', !!e.broken);
+        break;
+      case 'frame':
+        this.ev.emit('firstFrame');
         break;
       case 'state':
         this.setState(e.v);

@@ -97,6 +97,9 @@ pub enum RuntimeEvent {
         message: String,
         code: String,
     },
+    SourceRefreshEnded {
+        source_id: String,
+    },
     EpgImported {
         programmes: u64,
     },
@@ -151,6 +154,7 @@ struct Inner {
     net_cfg: NetConfig,
     core: Mutex<Core>,
     jobs: Mutex<HashMap<String, Job>>,
+    latest_jobs: Mutex<HashMap<String, u64>>,
     /// Conexões dos downloads de fundo (guia, sondagem, lista), por chave de trabalho.
     background: Mutex<HashMap<String, Arc<iptv_net::AbortGroup>>>,
     /// "Deferred" settings still waiting for the writer: an abort never waits for the database.
@@ -234,6 +238,7 @@ impl Runtime {
             net_cfg,
             core: Mutex::new(Core::default()),
             jobs: Mutex::new(HashMap::new()),
+            latest_jobs: Mutex::new(HashMap::new()),
             background: Mutex::new(HashMap::new()),
             deferred_marks: Mutex::new(BTreeSet::new()),
             lists_hold_until: AtomicI64::new(0),
@@ -1671,8 +1676,17 @@ impl Inner {
         iptv_net::NetConfig { abort: Some(group), ..self.net_cfg.clone() }
     }
 
+    fn is_current_job(&self, key: &str, id: u64) -> bool {
+        lock(&self.latest_jobs).get(key).copied() == Some(id)
+    }
+
     fn spawn_job(self: &Arc<Self>, key: String, f: impl FnOnce(&Arc<AtomicBool>) + Send + 'static) {
+        self.spawn_job_id(key, move |_, cancel| f(cancel));
+    }
+
+    fn spawn_job_id(self: &Arc<Self>, key: String, f: impl FnOnce(u64, &Arc<AtomicBool>) + Send + 'static) {
         let id = self.next_job.fetch_add(1, Ordering::Relaxed);
+        lock(&self.latest_jobs).insert(key.clone(), id);
         let cancel = Arc::new(AtomicBool::new(false));
         if let Some(old) = lock(&self.jobs).insert(
             key.clone(),
@@ -1694,7 +1708,7 @@ impl Inner {
             .spawn({
                 let me = Arc::clone(&me);
                 move || {
-                    f(&cancel);
+                    f(id, &cancel);
                     let mut jobs = lock(&me.jobs);
                     if jobs.get(&key).is_some_and(|j| j.id == id) {
                         jobs.remove(&key);
@@ -1724,16 +1738,24 @@ impl Inner {
                 self.set_deferred(&deferred, false);
                 let me = Arc::clone(self);
                 let key = format!("fetch:{}", source.id);
+                let job_key = key.clone();
                 lock(&self.busy).insert(source.id.clone());
-                self.spawn_job(key, move |cancel| {
+                self.spawn_job_id(key, move |job_id, cancel| {
                     while lock(&me.imdb).running && !cancel.load(Ordering::Relaxed) { std::thread::sleep(Duration::from_millis(250)); }
-                    if cancel.load(Ordering::Relaxed) { lock(&me.busy).remove(&source.id); }
-                    else if me.lists_on_hold() {
+                    if cancel.load(Ordering::Relaxed) {
+                        if me.is_current_job(&job_key, job_id) {
+                            lock(&me.busy).remove(&source.id);
+                        }
+                    } else if me.lists_on_hold() {
                         // the video arrived while this job was starting
-                        lock(&me.busy).remove(&source.id);
+                        if me.is_current_job(&job_key, job_id) {
+                            lock(&me.busy).remove(&source.id);
+                        }
                         me.set_deferred(&deferred, true);
                         me.emit(RuntimeEvent::StateChanged);
-                    } else { me.run_fetch(source, cancel); }
+                    } else {
+                        me.run_fetch(source, cancel, &job_key, job_id);
+                    }
                     me.spawn_provider_probes();
                 });
             }
@@ -1868,12 +1890,14 @@ impl Inner {
 
     // ------------------------------------------------------------------ fontes
 
-    fn run_fetch(self: &Arc<Self>, source: Source, cancel: &Arc<AtomicBool>) {
+    fn run_fetch(self: &Arc<Self>, source: Source, cancel: &Arc<AtomicBool>, job_key: &str, job_id: u64) {
         self.emit(RuntimeEvent::SourceRefreshStarted {
             source_id: source.id.clone(),
         });
         let result = self.refresh_source(&source, cancel);
-        lock(&self.busy).remove(&source.id);
+        if self.is_current_job(job_key, job_id) {
+            lock(&self.busy).remove(&source.id);
+        }
         match result {
             Ok(stats) => {
                 lock(&self.errors).remove(&source.id);
@@ -1889,14 +1913,36 @@ impl Inner {
                     warnings: 0,
                 });
             }
-            Err(RuntimeError::Cancelled) => self.emit(RuntimeEvent::StateChanged),
+            Err(RuntimeError::Cancelled) => {
+                if self.is_current_job(job_key, job_id) {
+                    self.emit(RuntimeEvent::SourceRefreshEnded {
+                        source_id: source.id.clone(),
+                    });
+                    self.emit(RuntimeEvent::StateChanged);
+                }
+            }
             // o corte pela reprodução chega como erro de rede: não é falha da lista
-            Err(_) if cancel.load(Ordering::Relaxed) => self.emit(RuntimeEvent::StateChanged),
+            Err(_) if cancel.load(Ordering::Relaxed) => {
+                if self.is_current_job(job_key, job_id) {
+                    self.emit(RuntimeEvent::SourceRefreshEnded {
+                        source_id: source.id.clone(),
+                    });
+                    self.emit(RuntimeEvent::StateChanged);
+                }
+            }
             Err(_) if self.lists_on_hold() => {
-                self.set_deferred(&format!("fetch_deferred:{}", source.id), true);
-                self.emit(RuntimeEvent::StateChanged);
+                if self.is_current_job(job_key, job_id) {
+                    self.set_deferred(&format!("fetch_deferred:{}", source.id), true);
+                    self.emit(RuntimeEvent::SourceRefreshEnded {
+                        source_id: source.id.clone(),
+                    });
+                    self.emit(RuntimeEvent::StateChanged);
+                }
             }
             Err(e) => {
+                if !self.is_current_job(job_key, job_id) {
+                    return;
+                }
                 let message = e.user_message();
                 let code = e.diagnostic_code().to_string();
                 lock(&self.errors).insert(source.id.clone(), (message.clone(), code.clone()));

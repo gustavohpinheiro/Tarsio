@@ -49,7 +49,7 @@ import { AltOfferGate, enabledOnly, isListEnabled, nextVersion } from '../core/s
 import { profileIdentityKey, type Ctx, type Route, type Screen } from './ctx';
 import { clear, h } from './dom';
 import { loadingIndicator, LoadingStages, setLoadingLabel, withLoading } from './loading';
-import { applyStage, keepForKeyboard, rectMapperFor, viewportSize } from './layout';
+import { applyStage, rectMapperFor, shouldKeepStageForKeyboard, viewportSize } from './layout';
 import { isDesktopUi } from './desktopmode';
 import { isFluidUi, isMobileUi, isTouchUi, setImmersive } from './touch';
 import { FULLSCREEN } from '../player/adapter';
@@ -70,7 +70,7 @@ import { WatchedScreen } from './screens/watched';
 import { RecordingsScreen } from './screens/recordings';
 import { recordingEndKey, RecordingController } from '../core/recorder';
 import type { ProgramInfo, RecordingEntry } from '../types';
-import { browserDeviceLang, getLang, mapLocaleToLang, readTizenLocale, resolveInitialLangState, setLang, sourceErrorText, sourceFailureText, tr, type Lang } from './strings';
+import { browserDeviceLang, getLang, mapLocaleToLang, readTizenLocale, resolveInitialLangState, resolveSourceDiagnosis, setLang, sourceErrorText, sourceFailureText, tr, type Lang } from './strings';
 import { setLight } from './perfstate';
 import { applyTheme, watchSystemTheme } from './theme';
 import { MonotonicPercent } from '../core/progress';
@@ -81,6 +81,10 @@ import { TvRelay, allowRelayMessage, relayAccount, relayKey, relayText } from '.
 import { bindAccountDeletions, markAccountDirty } from '../core/account';
 import { base64url, randomBytes } from '../../../relay/public/protocol.js';
 import type { Secrets } from '../core/storage';
+
+export function thinSourcePhase(phase: string): StatusEvent['phase'] {
+  return phase === 'error' ? 'error' : phase === 'done' ? 'done' : phase === 'idle' ? 'idle' : 'download';
+}
 
 const RUST_SCREEN: Record<Route, string> = {
   home: 'home',
@@ -743,6 +747,14 @@ export class App implements Ctx {
     if (thin) {
       // catálogo no SQLite nativo: redesenha a tela montada sem recriar o DOM (sem IndexedDB, wasm ou Workers)
       (window as unknown as { __tnThinChanged?: () => void }).__tnThinChanged = () => { this.userRev++; this.reconcileAltServers(); this.followNativeIds(); this.refresh(); this.epg.maintainNative(); };
+      (window as unknown as { __tnThinSourceStatus?: (phase: string, sourceId: string, message: string, code?: string) => void }).__tnThinSourceStatus = (phase, sourceId, message, code) => {
+        if (!sourceId) return;
+        const d = message ? diagnosticKey(this.core.raw, message) : null;
+        const errText = d && d !== 'unknown' ? message : (code || message || '');
+        const p = thinSourcePhase(phase);
+        this.onStatus({ phase: p, sourceId, message: errText });
+        if (p === 'download' || p === 'idle') this.refresh();
+      };
       (window as unknown as { __tnThinEpgFailed?: (message: string) => void }).__tnThinEpgFailed = (message) => { this.toast(message); this.refresh(); };
       (window as unknown as { __tnThinAccessChanged?: (profile: string) => void }).__tnThinAccessChanged = (profile) => {
         this.dropHomeLinkForProfile(profile);
@@ -874,6 +886,7 @@ export class App implements Ctx {
   private immersive = false;
 
   private fitKey = '';
+  private modalRepositioned = false;
 
   /** Escala o palco para a janela; só refaz se o tamanho mudou (barato para chamar no `tick`). */
   private fit(): void {
@@ -885,14 +898,29 @@ export class App implements Ctx {
       { w: window.screen?.width ?? 0, h: window.screen?.height ?? 0 },
     );
     const key = v.w + 'x' + v.h;
-    if (key === this.fitKey) return;
+    if (key === this.fitKey) {
+      if (this.modalRepositioned) {
+        this.modal?.repositionForViewport(0);
+        this.modalRepositioned = false;
+      }
+      return;
+    }
     const a = document.activeElement as HTMLElement | null;
     const typing = !!a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable);
-    if (!isDesktopUi() && keepForKeyboard(this.fitSize, v, typing)) return;
+    if (shouldKeepStageForKeyboard(this.fitSize, v, typing, isDesktopUi(), isFluidUi())) {
+      if (isTouchUi()) {
+        this.modal?.repositionForViewport(v.h);
+        this.modalRepositioned = true;
+      }
+      return;
+    }
+    this.modal?.repositionForViewport(0);
+    this.modalRepositioned = false;
     this.fitKey = key;
     this.fitSize = v;
     const wasMobile = isMobileUi();
     applyStage(this.stage, v.w, v.h);
+    if (isFluidUi() && typing) this.modal?.keepFocusVisible();
     // computador e celular: o vídeo em tela cheia acompanha a janela
     if (isFluidUi() && this.playback && this.core.snapshot().screen === 'player') this.playback.setRect(FULLSCREEN);
     else this.playback?.refitRect();
@@ -1091,8 +1119,8 @@ export class App implements Ctx {
   private offerAltServer(id: string, sanitized: string, raw: string): void {
     const source = this.core.snapshot().sources.find((s) => s.id === id);
     if (!source) return;
-    const busy = this.core.snapshot().screen === 'player' || this.modal.open;
-    const diagnosis = diagnosticKey(this.core.raw, raw);
+    const busy = this.core.snapshot().screen === 'player' || this.core.snapshot().screen === 'onboarding' || this.modal.open;
+    const diagnosis = resolveSourceDiagnosis(this.core.raw, raw);
     const online = typeof navigator === 'undefined' || navigator.onLine !== false;
     if (!this.altOffers.failed(id, isListEnabled(this.core.raw, id), busy, diagnosis, online)) return;
     const hasAlt = !!this.prefs().altServers?.[id];
@@ -1105,6 +1133,7 @@ export class App implements Ctx {
   }
   private wasPlaying = false;
   private wasWatching = false;
+  private manualRefreshes = new Set<string>();
 
   private onStatus(e: StatusEvent): void {
     const src = this.core.snapshot().sources.find((s) => s.id === e.sourceId)?.name ?? e.message;
@@ -1113,11 +1142,22 @@ export class App implements Ctx {
     const known = !!e.total && (e.loaded ?? 0) <= e.total;
     const percent = this.stagePercent.next(taskId, `${e.phase} ${e.message}`, known ? (e.loaded ?? 0) * 100 / e.total! : undefined);
     if (e.phase === 'download') {
+      if (e.sourceId) {
+        const errors = this.store.load<Record<string, string>>('source_errors', {});
+        if (e.sourceId in errors) {
+          delete errors[e.sourceId];
+          this.store.save('source_errors', errors);
+        }
+      }
       const amount = percent !== undefined ? ` ${percent}%` : e.loaded ? ` ${(e.loaded / 1048576).toFixed(1)} MB` : '';
       text = tr('status.downloading', src) + amount;
     } else if (e.phase === 'parse') text = tr('status.parsing', src);
     else if (e.phase === 'epg') text = tr('status.epg');
-    else if (e.phase === 'idle') text = '';
+    else if (e.phase === 'idle') {
+      text = '';
+      if (e.sourceId) this.manualRefreshes?.delete(e.sourceId);
+      if (this.screen instanceof OnboardingScreen) this.screen.onLoadIdle(e.sourceId);
+    }
     else if (e.phase === 'done' && e.sourceId?.startsWith('epg:')) {
       // Guia (EPG): já foi publicado e recasado pelo gerenciador; nada de registro de lista, erro de lista nem novo recasamento.
       text = '';
@@ -1129,6 +1169,9 @@ export class App implements Ctx {
       this.persistUser();
       if (e.sourceId) {
         const f = this.store.load<Record<string, number>>('fetched', {});
+        const first = !(e.sourceId in f);
+        const manual = this.manualRefreshes?.delete(e.sourceId) ?? false;
+        const thin = isThinShell();
         f[e.sourceId] = this.nowSec();
         this.store.save('fetched', f);
         const errors = this.store.load<Record<string, string>>('source_errors', {});
@@ -1141,14 +1184,16 @@ export class App implements Ctx {
           const results = this.store.load<Record<string, { added: number; removed: number }>>('source_results', {});
           results[e.sourceId] = { added: e.diff.added.reduce((a, b) => a + b, 0), removed: e.diff.removed.reduce((a, b) => a + b, 0) };
           this.store.save('source_results', results);
-          this.toast(tr('source.updated', src, e.diff.added[1], e.diff.added[2], e.diff.added[0]));
-        } else this.toast(tr('status.done', src));
-        void this.epg?.rematch().catch(() => {});
+          if (!thin || first || manual) this.toast(tr('source.updated', src, e.diff.added[1], e.diff.added[2], e.diff.added[0]));
+        } else if (!thin || first || manual) this.toast(tr('status.done', src));
+        // No casco fino o núcleo nativo já atualiza o casamento do EPG ao gravar a fonte.
+        if (!thin) void this.epg?.rematch().catch(() => {});
       }
       this.refresh();
     } else if (e.phase === 'error') {
       text = '';
       if (e.sourceId) {
+        this.manualRefreshes?.delete(e.sourceId);
         const errors = this.store.load<Record<string, string>>('source_errors', {});
         errors[e.sourceId] = this.core.raw.sanitize_source_error?.(e.message) ?? e.message;
         this.store.save('source_errors', errors);
@@ -1229,6 +1274,11 @@ export class App implements Ctx {
         if (this.entryTimer) clearTimeout(this.entryTimer);
         this.entryTimer = setTimeout(() => this.tick(), 1500);
       }
+      if (action.type === 'refresh_source' && typeof action.id === 'string') {
+        (this.manualRefreshes ??= new Set()).add(action.id);
+      } else if (action.type === 'add_source' && action.source && typeof (action.source as { id?: unknown }).id === 'string') {
+        (this.manualRefreshes ??= new Set()).add((action.source as { id: string }).id);
+      }
       fx = this.core.dispatch(action);
     } catch (e) {
       this.toast(String(e instanceof Error ? e.message : e));
@@ -1270,6 +1320,28 @@ export class App implements Ctx {
     this.exec.execute(effects);
     if (isThinShell()) this.reconcileAltServers();
     this.refresh();
+  }
+
+  editSource(id: string): void {
+    if (!this.core.raw.sensitive_allowed()) {
+      let child = false;
+      try {
+        const st = JSON.parse(this.core.raw.profiles()) as { active: string; profiles: { id: string; child?: boolean }[] };
+        child = !!st.profiles.find(p => p.id === st.active)?.child;
+      } catch {
+        child = false;
+      }
+      if (child) {
+        this.toast(tr('profile.child_pin_required'));
+        return;
+      }
+      this.modal.pin(tr('set.pin_unlock'), (pin) => {
+        if (!this.unlockPin(pin)) return tr('set.pin_wrong');
+        window.setTimeout(() => new SettingsScreen(this).editSource(id), 0);
+      }, 4, 8);
+      return;
+    }
+    new SettingsScreen(this).editSource(id);
   }
 
   private settingsSection?: string;
@@ -2219,7 +2291,14 @@ export class App implements Ctx {
   }
 
   isLoading(): boolean {
-    return this.exec.isLoading();
+    if (isThinShell()) {
+      const raw = this.core.raw.busy_sources?.();
+      if (typeof raw === 'string') {
+        try { return (JSON.parse(raw) as unknown[]).length > 0; } catch {}
+      }
+      return false;
+    }
+    return this.exec?.isLoading() ?? false;
   }
 
   isBootLoading(): boolean { return !this.bootCatalogReady; }
@@ -2256,7 +2335,7 @@ export class App implements Ctx {
       if (snap.screen !== 'home') this.override = null;
     }
     if (snap.notice && snap.notice.key !== this.lastNotice) {
-      this.toast(snap.notice.text);
+      if (!(key === 'onboarding' && snap.notice.key === 'notice.fetch_failed')) this.toast(snap.notice.text);
     }
     this.lastNotice = snap.notice?.key ?? '';
 
@@ -2328,7 +2407,7 @@ export class App implements Ctx {
     if (resumed) s = resumed.screen;
     else switch (key) {
       case 'onboarding':
-        s = new OnboardingScreen(this, () => this.chooseSourceType(), () => new SettingsScreen(this).openAccountSignIn());
+        s = new OnboardingScreen(this, () => this.chooseSourceType(), () => new SettingsScreen(this).openAccountSignIn(), (id) => this.editSource(id));
         break;
       case 'live':
         s = new LiveScreen(this);
