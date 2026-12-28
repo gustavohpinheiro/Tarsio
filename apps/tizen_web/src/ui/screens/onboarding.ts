@@ -9,7 +9,7 @@ import type { LogicalKey } from '../../input/keys';
 import type { Ctx, Screen } from '../ctx';
 import { clear, h, LOGO_SVG } from '../dom';
 import { isDesktopUi, shellCall } from '../desktopmode';
-import { isListEnabled } from '../../core/source-gate';
+import { isListEnabled, sourceHasStoredItems } from '../../core/source-gate';
 import { isTouchUi } from '../touch';
 import { resolveSourceErrorMessage, setLang, tr, type Lang } from '../strings';
 import { loadingIndicator } from '../loading';
@@ -143,17 +143,7 @@ export class OnboardingScreen implements Screen {
   }
 
   private sourceHasContent(id: string): boolean {
-    const rawCounts = this.ctx.core.raw.source_counts?.(id);
-    if (typeof rawCounts === 'string') {
-      try {
-        const c = JSON.parse(rawCounts) as { live?: number; vod?: number; series?: number };
-        return (c.live ?? 0) + (c.vod ?? 0) + (c.series ?? 0) > 0;
-      } catch {
-        /* fall through to snapshot counts */
-      }
-    }
-    const c = this.ctx.snap().counts;
-    return !!c && (c.live ?? 0) + (c.vod ?? 0) + (c.series ?? 0) > 0;
+    return sourceHasStoredItems(this.ctx.core.raw, id, this.ctx.snap().counts);
   }
 
   private importErrorReason(rawErr: string): string {

@@ -3738,3 +3738,43 @@ fn novos_metodos_da_ponte_respeitam_perfil_infantil_e_pin_pendente() {
     assert_eq!(json(&e2, "profiles", "[]")["auth_pending"], false);
     assert_eq!(json(&e2, "favorite_folders", "[]"), serde_json::json!([{"id": "fa", "name": "Adulto", "count": 1}]));
 }
+
+#[test]
+fn source_catalog_count_distingue_ausente_de_conteudo_oculto_ou_bloqueado() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let loaded = e.add_source_m3u_bytes("Lista".into(), LIST.as_bytes().to_vec()).unwrap();
+    let _ = call(&e, "dispatch", &serde_json::json!([
+        serde_json::json!({
+            "type": "sources_loaded",
+            "sources": [{
+                "id": "vazia", "name": "Vazia", "kind": "m3u_url",
+                "url": "http://127.0.0.1:9/vazia.m3u", "username": null, "secret_ref": null, "user_agent": null, "refresh_hours": 0
+            }]
+        }).to_string()
+    ]).to_string());
+    e.set_active_source(loaded.clone());
+    assert!(e.wait_idle(20_000));
+
+    // Oculta todas as categorias da lista carregada: `source_counts` visível zera, mas o catálogo ainda tem conteúdo
+    for kind in ["live", "vod", "series"] {
+        let cats = json(&e, "categories", &serde_json::json!([kind]).to_string());
+        let raw_ids: Vec<String> = cats
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap().rsplit(':').next().unwrap().to_string())
+            .collect();
+        if !raw_ids.is_empty() {
+            let batch = serde_json::to_string(&raw_ids).unwrap();
+            assert_eq!(call(&e, "organize_categories_batch", &serde_json::json!([loaded, kind, batch, "hide"]).to_string()), "u");
+        }
+    }
+    assert_eq!(json(&e, "source_counts", &serde_json::json!([loaded]).to_string()), serde_json::json!({"live": 0, "vod": 0, "series": 0}));
+    let hidden_total = call(&e, "source_catalog_count", &serde_json::json!([loaded]).to_string());
+    assert!(hidden_total.starts_with('n'), "esperava número de catálogo guardado, veio {hidden_total}");
+    assert!(hidden_total[1..].parse::<f64>().unwrap() > 0.0);
+
+    let absent_total = call(&e, "source_catalog_count", r#"["vazia"]"#);
+    assert_eq!(absent_total, "n0");
+}

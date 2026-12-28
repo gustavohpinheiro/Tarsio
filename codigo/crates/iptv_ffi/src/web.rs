@@ -1599,6 +1599,20 @@ impl Engine {
                 let c = self.source_stats(arg_str(a, 0)).map_err(|e| e.to_string())?;
                 s(json!({"live": c.channels, "vod": c.movies, "series": c.series}).to_string())
             }
+            "source_catalog_count" => {
+                let id = arg_str(a, 0);
+                let total = self
+                    .rt
+                    .read(|st| {
+                        if st.source(&id).ok().flatten().is_none() {
+                            Ok(0)
+                        } else {
+                            st.source_catalog_count(&id)
+                        }
+                    })
+                    .map_err(store_err)?;
+                n(total as f64)
+            }
             "busy_sources" => s(json!(self.rt.busy_sources()).to_string()),
             "set_source_enabled" => {
                 self.set_source_enabled(arg_str(a, 0), arg_bool(a, 1)).map_err(|e| e.to_string())?;

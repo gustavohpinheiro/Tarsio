@@ -10,6 +10,29 @@ export function isListEnabled(raw: EnabledApi | undefined, id: string): boolean 
   return raw?.source_enabled?.(id) !== false;
 }
 
+interface CountsApi {
+  source_catalog_count?: (id: string) => number;
+  source_counts?: (id: string) => string;
+}
+
+/** Indica se a lista já tem itens gravados (incluindo ocultos/bloqueados) para não confundir "ausente" com "oculto". */
+export function sourceHasStoredItems(
+  raw: CountsApi | undefined,
+  id: string,
+  fallbackCounts?: { live?: number; vod?: number; series?: number } | null,
+): boolean {
+  const catalogCount = raw?.source_catalog_count?.(id);
+  if (typeof catalogCount === 'number' && Number.isFinite(catalogCount)) return catalogCount > 0;
+  const rawCounts = raw?.source_counts?.(id);
+  if (typeof rawCounts === 'string') {
+    try {
+      const c = JSON.parse(rawCounts) as { live?: number; vod?: number; series?: number };
+      return (c.live ?? 0) + (c.vod ?? 0) + (c.series ?? 0) > 0;
+    } catch { /* fallback below */ }
+  }
+  return !!fallbackCounts && (fallbackCounts.live ?? 0) + (fallbackCounts.vod ?? 0) + (fallbackCounts.series ?? 0) > 0;
+}
+
 /** Só as listas ligadas: desligada não atualiza, não tem agenda e não fala com o provedor. */
 export function enabledOnly<T extends { id: string }>(list: T[], raw: EnabledApi | undefined): T[] {
   return list.filter(s => isListEnabled(raw, s.id));

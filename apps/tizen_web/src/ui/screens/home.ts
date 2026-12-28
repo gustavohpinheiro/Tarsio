@@ -26,7 +26,7 @@ import { HRail } from '../rail';
 import { profile } from '../perfstate';
 import { MainScreen } from '../shell';
 import { fmtDateTime, fmtDuration, fmtNumber, getLang, resolveSourceErrorMessage, tr, type Lang } from '../strings';
-import { isListEnabled } from '../../core/source-gate';
+import { isListEnabled, sourceHasStoredItems } from '../../core/source-gate';
 import { toggleWatched, watchToggleClick } from '../watched';
 import { removeContinue, removeRecentLive } from '../history';
 
@@ -520,21 +520,12 @@ export class HomeScreen extends MainScreen {
     return defs.filter((d) => d.items.length > 0);
   }
 
-  private sourceHasStoredItems(id: string): boolean {
-    const rawCounts = this.ctx.core.raw.source_counts?.(id);
-    if (typeof rawCounts !== 'string') return false;
-    try {
-      const c = JSON.parse(rawCounts) as { live?: number; vod?: number; series?: number };
-      return (c.live ?? 0) + (c.vod ?? 0) + (c.series ?? 0) > 0;
-    } catch { return false; }
-  }
-
   private failedEmptySource(): { source: SourceInfo; error: string } | null {
     const snap = this.ctx.snap();
     if (!snap.sources.length) return null;
     if ((snap.counts.live ?? 0) + (snap.counts.vod ?? 0) + (snap.counts.series ?? 0) > 0) return null;
     if (showHomeSkeleton(this.ctx.isLoading(), !!this.ctx.isBootLoading?.(), 0)) return null;
-    if (snap.sources.some((s) => isListEnabled(this.ctx.core.raw, s.id) && this.sourceHasStoredItems(s.id))) return null;
+    if (snap.sources.some((s) => isListEnabled(this.ctx.core.raw, s.id) && sourceHasStoredItems(this.ctx.core.raw, s.id))) return null;
     try {
       const ps = JSON.parse(this.ctx.core.raw.profiles?.() ?? '') as { active?: string; auth_pending?: boolean; profiles?: { id: string; child?: boolean }[] };
       if (ps.auth_pending) return null;

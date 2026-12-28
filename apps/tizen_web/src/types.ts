@@ -552,6 +552,8 @@ export interface EngineApi {
   /** Ids (JSON) das outras versões visíveis do mesmo título, sem o próprio id (progresso e "assistido" valem pelo objeto). */
   version_siblings?(id: string): string;
   source_counts(source: string): string;
+  /** Total de itens gravados da geração atual da fonte, incluindo ocultas e bloqueadas (casco fino). */
+  source_catalog_count?(source: string): number;
   busy_sources?(): string;
   set_source_enabled(source: string, enabled: boolean): void;
   use_only_source(source: string): void;

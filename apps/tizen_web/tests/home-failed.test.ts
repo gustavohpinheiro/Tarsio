@@ -300,4 +300,34 @@ describe('Início com fonte inicial falhada (caminho real)', () => {
     expect(childApp.toast).toHaveBeenCalledWith(tr('profile.child_pin_required'));
     expect(childApp.modal.pin).not.toHaveBeenCalled();
   });
+
+  it('no casco fino (Android/desktop), lista com tudo oculto ou bloqueado cujo refresh falha não exibe falha de carga nem revela conteúdo oculto', () => {
+    const t = makeCtx();
+    t.core.dispatch({
+      type: 'sources_loaded',
+      sources: [{ id: 's1', name: 'TudoOculto', kind: 'm3u_url', url: 'http://x.invalid/a.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: 24 }],
+    });
+    // Simula WebView fino Android/desktop: `source_counts` filtra ocultas/bloqueadas (retorna 0),
+    // enquanto `source_catalog_count` distingue catálogo guardado (> 0) de ausente (0).
+    let rawCatalog = 5;
+    t.engine.source_counts = () => JSON.stringify({ live: 0, vod: 0, series: 0 });
+    t.engine.source_catalog_count = () => rawCatalog;
+    t.store.save('source_errors', { s1: 'provider_down' });
+
+    const home = new HomeScreen(t.ctx);
+    t.attachHome(home);
+    home.onShow();
+    const root = home.el as unknown as El;
+    expect(root.querySelector('.home-failed-empty')).toBeNull();
+    const plainTexts = root.all().map(n => n.textContent).join(' ');
+    expect(plainTexts).not.toContain(tr('first.import_failed'));
+    expect(plainTexts).not.toContain('TudoOculto');
+    expect(plainTexts).toContain(tr('home.hint'));
+
+    // Quando o catálogo realmente está ausente (`source_catalog_count === 0`), exibe o aviso de falha
+    rawCatalog = 0;
+    t.store.save('source_errors', { s1: 'removed' });
+    home.refresh();
+    expect(root.querySelector('.home-failed-empty')).not.toBeNull();
+  });
 });
