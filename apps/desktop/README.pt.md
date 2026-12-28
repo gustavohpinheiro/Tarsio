@@ -30,15 +30,17 @@ ilegíveis ou opacas mantêm o HTTP sem busca do FFmpeg (`curl-enabled=no`) para
 ao vivo, o núcleo lê a playlist sequencialmente — e, quando uma mestre escolhe uma variante, lê também a variante
 escolhida — fechando cada conexão e seguindo redirecionamentos; entrega ao mpv o endereço final (guardando o original
 como fallback único em qualquer falha antes do primeiro quadro, aberto diretamente sem reler) e ativa libcurl apenas
-quando segmentos, chaves e mapa de inicialização ficam no mesmo esquema, host e porta do endereço final. Variantes e
-playlists de origem dividida ou ilegíveis seguem no HTTP do FFmpeg para servidores comuns fecharem o socket da lista
-antes dos segmentos. Para filmes e séries, só a playlist mestre é pré-lida (variantes não são sondadas à parte).
-Limites conhecidos: filmes e séries não são pré-lidos como mídia direta (para o painel não contar dois acessos),
-portanto um filme redirecionado para outro host/porta mantém os dois sockets; do mesmo modo, um segmento HLS que
-redirecione sozinho para outro host/porta abre um segundo socket com libcurl ativo. HLS e DASH são baixados um segmento
-por vez. Uma playlist mestre HLS escolhe a qualidade de maior banda que cabe na tela, com codec suportado e o áudio
-junto. Na dúvida (faixas de legenda ou de câmera, variáveis) o app abre a própria mestre, e aí são duas conexões. Um
-fluxo cujo áudio só existe em faixa separada precisa das duas, como em todo player.
+quando segmentos, chaves e mapa de inicialização ficam no mesmo esquema, host e porta do endereço final. Variantes e playlists de origem dividida ou ilegíveis — bem como mestres abertas sem variante escolhida (legendas,
+câmeras, variáveis ou áudio apenas em faixa separada) — seguem no HTTP do FFmpeg para servidores comuns fecharem cada
+socket da lista antes dos segmentos. Para filmes e séries, só a playlist mestre é pré-lida (variantes não são sondadas
+à parte). Limites conhecidos: filmes e séries não são pré-lidos como mídia direta (para o painel não contar dois
+acessos), portanto um filme redirecionado para outro host/porta mantém os dois sockets; do mesmo modo, um segmento HLS
+que redirecione sozinho para outro host/porta abre um segundo socket com libcurl ativo. HLS e DASH são baixados um
+segmento por vez. Uma playlist mestre HLS escolhe a qualidade de maior banda que cabe na tela, com codec suportado e
+o áudio junto. Na dúvida (faixas de legenda ou de câmera, variáveis) o app abre a própria mestre: em servidores comuns
+que honram `Connection: close`, as listas e legendas sequenciais fecham antes dos segmentos (uma conexão); já em
+servidores que ignoram `Connection: close` ou quando o áudio só existe em faixa separada, são duas conexões, como em
+todo player.
 
 Ainda não há: gravação (escondida), Chromecast, busca por voz.
 

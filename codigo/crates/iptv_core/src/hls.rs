@@ -280,8 +280,8 @@ pub fn inspect_target(bytes: &[u8], final_url: &str, max_height: u32) -> Option<
             if let Some(variant) = select_variant(bytes, final_url, max_height) {
                 return Some(HlsTarget { url: variant, master: true, segments: Vec::new(), same_origin: false });
             }
-            let (segments, same_origin) = collect_refs(&text, &base, true);
-            Some(HlsTarget { url: final_url.to_string(), master: true, segments, same_origin })
+            let (segments, _) = collect_refs(&text, &base, true);
+            Some(HlsTarget { url: final_url.to_string(), master: true, segments, same_origin: false })
         }
     }
 }
@@ -537,5 +537,25 @@ mod tests {
         assert!(!inspect_target(split_map.as_bytes(), base, 1080).unwrap().same_origin);
 
         assert_eq!(inspect_target(b"not an hls playlist", base, 1080), None);
+    }
+
+    #[test]
+    fn mestre_sem_variante_escolhida_nunca_marca_same_origin() {
+        let base = "http://panel.invalid/live/master.m3u8";
+        let sub_master = "#EXTM3U\n\
+            #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"s\",NAME=\"pt\",URI=\"sub.m3u8\"\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=1000000,SUBTITLES=\"s\"\nvideo.m3u8\n";
+        let cam_master = "#EXTM3U\n\
+            #EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID=\"c\",NAME=\"cam\",URI=\"cam.m3u8\"\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=1000000,VIDEO=\"c\"\nvideo.m3u8\n";
+        let audio_master = "#EXTM3U\n\
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"pt\",URI=\"audio.m3u8\"\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO=\"a\"\nvideo.m3u8\n";
+        for body in [sub_master, cam_master, audio_master] {
+            let target = inspect_target(body.as_bytes(), base, 1080).unwrap();
+            assert!(target.master, "{body}");
+            assert_eq!(target.url, base);
+            assert!(!target.same_origin, "segments were not read: {body}");
+        }
     }
 }

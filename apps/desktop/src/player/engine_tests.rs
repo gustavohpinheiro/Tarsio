@@ -2105,6 +2105,61 @@ fn live_hls_master_variant_redirect_or_split_segments_keeps_one_connection() {
 }
 
 #[test]
+fn live_hls_master_with_subtitles_and_split_segments_keeps_one_connection() {
+    let _turn = alone();
+    let shared = Arc::new(Mutex::new(Log::default()));
+
+    let cdn = serve_shared(
+        Arc::clone(&shared),
+        |path, _| match path {
+            "/v0.ts" | "/v1.ts" => Some(CLIP.repeat(3)),
+            "/sub0.vtt" => Some(b"WEBVTT\n\n00:00:00.000 --> 00:00:05.000\noi\n".to_vec()),
+            _ => None,
+        },
+        false,
+        false,
+    );
+    let cdn_base = cdn.base.clone();
+    let panel = serve_shared(
+        Arc::clone(&shared),
+        move |path, _| match path {
+            "/master_sub.m3u8" => Some(
+                b"#EXTM3U\n\
+                  #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"pt\",LANGUAGE=\"pt\",DEFAULT=YES,URI=\"sub.m3u8\"\n\
+                  #EXT-X-STREAM-INF:BANDWIDTH=1000000,SUBTITLES=\"subs\"\nvideo.m3u8\n"
+                    .to_vec(),
+            ),
+            "/video.m3u8" => Some(
+                format!(
+                    "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n\
+                     #EXTINF:1,\n{cdn_base}/v0.ts\n#EXTINF:1,\n{cdn_base}/v1.ts\n"
+                )
+                .into_bytes(),
+            ),
+            "/sub.m3u8" => Some(
+                format!(
+                    "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n\
+                     #EXTINF:1,\n{cdn_base}/sub0.vtt\n"
+                )
+                .into_bytes(),
+            ),
+            _ => None,
+        },
+        false,
+        false,
+    );
+
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/master_sub.m3u8", panel.base), true);
+    assert!(wait_for(&events, |e| e["g"] == 1 && e["v"] == "playing"), "{:?}", lock(&events));
+    player.shutdown();
+
+    let log = lock(&shared);
+    assert!(log.paths.iter().any(|p| p == "/v0.ts"), "{:?}", log.paths);
+    assert_eq!(log.concurrent, 1, "opened {} connections across panel+cdn: {:?}", log.concurrent, log.paths);
+}
+
+#[test]
 fn single_use_redirect_and_variant_fall_back_on_any_failure_before_picture() {
     let _turn = alone();
     let shared = Arc::new(Mutex::new(Log::default()));

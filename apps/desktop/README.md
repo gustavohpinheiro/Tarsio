@@ -30,15 +30,17 @@ non-seekable HTTP (`curl-enabled=no`) so live streams are never sought. Before o
 playlist sequentially — and, when a master playlist selects a variant, reads the chosen variant as well — closing each
 connection and following redirects; it hands mpv the final address (keeping the original as a one-time fallback on any
 failure before the first picture, opened directly without re-reading it) and enables libcurl only when every segment, key
-and init map shares the same scheme, host and port as that final address. Split-origin or unreadable variants and media
-playlists stay on FFmpeg HTTP so ordinary servers close the playlist socket before opening segments. For movies and
-series, only a master playlist is pre-read (variants are not probed separately). Known limits: movies/series are never
-pre-read as direct media (so panels do not count two views), so a movie that redirects to another host/port keeps both
-sockets; likewise, an individual HLS segment that itself redirects to another host/port opens a second socket while
-libcurl is active. HLS and DASH are fetched one segment at a time. An HLS master playlist selects the highest bandwidth
-that fits the screen, among supported codecs, with its audio inside. The app opens the master itself when in doubt
-(subtitle or camera renditions, variables), and two connections are used then. A stream whose audio only exists as a
-separate rendition needs both, as in every player.
+and init map shares the same scheme, host and port as that final address. Split-origin or unreadable variants and media playlists — as well as masters opened without a chosen variant
+(separate subtitles, cameras, variables, or audio only in a separate rendition) — stay on FFmpeg HTTP so ordinary
+servers close each playlist socket before opening segments. For movies and series, only a master playlist is pre-read
+(variants are not probed separately). Known limits: movies/series are never pre-read as direct media (so panels do not
+count two views), so a movie that redirects to another host/port keeps both sockets; likewise, an individual HLS
+segment that itself redirects to another host/port opens a second socket while libcurl is active. HLS and DASH are
+fetched one segment at a time. An HLS master playlist selects the highest bandwidth that fits the screen, among
+supported codecs, with its audio inside. The app opens the master itself when in doubt (subtitle or camera renditions,
+variables): on ordinary servers that honor `Connection: close`, sequential playlists and subtitle segments close before
+the next request (one connection); a server that ignores `Connection: close` or a stream whose audio only exists as a
+separate rendition needs two, as in every player.
 
 Not available yet: recording (hidden), Chromecast, voice search.
 
