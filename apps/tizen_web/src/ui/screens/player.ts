@@ -513,9 +513,10 @@ export class PlayerScreen implements Screen {
         }).catch(() => undefined).then(() => { if (this.nextButtonLoading === id) this.nextButtonLoading = null; });
       }
     }
-    // Em retrato a barra tem no máximo 336 px (em 360 px): ações menos usadas vão para Mais
+    // Em retrato a barra tem no máximo 336 px (em 360 px): Pular abertura fica visível fora do erro; ações menos usadas vão para Mais
     if (isPortraitMobileUi()) {
-      for (const b of [this.btnLast, this.btnCatchup, this.btnMiniGuide, this.btnNext, this.btnSkip, this.btnRecord, this.btnCast]) b.style.display = 'none';
+      for (const b of [this.btnLast, this.btnCatchup, this.btnMiniGuide, this.btnNext, this.btnRecord, this.btnCast]) b.style.display = 'none';
+      if (st === 'error') this.btnSkip.style.display = 'none';
     }
     this.paintFocus();
     this.set('num', this.chNum, !isLocal && ch?.number ? String(ch.number) : '');
@@ -1157,10 +1158,6 @@ export class PlayerScreen implements Screen {
         if (id && pb.nextEpisodeCached(id)) {
           add(tr('player.next_button'), () => { void pb.nextEpisodeOf(id).then(next => { if (next && pb.currentId === id) this.ctx.playItem(next.id, 'start'); }).catch(() => this.ctx.toast('Não foi possível carregar os episódios')); });
         }
-        const sid = this.seriesId();
-        const hasMark = !!(sid && this.ctx.prefs?.().introBySeries?.[sid]);
-        const canSkip = (hasMark && this.introTarget() !== null) || this.canManualSkip(sid, live);
-        if (canSkip) add(hasMark ? tr('series.skip_intro') : tr('series.skip_intro_manual', this.manualSkipSeconds()), () => this.skipIntro());
       }
       if (!isLocal && this.ctx.recorder?.isRecordingEnabled()) {
         const recThis = !!(pb.currentId && this.ctx.recorder.isRecordingChannel(pb.currentId));
