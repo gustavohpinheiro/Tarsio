@@ -391,11 +391,15 @@ impl Player {
             self.finish_retiring();
             let audio = lock(&self.audio_state);
             let mut engine = lock(&self.engine);
-            if self.quit.swap(false, Ordering::SeqCst) {
+            if self.quit.swap(false, Ordering::SeqCst)
+                || engine.as_ref().is_some_and(|inst| inst.discard.load(Ordering::SeqCst))
+            {
                 let stale = engine.take();
                 drop(engine);
                 drop(audio);
                 if let Some(inst) = stale {
+                    inst.discard.store(true, Ordering::SeqCst);
+                    let _ = inst.mpv.command(&["quit"]);
                     drop(inst.mpv);
                     let _ = inst.thread.join();
                 }
@@ -854,6 +858,7 @@ impl EventLoop {
                 session.http_error = None;
                 session.probe_error = None;
                 session.current_url = master.clone();
+                self.discard.store(true, Ordering::SeqCst);
                 return FinishAction::RetryCrossOrigin {
                     generation,
                     master,
@@ -884,6 +889,7 @@ impl EventLoop {
         }
         self.stage.set_awake(false);
         if self.curl_used.swap(false, Ordering::SeqCst) {
+            self.discard.store(true, Ordering::SeqCst);
             FinishAction::Retire
         } else {
             FinishAction::Done
@@ -1349,5 +1355,92 @@ mod tests {
         let action = events.finish(&mut session, Some("loading failed".into()));
         assert!(matches!(action, FinishAction::RetryCrossOrigin { .. }));
         assert_eq!(session.probe_error, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn finish_marks_discard_while_session_locked_and_engine_refuses_it() {
+        struct NoopStage;
+        impl Stage for NoopStage {
+            fn video_window(&self) -> Option<isize> { None }
+            fn set_video_visible(&self, _v: bool) {}
+            fn set_video_rect(&self, _x: f64, _y: f64, _w: f64, _h: f64, _c: f64) {}
+            fn set_video_rect_clipped(&self, _s: layout::Rect, _c: layout::Rect, _cw: f64) {}
+            fn run_script(&self, _s: String) {}
+            fn set_awake(&self, _a: bool) {}
+            fn filter_folder(&self) -> PathBuf { PathBuf::new() }
+            fn hls_variant(&self, _u: &str, _a: &str, _l: bool, _c: &AtomicBool) -> HlsProbe { HlsProbe::default() }
+            fn hold_background(&self) {}
+        }
+
+        let vendor = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vendor");
+        let open_mpv = || {
+            let mut opts = options(None);
+            opts.extend([("vo", "null".into()), ("ao", "null".into())]);
+            Arc::new(Mpv::open(&mpv::library_candidates(&vendor), &opts).expect("libmpv"))
+        };
+        let mut player = Player::new(Arc::new(NoopStage), vendor.clone());
+        player.overrides = vec![("vo", "null".into()), ("ao", "null".into())];
+        let player = Arc::new(player);
+
+        // 1. finish() returning Retire must mark `discard` before releasing `session`.
+        let retire_discard = Arc::new(AtomicBool::new(false));
+        let retire_events = EventLoop {
+            mpv: open_mpv(),
+            player: Arc::downgrade(&player),
+            stage: Arc::clone(&player.stage),
+            session: Arc::clone(&player.session),
+            engine: Arc::clone(&player.engine),
+            retiring: Arc::clone(&player.retiring),
+            closing: Arc::clone(&player.closing),
+            quit: Arc::clone(&player.quit),
+            discard: Arc::clone(&retire_discard),
+            curl_used: Arc::new(AtomicBool::new(true)),
+        };
+        let mut retire_session = Session { generation: 1, active: true, ..Session::default() };
+        assert!(matches!(retire_events.finish(&mut retire_session, Some("failed".into())), FinishAction::Retire));
+        assert!(retire_discard.load(Ordering::SeqCst), "finish returning Retire did not set discard before unlocking session");
+
+        // 2. finish() returning RetryCrossOrigin must also mark `discard` before releasing `session`.
+        let retry_discard = Arc::new(AtomicBool::new(false));
+        let retry_events = EventLoop {
+            mpv: open_mpv(),
+            player: Arc::downgrade(&player),
+            stage: Arc::clone(&player.stage),
+            session: Arc::clone(&player.session),
+            engine: Arc::clone(&player.engine),
+            retiring: Arc::clone(&player.retiring),
+            closing: Arc::clone(&player.closing),
+            quit: Arc::clone(&player.quit),
+            discard: Arc::clone(&retry_discard),
+            curl_used: Arc::new(AtomicBool::new(true)),
+        };
+        let mut retry_session = Session {
+            generation: 2,
+            active: true,
+            live: true,
+            resolved: true,
+            http_error: Some(403),
+            current_url: "http://edge.invalid/v.m3u8".into(),
+            fallback: Some("http://panel.invalid/m.m3u8".into()),
+            ..Session::default()
+        };
+        assert!(matches!(
+            retry_events.finish(&mut retry_session, Some("failed".into())),
+            FinishAction::RetryCrossOrigin { .. }
+        ));
+        assert!(retry_discard.load(Ordering::SeqCst), "finish returning RetryCrossOrigin did not set discard before unlocking session");
+
+        // 3. engine() must refuse a discarded instance sitting in `engine` and open a fresh one.
+        let stale = open_mpv();
+        *lock(&player.engine) = Some(EngineInstance {
+            mpv: Arc::clone(&stale),
+            discard: Arc::new(AtomicBool::new(true)),
+            thread: std::thread::spawn(|| {}),
+        });
+        let fresh = player.engine().expect("fresh engine");
+        assert!(!Arc::ptr_eq(&stale, &fresh), "engine() handed out a discarded instance");
+        drop(stale);
+        player.shutdown();
     }
 }
