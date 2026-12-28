@@ -2269,7 +2269,14 @@ export class App implements Ctx {
   }
 
   isLoading(): boolean {
-    return this.exec.isLoading();
+    if (isThinShell()) {
+      const raw = this.core.raw.busy_sources?.();
+      if (typeof raw === 'string') {
+        try { return (JSON.parse(raw) as unknown[]).length > 0; } catch {}
+      }
+      return false;
+    }
+    return this.exec?.isLoading() ?? false;
   }
 
   isBootLoading(): boolean { return !this.bootCatalogReady; }

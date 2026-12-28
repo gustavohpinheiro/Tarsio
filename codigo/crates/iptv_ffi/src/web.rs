@@ -1599,6 +1599,7 @@ impl Engine {
                 let c = self.source_stats(arg_str(a, 0)).map_err(|e| e.to_string())?;
                 s(json!({"live": c.channels, "vod": c.movies, "series": c.series}).to_string())
             }
+            "busy_sources" => s(json!(self.rt.busy_sources()).to_string()),
             "set_source_enabled" => {
                 self.set_source_enabled(arg_str(a, 0), arg_bool(a, 1)).map_err(|e| e.to_string())?;
                 self.forget_web_caches();

@@ -101,11 +101,42 @@ export class OnboardingScreen implements Screen {
         this.leaveLoading();
         return true;
       }
+      if (snap.sources.some(s => isListEnabled(this.ctx.core.raw, s.id) && this.coreIdleFor(s.id) && this.sourceHasContent(s.id))) {
+        this.leaveLoading();
+        return true;
+      }
       this.failed = null;
       if (!this.loading) this.idx = 0;
       this.loading = true;
     }
     return false;
+  }
+
+  private coreIdleFor(id: string): boolean {
+    const rawBusy = this.ctx.core.raw.busy_sources?.();
+    if (typeof rawBusy === 'string') {
+      try {
+        const list = JSON.parse(rawBusy) as unknown;
+        if (Array.isArray(list)) return !list.includes(id);
+      } catch {
+        /* ignore malformed reply */
+      }
+    }
+    return typeof this.ctx.isLoading === 'function' ? !this.ctx.isLoading() : false;
+  }
+
+  private sourceHasContent(id: string): boolean {
+    const rawCounts = this.ctx.core.raw.source_counts?.(id);
+    if (typeof rawCounts === 'string') {
+      try {
+        const c = JSON.parse(rawCounts) as { live?: number; vod?: number; series?: number };
+        return (c.live ?? 0) + (c.vod ?? 0) + (c.series ?? 0) > 0;
+      } catch {
+        /* fall through to snapshot counts */
+      }
+    }
+    const c = this.ctx.snap().counts;
+    return !!c && (c.live ?? 0) + (c.vod ?? 0) + (c.series ?? 0) > 0;
   }
 
   private importErrorReason(rawErr: string): string {

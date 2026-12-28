@@ -250,6 +250,60 @@ describe('primeira abertura', () => {
     expect(t4.dispatch).toHaveBeenCalledWith({ type: 'onboarding_skip' });
   });
 
+  it('sai do carregamento pelos eventos encaminhados do desktop e pela rede de segurança quando núcleo está ocioso com conteúdo', async () => {
+    vi.useFakeTimers();
+    try {
+      // Fluxo de eventos na página (como no desktop)
+      const { App } = await import('../src/ui/app');
+      const { OnboardingScreen } = await import('../src/ui/screens/onboarding');
+      const state = { step: 'welcome', sources: [] as { id: string; name: string }[] };
+      const storeData = new Map<string, unknown>();
+      const store = {
+        load: <T,>(k: string, fb: T): T => (storeData.has(k) ? (storeData.get(k) as T) : fb),
+        save: (k: string, v: unknown) => { storeData.set(k, v); return true; },
+      };
+      const dispatch = vi.fn();
+      const app = Object.create(App.prototype) as any;
+      app.store = store;
+      app.core = {
+        snapshot: () => ({ onboarding: { step: state.step, title: 'T', body: '', last: false }, sources: state.sources, counts: { live: 0, vod: 0, series: 0 } }),
+        raw: { t: (k: string) => k, diagnostic_key: () => 'unknown', source_enabled: () => true, profiles: () => JSON.stringify({ active: 'p', profiles: [{ id: 'p', child: false }] }) },
+      };
+      app.backgroundStages = { begin() {}, end() {} };
+      app.stagePercent = { next: () => undefined, end() {} };
+      app.altOffers = { failed: () => false, ok() {} };
+      app.toast = vi.fn();
+      app.persistUser = vi.fn();
+      app.nowSec = () => 1000;
+      app.exec = { isLoading: () => true };
+      const onb = new OnboardingScreen(Object.assign(app, { snap: () => app.core.snapshot(), dispatch, modal: { closeAll() {} } }) as unknown as Ctx, vi.fn());
+      app.screen = onb;
+      app.refresh = () => onb.refresh();
+
+      state.sources = [{ id: 's1', name: 'Desk' }];
+      app.onStatus({ phase: 'download', sourceId: 's1', message: '' });
+      onb.refresh();
+      expect((onb.el as unknown as Node_).all().some(n => n.textContent === 'Carregando o conteúdo…')).toBe(true);
+      app.onStatus({ phase: 'done', sourceId: 's1', message: '' });
+      expect((onb.el as unknown as Node_).all().some(n => n.textContent === 'Lista cadastrada.')).toBe(true);
+      vi.advanceTimersByTime(2500);
+      expect(dispatch).toHaveBeenCalledWith({ type: 'onboarding_skip' });
+
+      // Rede de segurança: casca não manda eventos, mas o núcleo não está carregando e já há conteúdo
+      const tBusy = setup({ counts: { live: 4, vod: 0, series: 0 } });
+      let busy = '["s1"]';
+      (tBusy.screen as any).ctx.core.raw.busy_sources = () => busy;
+      (tBusy.screen as any).ctx.core.raw.source_counts = () => JSON.stringify({ live: 4, vod: 0, series: 0 });
+      tBusy.state.sources = [{ id: 's1', name: 'SilentShell' }];
+      tBusy.screen.refresh();
+      expect(tBusy.dispatch).not.toHaveBeenCalled();
+      busy = '[]';
+      tBusy.screen.refresh();
+      expect(tBusy.dispatch).toHaveBeenCalledTimes(1);
+      expect(tBusy.dispatch).toHaveBeenCalledWith({ type: 'onboarding_skip' });
+    } finally { vi.useRealTimers(); }
+  });
+
   it('__tnThinSourceStatus com idle encerra aviso de download sem erro', async () => {
     const { App } = await import('../src/ui/app');
     const app = Object.create(App.prototype) as any;
