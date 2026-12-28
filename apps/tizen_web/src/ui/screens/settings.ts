@@ -71,7 +71,8 @@ import { estimateMb, type ImdbState } from '../../core/imdb';
 import { TMDB_SITE } from '../../core/tmdb';
 import { epgErrorText, getLang, resolveSourceErrorMessage, setLang, storageName, tr, browserDeviceLang, mapLocaleToLang, readTizenLocale, type Lang } from '../strings';
 import { applyTheme, THEME_PREFS, type ThemePref } from '../theme';
-import { isDesktopUi, shellCall } from '../desktopmode';
+import { isDesktopUi } from '../desktopmode';
+import { nativePlaylistPicker } from '../local-playlist';
 import { isFluidUi, isTabletUi, isTouchUi } from '../touch';
 import { VirtualView } from '../virtual';
 import QRCode from 'qrcode';
@@ -180,9 +181,8 @@ export function imdbProgressLines(st: ImdbState): string[] {
   return lines;
 }
 
-/** O seletor de arquivo não existe no Tizen nem no WebView do app Android. */
 export function canPickLocalFile(): boolean {
-  return !isTizen() && !isAndroidShell();
+  return !isTizen() && (!isAndroidShell() || !!nativePlaylistPicker());
 }
 
 /** Nome padrão do aparelho ao vincular ou criar conta, evitando "TV" fora da TV. */
@@ -643,11 +643,17 @@ export class SettingsScreen extends MainScreen {
           const last = fetched[s.id] ? new Date(fetched[s.id] * 1000).toLocaleString() : tr('set.refresh_never');
           const counts = JSON.parse(this.ctx.core.raw.source_counts(s.id)) as { live: number; vod: number; series: number };
           const enabled = this.ctx.core.raw.source_enabled(s.id);
-          const health = this.ctx.core.raw.source_health?.(enabled, fetched[s.id], !!errors[s.id], s.refresh_hours, Math.floor(Date.now() / 1000)) ?? (enabled ? 'working' : 'disabled');
+          const loading = this.ctx.isSourceLoading?.(s.id);
+          const error = errors[s.id];
+          const health = this.ctx.core.raw.source_health?.(enabled, fetched[s.id], !!error, s.refresh_hours, Math.floor(Date.now() / 1000)) ?? (enabled ? 'working' : 'disabled');
+          const status = loading ? tr('loading.source', s.name) : tr('source.health.' + health);
+          const detail = loading ? '' : error
+            ? tr('set.source_error', resolveSourceErrorMessage(this.ctx.core.raw, error)) + ' · '
+            : `${tr('set.last_refresh', last)}${results[s.id] ? ' · ' + tr('source.result', results[s.id].added, results[s.id].removed) : ''} · `;
           rows.push({
             label: s.name,
-            value: `${tr('source.health.' + health)} · ${s.kind === 'xtream' ? tr('set.kind_xtream') : s.kind === 'm3u_file' ? tr('set.kind_m3u_file') : tr('set.kind_m3u_url')} · ${s.refresh_hours === 0 ? tr('set.refresh_manual') : s.refresh_hours === REFRESH_ON_OPEN ? tr('set.refresh_on_open') : tr('set.refresh_every', s.refresh_hours ?? 24)}`,
-            hint: (errors[s.id] ? tr('set.source_error', resolveSourceErrorMessage(this.ctx.core.raw, errors[s.id])) : `${tr('set.last_refresh', last)}${results[s.id] ? ' · ' + tr('source.result', results[s.id].added, results[s.id].removed) : ''}`) + ` · ${tr('home.counts', counts)}. ${tr('set.source_actions', s.name)}`,
+            value: `${status} · ${s.kind === 'xtream' ? tr('set.kind_xtream') : s.kind === 'm3u_file' ? tr('set.kind_m3u_file') : tr('set.kind_m3u_url')} · ${s.refresh_hours === 0 ? tr('set.refresh_manual') : s.refresh_hours === REFRESH_ON_OPEN ? tr('set.refresh_on_open') : tr('set.refresh_every', s.refresh_hours ?? 24)}`,
+            hint: detail + `${tr('home.counts', counts)}. ${tr('set.source_actions', s.name)}`,
             run: () => this.sourceMenu(s.id, s.name),
             color: { yellow: () => this.removeSource(s.id, s.name) },
           });
@@ -1565,8 +1571,6 @@ export class SettingsScreen extends MainScreen {
 
   private commitSource(src: SourceRecord, content?: string, after?: () => void, password?: Secrets): void {
     void withLoading(tr('loading.add_source'), () => {
-      const errs = this.ctx.store.load<Record<string, string>>('source_errors', {});
-      if (src.id in errs) { delete errs[src.id]; this.ctx.store.save('source_errors', errs); }
       // junto com a lista nova: uma atualização em curso nunca manda a senha nova ao servidor antigo
       if (password) this.ctx.store.save('secrets', { ...this.ctx.store.load<Secrets>('secrets', {}), ...password });
       if (isThinShell()) {
@@ -1613,11 +1617,11 @@ export class SettingsScreen extends MainScreen {
     );
   }
 
-  /** Arquivo local: em DEV por caminho do disco; fora da TV também por seletor de arquivo do navegador. */
+  /** Native shells import directly. The browser supplies the file through the web source form. */
   private addM3uFile(): void {
-    // no computador a casca abre o diálogo do sistema e importa a lista
-    if (isDesktopUi()) {
-      shellCall('openPlaylist');
+    const pickNative = nativePlaylistPicker();
+    if (pickNative) {
+      pickNative();
       return;
     }
     const dev = this.ctx.net.dev;

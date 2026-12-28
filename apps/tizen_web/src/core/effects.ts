@@ -175,7 +175,7 @@ export class EffectExecutor {
     return this.serial;
   }
 
-  isLoading(): boolean {
-    return this.inflight.size > 0;
+  isLoading(sourceId?: string): boolean {
+    return sourceId === undefined ? this.inflight.size > 0 : this.inflight.has(sourceId);
   }
 }

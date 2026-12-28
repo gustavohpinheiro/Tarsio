@@ -2287,16 +2287,23 @@ export class App implements Ctx {
     this.playItem(channelId);
   }
 
-  isLoading(): boolean {
+  private loadingSources(sourceId?: string): boolean {
     if (isThinShell()) {
       const raw = this.core.raw.busy_sources?.();
       if (typeof raw === 'string') {
-        try { return (JSON.parse(raw) as unknown[]).length > 0; } catch {}
+        try {
+          const ids = JSON.parse(raw) as unknown[];
+          return sourceId === undefined ? ids.length > 0 : ids.includes(sourceId);
+        } catch {}
       }
       return false;
     }
-    return this.exec?.isLoading() ?? false;
+    return this.exec?.isLoading(sourceId) ?? false;
   }
+
+  isLoading(): boolean { return this.loadingSources(); }
+
+  isSourceLoading(id: string): boolean { return this.loadingSources(id); }
 
   isBootLoading(): boolean { return !this.bootCatalogReady; }
 

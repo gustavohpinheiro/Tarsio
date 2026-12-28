@@ -525,7 +525,6 @@ export class HomeScreen extends MainScreen {
     if (!snap.sources.length) return null;
     if ((snap.counts.live ?? 0) + (snap.counts.vod ?? 0) + (snap.counts.series ?? 0) > 0) return null;
     if (showHomeSkeleton(this.ctx.isLoading(), !!this.ctx.isBootLoading?.(), 0)) return null;
-    if (snap.sources.some((s) => isListEnabled(this.ctx.core.raw, s.id) && sourceHasStoredItems(this.ctx.core.raw, s.id))) return null;
     try {
       const ps = JSON.parse(this.ctx.core.raw.profiles?.() ?? '') as { active?: string; auth_pending?: boolean; profiles?: { id: string; child?: boolean }[] };
       if (ps.auth_pending) return null;
@@ -538,7 +537,7 @@ export class HomeScreen extends MainScreen {
       const s = snap.sources[i];
       if (!isListEnabled(this.ctx.core.raw, s.id)) continue;
       const err = errors[s.id];
-      if (typeof err === 'string' && err.length > 0) return { source: s, error: err };
+      if (typeof err === 'string' && err.length > 0 && !sourceHasStoredItems(this.ctx.core.raw, s.id)) return { source: s, error: err };
     }
     return null;
   }

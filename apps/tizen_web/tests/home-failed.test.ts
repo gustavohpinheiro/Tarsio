@@ -9,6 +9,7 @@ import { MemoryKV, Store } from '../src/core/storage';
 import { setLang, tr } from '../src/ui/strings';
 import { HomeScreen } from '../src/ui/screens/home';
 import { OnboardingScreen } from '../src/ui/screens/onboarding';
+import { SettingsScreen } from '../src/ui/screens/settings';
 import { App } from '../src/ui/app';
 import type { Ctx } from '../src/ui/ctx';
 import type { EngineApi } from '../src/types';
@@ -121,6 +122,7 @@ function makeCtx(over: { loading?: boolean; authPending?: boolean; child?: boole
 }
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   vi.stubGlobal('document', {
     documentElement: { classList: { contains: () => false } },
     body: { classList: { toggle() {}, add() {}, remove() {} } },
@@ -135,6 +137,8 @@ beforeEach(() => {
 
 afterEach(() => {
   while (activeHomes.length) activeHomes.pop()!.onHide();
+  vi.runOnlyPendingTimers();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -278,7 +282,7 @@ describe('Início com fonte inicial falhada (caminho real)', () => {
     child.attachHome(homeChild);
     expect((homeChild.el as unknown as El).querySelector('.home-failed-empty')).toBeNull();
 
-    // 4. Lista com conteúdo bloqueado/oculto por PIN: não cai na tela de falha vazia quando só há conteúdo oculto
+    // A locked profile still has to pass the existing access checks.
     const locked = makeCtx();
     locked.core.dispatch({
       type: 'sources_loaded',
@@ -316,6 +320,69 @@ describe('Início com fonte inicial falhada (caminho real)', () => {
     expect(childApp.modal.pin).not.toHaveBeenCalled();
   });
 
+  it('keeps the failure after backing out of Edit and while a saved edit awaits its result', async () => {
+    const t = makeCtx();
+    const source = { id: 'test', name: 'Playlist', kind: 'm3u_url', url: 'https://example.invalid/playlist.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: 24 };
+    t.store.save('sources', [source]);
+    t.store.save('source_errors', { test: 'auth' });
+    t.core.dispatch({ type: 'sources_loaded', sources: [source] });
+    const form = vi.fn();
+    t.ctx.modal.form = form;
+    const app = Object.assign(Object.create(App.prototype), t.ctx) as any;
+    delete app.editSource;
+    t.ctx.editSource = (id) => app.editSource(id);
+    const home = new HomeScreen(t.ctx);
+    t.attachHome(home);
+    home.onShow();
+    expect(home.onKey('right')).toBe(true);
+    expect(home.onKey('ok')).toBe(true);
+    expect(form).toHaveBeenCalledTimes(1);
+    // Closing the form without submitting returns to Home.
+    home.refresh();
+    expect((home.el as unknown as El).querySelector('.home-failed-empty')?.all().map(n => n.textContent)).toContain(tr('diagnosis.auth'));
+    expect(t.dispatched).toEqual([]);
+    expect(home.onKey('ok')).toBe(true);
+    form.mock.calls[1][3]({ name: source.name, url: source.url, hours: '24' });
+    await Promise.resolve();
+    expect(t.dispatched).toContainEqual({ type: 'add_source', source });
+    expect(t.store.load('source_errors', {})).toEqual({ test: 'auth' });
+  });
+
+  it('shows loading for only the playlist being retried and updates its reason on completion', () => {
+    const t = makeCtx();
+    const source = { id: 'test', name: 'Playlist', kind: 'm3u_url', url: 'https://example.invalid/playlist.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: 24 };
+    t.core.dispatch({ type: 'sources_loaded', sources: [source, { ...source, id: 'other', name: 'Other playlist' }] });
+    t.store.save('source_errors', { test: 'auth', other: 'auth' });
+    let busy = false;
+    const app = Object.assign(Object.create(App.prototype), t.ctx, {
+      exec: { isLoading: (id: string) => busy && id === 'test' },
+      backgroundStages: { begin: vi.fn(), end: vi.fn() },
+      stagePercent: { next: () => undefined, end: vi.fn() },
+      altOffers: { ok: vi.fn() },
+      offerAltServer: vi.fn(),
+    }) as any;
+    const settings = new SettingsScreen(app, 'sources') as any;
+    app.refresh = () => settings.refresh();
+    const row = (name = 'Playlist') => settings.rows.find((r: { label: string }) => r.label === name);
+    expect(row().hint).toContain(tr('diagnosis.auth'));
+    busy = true;
+    app.onStatus({ phase: 'download', sourceId: 'test', message: '' });
+    settings.refresh();
+    expect(row().value).toContain(tr('loading.source', source.name));
+    expect(row().hint).not.toContain(tr('diagnosis.auth'));
+    expect(row('Other playlist').hint).toContain(tr('diagnosis.auth'));
+    app.onStatus({ phase: 'error', sourceId: 'test', message: 'removed' });
+    expect(row().value).toContain(tr('loading.source', source.name));
+    expect(row().hint).not.toContain(tr('diagnosis.removed'));
+    busy = false;
+    settings.refresh();
+    expect(row().hint).toContain(tr('diagnosis.removed'));
+    expect(row().hint).not.toContain(tr('diagnosis.auth'));
+    app.onStatus({ phase: 'done', sourceId: 'test', message: '' });
+    expect(row().hint).not.toContain(tr('diagnosis.removed'));
+    expect(row().value).not.toContain(tr('loading.source', source.name));
+  });
+
   it('no casco fino (Android/desktop), lista com tudo oculto ou bloqueado cujo refresh falha não exibe falha de carga nem revela conteúdo oculto', () => {
     const t = makeCtx();
     t.core.dispatch({
@@ -344,5 +411,27 @@ describe('Início com fonte inicial falhada (caminho real)', () => {
     t.store.save('source_errors', { s1: 'removed' });
     home.refresh();
     expect(root.querySelector('.home-failed-empty')).not.toBeNull();
+  });
+
+  it('offers Retry and Edit for a failed playlist when another playlist has only hidden items', () => {
+    const t = makeCtx();
+    const failed = { id: 'failed', name: 'Failed playlist', kind: 'm3u_url', url: 'https://example.invalid/playlist.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: 24 };
+    const hidden = { ...failed, id: 'hidden', name: 'Hidden playlist' };
+    t.core.dispatch({ type: 'sources_loaded', sources: [failed, hidden] });
+    t.engine.source_catalog_count = (id) => id === hidden.id ? 5 : 0;
+    t.store.save('source_errors', { failed: 'removed', hidden: 'auth' });
+    const home = new HomeScreen(t.ctx);
+    t.attachHome(home);
+    home.onShow();
+    const state = (home.el as unknown as El).querySelector('.home-failed-empty');
+    const texts = state?.all().map(n => n.textContent);
+    expect(texts).toContain(failed.name);
+    expect(texts).toContain(tr('diagnosis.removed'));
+    expect(texts).not.toContain(hidden.name);
+    expect(home.onKey('ok')).toBe(true);
+    expect(t.dispatched).toContainEqual({ type: 'refresh_source', id: failed.id });
+    expect(home.onKey('right')).toBe(true);
+    expect(home.onKey('ok')).toBe(true);
+    expect(t.editSource).toHaveBeenCalledWith(failed.id);
   });
 });

@@ -72,6 +72,19 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('primeira abertura', () => {
+  it('opens the native playlist picker by remote control and touch', () => {
+    const open = vi.fn();
+    vi.stubGlobal('window', { TarsioPlaylist: { open } });
+    const remote = setup({ relay: false });
+    expect(remote.screen.onKey('right')).toBe(true);
+    expect(remote.focused()).toBe('Abrir arquivo M3U');
+    expect(remote.screen.onKey('ok')).toBe(true);
+    const touch = setup({ relay: false, touch: true });
+    touch.buttons().find(button => button.textContent === 'Abrir arquivo M3U')!.click();
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(setup({ child: true }).buttons().map(button => button.textContent)).not.toContain('Abrir arquivo M3U');
+  });
+
   it('começa pelo nome do app e uma linha de boas-vindas', () => {
     const texts = setup().root.all().map(n => n.textContent);
     expect(texts).toContain('Boas-vindas ao Tarsio');
@@ -176,10 +189,17 @@ describe('primeira abertura', () => {
 
       t.screen.onKey('left');
       expect(t.focused()).toBe('Tentar de novo');
+      let loading = true;
+      t.ctx.isSourceLoading = (id) => loading && id === 's1';
       t.screen.onKey('ok');
-      expect(t.store.load<Record<string, string>>('source_errors', {})['s1']).toBeUndefined();
+      t.screen.refresh();
+      expect(t.store.load<Record<string, string>>('source_errors', {})['s1']).toBe('dns resolve failed');
       expect(t.dispatch).toHaveBeenCalledWith({ type: 'refresh_source', id: 's1' });
       expect(t.root.all().some(n => n.textContent === 'Carregando o conteúdo…')).toBe(true);
+      loading = false;
+      t.screen.onLoadIdle('s1');
+      expect(t.root.all().map(n => n.textContent)).toContain('Não foi possível carregar a lista.');
+      expect(t.dispatch).not.toHaveBeenCalledWith({ type: 'onboarding_skip' });
     } finally { vi.useRealTimers(); }
   });
 

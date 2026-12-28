@@ -8,7 +8,7 @@ import { accountRelayBase } from '../../core/account';
 import type { LogicalKey } from '../../input/keys';
 import type { Ctx, Screen } from '../ctx';
 import { clear, h, LOGO_SVG } from '../dom';
-import { isDesktopUi, shellCall } from '../desktopmode';
+import { nativePlaylistPicker } from '../local-playlist';
 import { isListEnabled, sourceHasStoredItems } from '../../core/source-gate';
 import { isTouchUi } from '../touch';
 import { resolveSourceErrorMessage, setLang, tr, type Lang } from '../strings';
@@ -118,7 +118,7 @@ export class OnboardingScreen implements Screen {
         firstRunSessions.delete(this.sessionKey);
         this.ctx.dispatch({ type: 'onboarding_skip' });
       }, CONFIRM_MS);
-    } else if (target && targetErr) {
+    } else if (target && targetErr && !this.ctx.isSourceLoading?.(target.id)) {
       if (!this.failed || this.failed.id !== target.id || this.failed.error !== targetErr) this.idx = 0;
       this.failed = { id: target.id, error: targetErr };
       this.loading = false;
@@ -134,7 +134,7 @@ export class OnboardingScreen implements Screen {
         this.loadingId = null;
         return false;
       }
-      if (this.coreIdleFor(target.id) && this.sourceHasContent(target.id)) {
+      if (!targetErr && this.coreIdleFor(target.id) && this.sourceHasContent(target.id)) {
         this.leaveLoading();
         return true;
       }
@@ -147,6 +147,7 @@ export class OnboardingScreen implements Screen {
   }
 
   private coreIdleFor(id: string): boolean {
+    if (this.ctx.isSourceLoading) return !this.ctx.isSourceLoading(id);
     const rawBusy = this.ctx.core.raw.busy_sources?.();
     if (typeof rawBusy === 'string') {
       try {
@@ -168,13 +169,6 @@ export class OnboardingScreen implements Screen {
   }
 
   private retryImport(id: string): void {
-    if (this.ctx.store) {
-      const errors = this.ctx.store.load<Record<string, string>>('source_errors', {});
-      if (id in errors) {
-        delete errors[id];
-        this.ctx.store.save('source_errors', errors);
-      }
-    }
     this.dismissedErrors.delete(id);
     this.failed = null;
     this.loading = true;
@@ -197,6 +191,10 @@ export class OnboardingScreen implements Screen {
   onLoadIdle(sourceId?: string): void {
     if (!this.loading) return;
     if (sourceId && this.loadingId && this.loadingId !== sourceId) return;
+    if (this.loadingId && this.ctx.store?.load<Record<string, string>>('source_errors', {})[this.loadingId]) {
+      this.refresh();
+      return;
+    }
     const sources = this.ctx.snap().sources ?? [];
     if (!sourceId || sources.some(s => s.id === sourceId)) this.leaveLoading();
   }
@@ -315,7 +313,8 @@ export class OnboardingScreen implements Screen {
         a.push({ label: tr('first.close_qr'), quiet: true, run: () => { this.closePhone(); this.draw(); } });
       }
       a.push({ label: tr('first.type'), run: this.openAddSource, primary: touch ? !qrOpen : !a.length });
-      if (isDesktopUi() && !child) a.push({ label: tr('desktop.open_file'), run: () => { shellCall('openPlaylist'); } });
+      const pickNative = nativePlaylistPicker();
+      if (pickNative && !child) a.push({ label: tr('set.open_m3u_file'), run: pickNative });
       const openAccount = this.openAccount;
       if (openAccount && !child && accountRelayBase(this.ctx.relayUrl)) a.push({ label: tr('first.account'), run: () => { this.closePhone(); this.draw(); openAccount(); } });
       if (touch && this.ctx.relay?.enabled && !child && !qrOpen) {

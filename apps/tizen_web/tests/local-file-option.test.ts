@@ -3,7 +3,7 @@
 
 import { afterEach, expect, it, vi } from 'vitest';
 import { App } from '../src/ui/app';
-import { canPickLocalFile } from '../src/ui/screens/settings';
+import { canPickLocalFile, SettingsScreen } from '../src/ui/screens/settings';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -12,6 +12,12 @@ it('a lista M3U de arquivo só é oferecida onde há seletor de arquivo', () => 
   expect(canPickLocalFile()).toBe(true);
   vi.stubGlobal('location', { origin: 'https://appassets.androidplatform.net' });
   expect(canPickLocalFile()).toBe(false);
+  const open = vi.fn();
+  vi.stubGlobal('window', { TarsioPlaylist: { open } });
+  expect(canPickLocalFile()).toBe(true);
+  const settings = Object.create(SettingsScreen.prototype) as any;
+  settings.addM3uFile();
+  expect(open).toHaveBeenCalledOnce();
   vi.stubGlobal('location', { origin: 'null' });
   vi.stubGlobal('window', { tizen: {} });
   expect(canPickLocalFile()).toBe(false);
