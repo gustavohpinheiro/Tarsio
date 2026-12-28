@@ -21,7 +21,7 @@
   window.TarsioCore = { call: function (method, args) { return post('/__core', [method, args]) || 'u'; } };
 
   var bridge = {};
-  ['playerOpen', 'playerPlay', 'playerPause', 'playerStop', 'playerSuspend', 'playerSeek', 'playerRect',
+  ['playerOpen', 'playerPlay', 'playerPause', 'playerStop', 'playerSuspend', 'playerSeek', 'playerRect', 'playerRectClipped',
     'playerSelectTrack', 'playerAudio', 'playerFilter', 'playerKeepAwake', 'exitApp'].forEach(function (method) {
     bridge[method] = function () { native(method, Array.prototype.slice.call(arguments)); };
   });

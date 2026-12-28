@@ -59,7 +59,7 @@ struct WindowStage {
     /// The data folder of the app.
     data: PathBuf,
     plane: OnceLock<surface::Plane>,
-    rect: Mutex<Option<layout::Share>>,
+    rect: Mutex<Option<layout::Clipped>>,
     /// Last real client size: a minimized window reports zero.
     size: Mutex<(u32, u32)>,
 }
@@ -89,9 +89,10 @@ impl WindowStage {
         surface::place(plane.backdrop, 0, 0, client_width as i32, client_height as i32);
         // copied out: no lock is held while windows move
         let rect = *self.rect.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(rect) = rect {
-            let (x, y, w, h) = layout::from_share(rect, width, height);
-            surface::place(plane.video, x, y, w, h);
+        if let Some(placed) = rect {
+            let pixels = layout::place_clipped(placed, width, height);
+            surface::place(plane.clip, pixels.clip.0, pixels.clip.1, pixels.clip.2, pixels.clip.3);
+            surface::place(plane.video, pixels.video.0, pixels.video.1, pixels.video.2, pixels.video.3);
         }
     }
 }
@@ -140,20 +141,17 @@ impl Stage for WindowStage {
     }
 
     fn set_video_rect(&self, x: f64, y: f64, width: f64, height: f64, css_width: f64) {
+        let rect = layout::Rect::new(x, y, width, height);
+        self.set_video_rect_clipped(rect, rect, css_width);
+    }
+
+    fn set_video_rect_clipped(&self, surface: layout::Rect, clip: layout::Rect, css_width: f64) {
         let Some((client_width, client_height)) = self.client_size() else { return };
         if css_width <= 0.0 {
             return;
         }
-        let factor = f64::from(client_width) / css_width;
-        let rect = layout::to_share(
-            x * factor,
-            y * factor,
-            width * factor,
-            height * factor,
-            f64::from(client_width),
-            f64::from(client_height),
-        );
-        *self.rect.lock().unwrap_or_else(|e| e.into_inner()) = Some(rect);
+        let placed = layout::clipped_shares(surface, clip, css_width, f64::from(client_width), f64::from(client_height));
+        *self.rect.lock().unwrap_or_else(|e| e.into_inner()) = Some(placed);
         let app = self.app.clone();
         self.on_window_thread(move || {
             if let Some(shell) = app.try_state::<Shell>() {
@@ -176,10 +174,13 @@ impl Stage for WindowStage {
         self.data.join("filters")
     }
 
-    fn hls_variant(&self, url: &str, user_agent: &str, cancel: &AtomicBool) -> Option<String> {
+    fn hls_variant(&self, url: &str, user_agent: &str, live: bool, cancel: &AtomicBool) -> iptv_core::hls::HlsProbe {
         // no larger than the screen the window is on
         let height = self.window().and_then(|w| w.current_monitor().ok().flatten()).map_or(0, |m| m.size().height);
-        self.app.try_state::<Shell>()?.engine.hls_variant(url, user_agent, height, cancel)
+        let Some(shell) = self.app.try_state::<Shell>() else {
+            return iptv_core::hls::HlsProbe::default();
+        };
+        shell.engine.hls_target(url, user_agent, height, live, cancel)
     }
 
     fn hold_background(&self) {

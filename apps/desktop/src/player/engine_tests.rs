@@ -20,17 +20,41 @@ const CLIP: &[u8] = include_bytes!("../../tests/fixtures/clip.m2t");
 #[derive(Default)]
 struct Log {
     paths: Vec<String>,
+    /// Total TCP connections accepted by the test server.
+    accepted: usize,
+    /// Number of requests that carried a `Range:` header, and `(path, offset)` details.
+    ranges: usize,
+    range_requests: Vec<(String, usize)>,
+    user_agents: Vec<String>,
+    cookies: Vec<String>,
+    custom_headers: Vec<String>,
     /// Most connections open at the moment a request arrived, itself included.
     concurrent: usize,
     /// Most bodies being sent at the same time.
     transfers: usize,
     sending: usize,
-    sockets: Vec<TcpStream>,
+    sockets: Vec<(u64, TcpStream)>,
+}
+
+struct Request {
+    path: String,
+    offset: Option<usize>,
+    close: bool,
+    user_agent: Option<String>,
+    cookie: Option<String>,
+    custom_header: Option<String>,
 }
 
 struct Server {
     base: String,
     log: Arc<Mutex<Log>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 fn still_open(socket: &TcpStream) -> bool {
@@ -44,45 +68,111 @@ fn still_open(socket: &TcpStream) -> bool {
 }
 
 /// One request of a connection: its path, the start of its `Range` and whether it asks to close
-/// afterwards; `None` = the client left.
-fn read_request(reader: &mut BufReader<TcpStream>) -> Option<(String, Option<usize>, bool)> {
+/// afterwards; `None` = the client left, `stop` fired, or the socket stayed idle too long.
+fn read_request(reader: &mut BufReader<TcpStream>, stop: &AtomicBool) -> Option<Request> {
     let (mut path, mut offset, mut close) = (String::new(), None, false);
+    let (mut user_agent, mut cookie, mut custom_header) = (None, None, None);
     let mut line = String::new();
+    let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        line.clear();
-        if reader.read_line(&mut line).ok()? == 0 {
+        if stop.load(std::sync::atomic::Ordering::SeqCst) || Instant::now() >= deadline {
             return None;
         }
-        if line.len() <= 2 {
-            return Some((path, offset, close));
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => return None,
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                continue;
+            }
+            Err(_) => return None,
         }
-        if let Some(rest) = line.strip_prefix("GET ") {
+        if line.len() <= 2 {
+            return Some(Request { path, offset, close, user_agent, cookie, custom_header });
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if let Some(rest) = trimmed.strip_prefix("GET ") {
             path = rest.split(' ').next().unwrap_or("").to_string();
         }
-        close |= line.to_ascii_lowercase().starts_with("connection: close");
-        if let Some(rest) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+        let lower = trimmed.to_ascii_lowercase();
+        close |= lower.starts_with("connection: close");
+        if let Some(rest) = lower.strip_prefix("range: bytes=") {
             offset = rest.split('-').next().and_then(|n| n.parse::<usize>().ok());
+        } else if let Some((k, v)) = trimmed.split_once(':') {
+            if k.eq_ignore_ascii_case("user-agent") {
+                user_agent = Some(v.trim().to_string());
+            } else if k.eq_ignore_ascii_case("cookie") {
+                cookie = Some(v.trim().to_string());
+            } else if k.eq_ignore_ascii_case("x-tarsio-test") {
+                custom_header = Some(v.trim().to_string());
+            }
         }
     }
 }
 
 /// Answers one request; `false` when the connection is gone. `done` runs before the last bytes go out:
 /// from then on the client may rightfully ask for something else.
-fn answer(socket: &mut TcpStream, body: Option<&[u8]>, offset: Option<usize>, slow: bool, done: impl FnOnce()) -> bool {
+fn answer(socket: &mut TcpStream, body: Option<&[u8]>, offset: Option<usize>, slow: bool, stop: &AtomicBool, done: impl FnOnce()) -> bool {
     let Some(body) = body else {
         done();
         return socket.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").is_ok();
     };
+    if let Some(code_str) = body.strip_prefix(b"STATUS ") {
+        let code: u16 = std::str::from_utf8(code_str).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(500);
+        let reason = match code {
+            401 => "Unauthorized",
+            403 => "Forbidden",
+            404 => "Not Found",
+            410 => "Gone",
+            503 => "Service Unavailable",
+            _ => "Error",
+        };
+        done();
+        let head = format!("HTTP/1.1 {code} {reason}\r\nContent-Length: 0\r\n\r\n");
+        return socket.write_all(head.as_bytes()).is_ok();
+    }
+    if let Some(location) = body.strip_prefix(b"PERM_REDIRECT ") {
+        let location = String::from_utf8_lossy(location);
+        done();
+        let head = format!("HTTP/1.1 301 Moved Permanently\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n");
+        return socket.write_all(head.as_bytes()).is_ok();
+    }
     if let Some(location) = body.strip_prefix(b"REDIRECT ") {
         let location = String::from_utf8_lossy(location);
         done();
         let head = format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n");
         return socket.write_all(head.as_bytes()).is_ok();
     }
+    if body == b"STALL" {
+        done();
+        let until = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < until && !stop.load(std::sync::atomic::Ordering::SeqCst) && still_open(socket) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        return false;
+    }
+    if let Some(partial) = body.strip_prefix(b"DROP ") {
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", partial.len() + 8192);
+        let _ = socket.write_all(head.as_bytes());
+        let _ = socket.write_all(partial);
+        let _ = socket.flush();
+        let _ = socket.shutdown(std::net::Shutdown::Both);
+        done();
+        return false;
+    }
+    let (extra_header, body) = match body.strip_prefix(b"SET_COOKIE ") {
+        Some(rest) => {
+            let split = rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len());
+            let cookie = String::from_utf8_lossy(&rest[..split]);
+            let rest = if split < rest.len() { &rest[split + 1..] } else { b"" };
+            (format!("Set-Cookie: {cookie}\r\n"), rest)
+        }
+        None => (String::new(), body),
+    };
     let from = offset.unwrap_or(0).min(body.len());
     let status = if offset.is_some() { "206 Partial Content" } else { "200 OK" };
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {from}-{}/{}\r\n\r\n",
+        "HTTP/1.1 {status}\r\n{extra_header}Content-Length: {}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {from}-{}/{}\r\n\r\n",
         body.len() - from,
         body.len().saturating_sub(1),
         body.len()
@@ -93,6 +183,12 @@ fn answer(socket: &mut TcpStream, body: Option<&[u8]>, offset: Option<usize>, sl
     let mut done = Some(done);
     let mut pieces = body[from..].chunks(4096).peekable();
     while let Some(piece) = pieces.next() {
+        if stop.load(std::sync::atomic::Ordering::SeqCst) {
+            if let Some(done) = done.take() {
+                done();
+            }
+            return false;
+        }
         if slow {
             std::thread::sleep(Duration::from_millis(60));
         }
@@ -109,41 +205,93 @@ fn answer(socket: &mut TcpStream, body: Option<&[u8]>, offset: Option<usize>, sl
         }
     }
     if let Some(done) = done.take() {
-                done();
-            }
+        done();
+    }
     true
 }
 
-/// `files` by path; `slow` sends the body in pieces, so that a transfer is still running later.
-/// Connections are kept alive, as a provider keeps them, unless the request asks to close.
 fn serve(files: Vec<(&'static str, Vec<u8>)>, slow: bool) -> Server {
+    serve_with(move |path, _| files.iter().find(|(name, _)| *name == path).map(|(_, b)| b.clone()), slow, false)
+}
+
+/// Starts a loopback HTTP server backed by `handler(path, count_for_path)`. When `ignore_close` is
+/// `true`, the server ignores `Connection: close` and keeps sockets open until the client disconnects.
+fn serve_with<F>(handler: F, slow: bool, ignore_close: bool) -> Server
+where
+    F: Fn(&str, usize) -> Option<Vec<u8>> + Send + Sync + 'static,
+{
+    serve_shared(Arc::new(Mutex::new(Log::default())), handler, slow, ignore_close)
+}
+
+/// Like `serve_with`, sharing one `Log` across multiple servers so `concurrent` measures the
+/// total sockets open across all servers simultaneously.
+fn serve_shared<F>(log: Arc<Mutex<Log>>, handler: F, slow: bool, ignore_close: bool) -> Server
+where
+    F: Fn(&str, usize) -> Option<Vec<u8>> + Send + Sync + 'static,
+{
+    static NEXT_CONN_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+    let _ = listener.set_nonblocking(true);
     let base = format!("http://{}", listener.local_addr().expect("address"));
-    let log = Arc::new(Mutex::new(Log::default()));
-    let shared = Arc::clone(&log);
-    let files = Arc::new(files);
+    let stop = Arc::new(AtomicBool::new(false));
+    let (shared, stop_accept) = (Arc::clone(&log), Arc::clone(&stop));
+    let handler = Arc::new(handler);
     std::thread::spawn(move || {
-        for socket in listener.incoming().flatten() {
-            let (files, log) = (Arc::clone(&files), Arc::clone(&shared));
+        while !stop_accept.load(std::sync::atomic::Ordering::SeqCst) {
+            let socket = match listener.accept() {
+                Ok((socket, _)) => socket,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(20));
+                    continue;
+                }
+                Err(_) => break,
+            };
+            let _ = socket.set_read_timeout(Some(Duration::from_millis(500)));
+            let _ = socket.set_write_timeout(Some(Duration::from_secs(5)));
+            let conn_id = NEXT_CONN_ID.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            lock(&shared).accepted += 1;
+            let (handler, log, stop_conn) = (Arc::clone(&handler), Arc::clone(&shared), Arc::clone(&stop_accept));
             std::thread::spawn(move || {
                 let mut reader = BufReader::new(socket.try_clone().expect("clone"));
                 let mut socket = socket;
                 let mut first = true;
-                while let Some((path, offset, close)) = read_request(&mut reader) {
-                    {
+                while let Some(req) = read_request(&mut reader, &stop_conn) {
+                    let hit = {
                         let mut log = lock(&log);
-                        log.sockets.retain(still_open);
+                        log.sockets.retain(|(_, s)| still_open(s));
                         if first {
-                            log.sockets.push(socket.try_clone().expect("clone"));
+                            log.sockets.push((conn_id, socket.try_clone().expect("clone")));
                             first = false;
                         }
                         log.concurrent = log.concurrent.max(log.sockets.len());
                         log.sending += 1;
                         log.transfers = log.transfers.max(log.sending);
-                        log.paths.push(path.clone());
-                    }
-                    let body = files.iter().find(|(name, _)| *name == path).map(|(_, body)| body.as_slice());
-                    let alive = answer(&mut socket, body, offset, slow, || lock(&log).sending -= 1);
+                        if let Some(off) = req.offset {
+                            log.ranges += 1;
+                            log.range_requests.push((req.path.clone(), off));
+                        }
+                        if let Some(ua) = req.user_agent {
+                            log.user_agents.push(ua);
+                        }
+                        if let Some(cookie) = req.cookie {
+                            log.cookies.push(cookie);
+                        }
+                        if let Some(custom) = req.custom_header {
+                            log.custom_headers.push(custom);
+                        }
+                        let count = log.paths.iter().filter(|p| *p == &req.path).count();
+                        log.paths.push(req.path.clone());
+                        count
+                    };
+                    let close = !ignore_close && req.close;
+                    let body = handler(&req.path, hit);
+                    let alive = answer(&mut socket, body.as_deref(), req.offset, slow, &stop_conn, || {
+                        let mut log = lock(&log);
+                        log.sending -= 1;
+                        if close {
+                            log.sockets.retain(|(cid, _)| *cid != conn_id);
+                        }
+                    });
                     if close {
                         let _ = socket.shutdown(std::net::Shutdown::Both);
                     }
@@ -151,10 +299,11 @@ fn serve(files: Vec<(&'static str, Vec<u8>)>, slow: bool) -> Server {
                         break;
                     }
                 }
+                lock(&log).sockets.retain(|(cid, _)| *cid != conn_id);
             });
         }
     });
-    Server { base, log }
+    Server { base, log, stop }
 }
 
 /// FFmpeg has one log callback per process: with two libmpv instances alive, the messages of one go
@@ -324,6 +473,8 @@ struct Probe {
     open_paths: Mutex<Vec<Option<String>>>,
     /// Every keep-awake change, in order.
     awake: Mutex<Vec<bool>>,
+    /// Every `set_video_rect` / `set_video_rect_clipped` call: `(clipped, args)`.
+    rects: Mutex<Vec<(bool, [f64; 9])>>,
     /// How many times the background downloads were told to stop.
     holds: std::sync::atomic::AtomicUsize,
 }
@@ -336,7 +487,15 @@ impl Stage for Recorder {
     fn hold_background(&self) {
         self.1.holds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
-    fn set_video_rect(&self, _: f64, _: f64, _: f64, _: f64, _: f64) {}
+    fn set_video_rect(&self, x: f64, y: f64, width: f64, height: f64, css_width: f64) {
+        lock(&self.1.rects).push((false, [x, y, width, height, x, y, width, height, css_width]));
+    }
+    fn set_video_rect_clipped(&self, surface: layout::Rect, clip: layout::Rect, css_width: f64) {
+        lock(&self.1.rects).push((
+            true,
+            [surface.x, surface.y, surface.width, surface.height, clip.x, clip.y, clip.width, clip.height, css_width],
+        ));
+    }
     fn run_script(&self, script: String) {
         let start = script.rfind("onPlayer(").expect("event") + "onPlayer(".len();
         lock(&self.0).push(serde_json::from_str(&script[start..script.len() - 1]).expect("json"));
@@ -344,11 +503,11 @@ impl Stage for Recorder {
     fn set_awake(&self, awake: bool) {
         lock(&self.1.awake).push(awake);
     }
-    fn hls_variant(&self, url: &str, user_agent: &str, cancel: &AtomicBool) -> Option<String> {
+    fn hls_variant(&self, url: &str, user_agent: &str, live: bool, cancel: &AtomicBool) -> iptv_core::hls::HlsProbe {
         if let Some(mpv) = self.1.player.get().and_then(std::sync::Weak::upgrade).and_then(|p| p.current()) {
             lock(&self.1.open_paths).push(mpv.get("path"));
         }
-        core().hls_variant(url, user_agent, SCREEN, cancel)
+        core().hls_target(url, user_agent, SCREEN, live, cancel)
     }
     fn filter_folder(&self) -> PathBuf {
         std::env::temp_dir().join(format!("tarsio-test-filters-{}", std::process::id()))
@@ -414,7 +573,28 @@ fn a_failed_item_of_a_plain_playlist_does_not_start_the_next_one() {
     open(&player, 1, &format!("{}/list.m3u", server.base), false);
     assert!(wait_for(&events, |e| e["t"] == "error"), "{:?}", lock(&events));
     std::thread::sleep(Duration::from_millis(500));
+    let log = lock(&server.log);
+    assert_eq!(log.paths, vec!["/list.m3u", "/gone.ts"]);
+    assert!((1..=2).contains(&log.accepted), "expected 1 (keep-alive) or 2 sockets, got {}", log.accepted);
+    drop(log);
+    player.shutdown();
+}
+
+#[test]
+fn a_failed_item_in_a_plain_playlist_never_opens_a_socket_to_the_next_host() {
+    let _turn = alone();
+    let next_server = serve(vec![("/two.ts", CLIP.to_vec())], false);
+    let list = format!("#EXTM3U\n#EXTINF:-1,a\ngone.ts\n#EXTINF:-1,b\n{}/two.ts\n", next_server.base).into_bytes();
+    let server = serve(vec![("/list.m3u", list)], false);
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/list.m3u", server.base), false);
+    assert!(wait_for(&events, |e| e["t"] == "error"), "{:?}", lock(&events));
+    std::thread::sleep(Duration::from_millis(500));
     assert_eq!(lock(&server.log).paths, vec!["/list.m3u", "/gone.ts"]);
+    let next_log = lock(&next_server.log);
+    assert_eq!(next_log.accepted, 0, "opened a socket to the second provider: {:?}", next_log.paths);
+    assert!(next_log.paths.is_empty());
+    drop(next_log);
     player.shutdown();
 }
 
@@ -694,7 +874,11 @@ fn zapping_while_a_master_is_still_downloading_keeps_one_connection() {
     let server = serve(files, true);
     let (player, events) = player(&SILENT);
     open(&player, 1, &format!("{}/master.m3u8", server.base), false);
-    std::thread::sleep(Duration::from_millis(400));
+    let requested = Instant::now();
+    while !lock(&server.log).paths.iter().any(|p| p == "/master.m3u8") {
+        assert!(requested.elapsed() < Duration::from_secs(10), "{:?}", lock(&server.log).paths);
+        std::thread::sleep(Duration::from_millis(20));
+    }
     open(&player, 2, &format!("{}/other.ts", server.base), false);
     assert!(wait_for(&events, |e| e["g"] == 2 && e["t"] == "state" && e["v"] == "playing"), "{:?}", lock(&events));
     player.shutdown();
@@ -1142,4 +1326,988 @@ fn the_page_can_keep_the_computer_awake_while_it_waits_to_reconnect() {
     player.call("playerKeepAwake", &[json!(true)]);
     player.call("playerKeepAwake", &[json!(false)]);
     assert_eq!(*lock(&probe.awake), [false, true, false]);
+}
+
+#[test]
+fn clipped_and_plain_video_rectangles_apply_without_reopening_the_stream() {
+    let _turn = alone();
+    let server = serve(vec![("/clip.ts", CLIP.repeat(12))], true);
+    let (player, events, probe) = probed_player(&SILENT);
+    open(&player, 1, &format!("{}/clip.ts", server.base), true);
+    assert!(wait_for(&events, |e| e["t"] == "quality"), "{:?}", lock(&events));
+    assert!(wait_for(&events, state("playing")), "{:?}", lock(&events));
+    assert_eq!(player.current().expect("engine").get("keepaspect").as_deref(), Some("no"));
+    let requests_before = lock(&server.log).paths.len();
+
+    player.call(
+        "playerRectClipped",
+        &[json!(0), json!(-150), json!(1600), json!(1200), json!(0), json!(0), json!(1600), json!(900), json!(1600)],
+    );
+    player.call(
+        "playerRectClipped",
+        &[json!(33), json!(50), json!(533), json!(300), json!(100), json!(50), json!(400), json!(300), json!(1280)],
+    );
+    player.call("playerRect", &[json!(0), json!(0), json!(1280), json!(720), json!(1280)]);
+    std::thread::sleep(Duration::from_millis(200));
+
+    let rects = lock(&probe.rects).clone();
+    assert_eq!(
+        rects,
+        vec![
+            (true, [0.0, -150.0, 1600.0, 1200.0, 0.0, 0.0, 1600.0, 900.0, 1600.0]),
+            (true, [33.0, 50.0, 533.0, 300.0, 100.0, 50.0, 400.0, 300.0, 1280.0]),
+            (false, [0.0, 0.0, 1280.0, 720.0, 0.0, 0.0, 1280.0, 720.0, 1280.0]),
+        ]
+    );
+    let recorded_events = lock(&events).clone();
+    assert_eq!(recorded_events.iter().filter(|e| e["t"] == "state" && e["v"] == "loading").count(), 1);
+    assert!(!recorded_events.iter().any(|e| e["t"] == "error"), "{recorded_events:?}");
+    drop(recorded_events);
+    let log = lock(&server.log);
+    assert_eq!(log.paths.len(), requests_before);
+    assert_eq!(log.paths, vec!["/clip.ts"]);
+    assert_eq!(log.concurrent, 1);
+    drop(log);
+    player.shutdown();
+}
+
+#[test]
+fn quick_channel_change_during_on_load_hook_plays_latest_without_stalling() {
+    let _turn = alone();
+    let list = b"#EXTM3U\n#EXTINF:-1,a\none.ts\n#EXTINF:-1,b\ntwo.ts\n".to_vec();
+    let server = serve(
+        vec![("/list.m3u", list), ("/one.ts", CLIP.repeat(4)), ("/two.ts", CLIP.repeat(4))],
+        true,
+    );
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/list.m3u", server.base), true);
+    let requested = Instant::now();
+    while !lock(&server.log).paths.iter().any(|p| p == "/list.m3u") {
+        assert!(requested.elapsed() < Duration::from_secs(10), "{:?}", lock(&server.log).paths);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    open(&player, 2, &format!("{}/two.ts", server.base), true);
+    assert!(
+        wait_for(&events, |e| e["g"] == 2 && e["t"] == "state" && e["v"] == "playing"),
+        "{:?}",
+        lock(&events)
+    );
+    assert!(lock(&server.log).concurrent <= 1);
+    player.shutdown();
+}
+
+#[test]
+fn closing_while_an_item_is_opening_returns_promptly_without_hanging() {
+    let _turn = alone();
+    let server = serve(vec![("/clip.ts", CLIP.repeat(8))], true);
+    let (player, _events) = player(&SILENT);
+    open(&player, 1, &format!("{}/clip.ts", server.base), false);
+    let requested = Instant::now();
+    while !lock(&server.log).paths.iter().any(|p| p == "/clip.ts") {
+        assert!(requested.elapsed() < Duration::from_secs(10), "{:?}", lock(&server.log).paths);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let done = Arc::new(AtomicBool::new(false));
+    let marker = Arc::clone(&done);
+    let closing = Arc::clone(&player);
+    let handle = std::thread::spawn(move || {
+        closing.shutdown();
+        marker.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !done.load(std::sync::atomic::Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "shutdown hung while item was opening");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = handle.join();
+}
+
+#[test]
+fn live_hls_uses_one_connection_when_server_ignores_connection_close() {
+    let _turn = alone();
+    let server = serve_with(
+        |path, hit| match path {
+            "/a.m3u8" => {
+                let list = format!(
+                    "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:{hit}\n\
+                     #EXTINF:1,\n/s{hit}.ts\n#EXTINF:1,\n/s{}.ts\n",
+                    hit + 1
+                );
+                Some(list.into_bytes())
+            }
+            p if p.starts_with("/s") && p.ends_with(".ts") => Some(CLIP.repeat(2)),
+            _ => None,
+        },
+        false,
+        true,
+    );
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/a.m3u8", server.base), true);
+    assert!(wait_for(&events, state("playing")), "{:?}", lock(&events));
+    let started = Instant::now();
+    while lock(&server.log).paths.iter().filter(|p| *p == "/a.m3u8").count() < 3 {
+        assert!(started.elapsed() < Duration::from_secs(20), "timed out waiting for playlist reloads: {:?}", lock(&server.log).paths);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let stop_started = Instant::now();
+    player.shutdown();
+    assert!(
+        stop_started.elapsed() < Duration::from_secs(2),
+        "shutdown took {:?} on never-closing server",
+        stop_started.elapsed()
+    );
+    let log = lock(&server.log);
+    assert!(log.paths.iter().filter(|p| *p == "/a.m3u8").count() >= 3, "{:?}", log.paths);
+    assert_eq!(log.concurrent, 1, "opened {} connections: {:?}", log.concurrent, log.paths);
+    assert!(log.range_requests.iter().all(|(_, off)| *off == 0), "live HLS seeked: {:?}", log.range_requests);
+}
+
+/// Protects bounded `< 2 s` teardown in `playerStop` / `shutdown` and `concurrent == 1` across
+/// preview-to-fullscreen switches when the server ignores `Connection: close`: covers mid-transfer
+/// HLS (`a.m3u8`, `master.m3u8`), live TS (`long.ts`), and immediate socket release after `stop`
+/// (unlike completed/errored curl responses, whose idle `CURLM` retirement is covered by
+/// `ended_or_errored_curl_stream_closes_socket_within_two_seconds`).
+#[test]
+fn never_closing_server_keeps_one_connection_on_stop_and_preview_switches() {
+    let _turn = alone();
+    let server = serve_with(
+        |path, _| match path {
+            "/master.m3u8" => Some(TWO_QUALITIES.as_bytes().to_vec()),
+            "/a.m3u8" => Some(media_playlist(&SEGMENTS, true)),
+            "/long.ts" => Some(CLIP.repeat(12)),
+            p if p.starts_with("/s") && p.ends_with(".ts") => Some(CLIP.repeat(3)),
+            _ => None,
+        },
+        true,
+        true,
+    );
+    let (player, events) = player(&SILENT);
+    for (gen, path) in [
+        (1u64, "/a.m3u8"),
+        (2, "/a.m3u8"),
+        (3, "/master.m3u8"),
+        (4, "/master.m3u8"),
+        (5, "/long.ts"),
+        (6, "/long.ts"),
+    ] {
+        open(&player, gen, &format!("{}{path}", server.base), true);
+        let playing = move |e: &Value| e["g"].as_u64() == Some(gen) && e["v"] == "playing";
+        assert!(wait_for(&events, playing), "gen={gen} path={path}: {:?}", lock(&events));
+        let stop_t0 = Instant::now();
+        player.call("playerStop", &[]);
+        assert!(stop_t0.elapsed() < Duration::from_secs(2), "playerStop took {:?}", stop_t0.elapsed());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let mut log = lock(&server.log);
+            log.sockets.retain(|(_, s)| still_open(s));
+            if log.sockets.is_empty() {
+                break;
+            }
+            let left = log.sockets.len();
+            drop(log);
+            assert!(Instant::now() < deadline, "gen={gen} path={path}: {left} socket(s) still open 2s after playerStop");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    let shutdown_t0 = Instant::now();
+    player.shutdown();
+    assert!(shutdown_t0.elapsed() < Duration::from_secs(2), "shutdown took {:?}", shutdown_t0.elapsed());
+    let log = lock(&server.log);
+    assert_eq!(log.concurrent, 1, "opened {} connections: {:?}", log.concurrent, log.paths);
+    assert!(log.range_requests.iter().all(|(_, off)| *off == 0), "live seeked: {:?}", log.range_requests);
+}
+
+#[test]
+fn never_closing_server_keeps_one_connection_on_channel_changes_and_retry() {
+    let _turn = alone();
+    let server = serve_with(
+        |path, hit| match path {
+            "/master.m3u8" => Some(TWO_QUALITIES.as_bytes().to_vec()),
+            "/a.m3u8" | "/b.m3u8" => Some(media_playlist(&SEGMENTS, true)),
+            "/retry.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvar.m3u8\n".to_vec()),
+            // hit 0: pre-read by hls_target; hit 1: mpv open refused (triggers retry); hit 2: retry plays
+            "/var.m3u8" => if hit == 1 { None } else { Some(hls("/s0.ts")) },
+            "/long.ts" => Some(CLIP.repeat(12)),
+            p if p.starts_with("/s") && p.ends_with(".ts") => Some(CLIP.repeat(3)),
+            _ => None,
+        },
+        true,
+        true,
+    );
+    let (player, events) = player(&SILENT);
+    for (gen, path) in [
+        (1u64, "/a.m3u8"),
+        (2, "/b.m3u8"),
+        (3, "/long.ts"),
+        (4, "/master.m3u8"),
+        (5, "/retry.m3u8"),
+    ] {
+        open(&player, gen, &format!("{}{path}", server.base), true);
+        let playing = move |e: &Value| e["g"].as_u64() == Some(gen) && e["v"] == "playing";
+        assert!(wait_for(&events, playing), "gen={gen} path={path}: {:?}", lock(&events));
+        if gen == 1 {
+            assert_eq!(player.call("changeVolume", &[json!(-35)]), json!({ "muted": false, "volume": 65.0 }));
+            assert_eq!(player.call("toggleMute", &[]), json!({ "muted": true, "volume": 65.0 }));
+        }
+    }
+    // open failing stream -> error -> reopen another stream cleanly
+    open(&player, 6, &format!("{}/missing.m3u8", server.base), true);
+    assert!(wait_for(&events, |e| e["g"] == 6 && e["t"] == "error"), "{:?}", lock(&events));
+    open(&player, 7, &format!("{}/a.m3u8", server.base), true);
+    assert!(wait_for(&events, |e| e["g"] == 7 && e["v"] == "playing"), "{:?}", lock(&events));
+    assert_eq!(player.call("volumeState", &[]), json!({ "volume": 65.0 }));
+    assert!(player.current().expect("engine").flag("mute"), "mute state lost after mpv recreate");
+
+    let shutdown_t0 = Instant::now();
+    player.shutdown();
+    assert!(shutdown_t0.elapsed() < Duration::from_secs(2), "shutdown took {:?}", shutdown_t0.elapsed());
+    let log = lock(&server.log);
+    assert_eq!(log.concurrent, 1, "opened {} connections: {:?}", log.concurrent, log.paths);
+    assert!(log.range_requests.iter().all(|(_, off)| *off == 0), "live seeked: {:?}", log.range_requests);
+}
+
+#[test]
+fn live_hls_with_curl_follows_redirects_and_sends_headers() {
+    let _turn = alone();
+    let abs_base = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let abs_base_cb = Arc::clone(&abs_base);
+    let server2 = serve_with(
+        move |path, _| {
+            let base = lock(&abs_base_cb).clone();
+            match path {
+                "/dest.m3u8" => Some(
+                    format!(
+                        "SET_COOKIE sid=abc123; Path=/\n\
+                         #EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n\
+                         #EXTINF:1,\nrel.ts\n#EXTINF:1,\n{base}/abs.ts\n"
+                    )
+                    .into_bytes(),
+                ),
+                "/rel.ts" => Some(b"REDIRECT /real_rel.ts".to_vec()),
+                "/real_rel.ts" | "/abs.ts" => Some(CLIP.repeat(2)),
+                _ => None,
+            }
+        },
+        false,
+        true,
+    );
+    *lock(&abs_base) = server2.base.clone();
+    let server1_target = format!("{}/dest.m3u8", server2.base);
+    let server1 = serve_with(
+        move |path, _| match path {
+            "/entry301.m3u8" => Some(format!("PERM_REDIRECT {server1_target}").into_bytes()),
+            "/entry302.m3u8" => Some(format!("REDIRECT {server1_target}").into_bytes()),
+            _ => None,
+        },
+        false,
+        true,
+    );
+
+    let (player, events) = player(&[
+        ("vo", "null"),
+        ("ao", "null"),
+        ("http-header-fields", "X-Tarsio-Test: ok-42,Cookie: sid=today"),
+    ]);
+    for (gen, path) in [(1u64, "/entry301.m3u8"), (2, "/entry302.m3u8")] {
+        let opts = json!({ "live": true, "userAgent": "CustomTarsio/9.9" }).to_string();
+        player.call("playerOpen", &[json!(gen), json!(format!("{}{path}", server1.base)), json!(opts)]);
+        let playing = move |e: &Value| e["g"].as_u64() == Some(gen) && e["v"] == "playing";
+        assert!(wait_for(&events, playing), "gen={gen}: {:?}", lock(&events));
+    }
+    let until = Instant::now() + Duration::from_secs(10);
+    while !lock(&server2.log).paths.iter().any(|p| p == "/abs.ts") {
+        assert!(Instant::now() < until, "never reached /abs.ts: {:?}", lock(&server2.log).paths);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    player.shutdown();
+
+    let log1 = lock(&server1.log);
+    let log2 = lock(&server2.log);
+    assert!(log1.user_agents.iter().all(|ua| ua == "CustomTarsio/9.9"), "{:?}", log1.user_agents);
+    assert!(log2.user_agents.iter().all(|ua| ua == "CustomTarsio/9.9"), "{:?}", log2.user_agents);
+    assert!(!log2.custom_headers.is_empty(), "custom headers not sent");
+    assert!(log2.custom_headers.iter().all(|h| h == "ok-42"), "{:?}", log2.custom_headers);
+    assert!(log2.paths.iter().any(|p| p == "/real_rel.ts"), "{:?}", log2.paths);
+    assert!(log2.paths.iter().any(|p| p == "/abs.ts"), "{:?}", log2.paths);
+    assert!(log2.range_requests.iter().all(|(_, off)| *off == 0), "live seeked: {:?}", log2.range_requests);
+    assert!(log2.cookies.iter().any(|c| c == "sid=today"), "Cookie header not forwarded by curl: {:?}", log2.cookies);
+}
+
+#[test]
+fn live_hls_with_curl_fetches_aes128_key_and_handles_drop_and_timeout() {
+    let _turn = alone();
+    let encrypted = include_bytes!("../../tests/fixtures/clip-aes128.m2t").to_vec();
+    let key: Vec<u8> = (0..16).collect();
+    let playlist = format!(
+        "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n\
+         #EXT-X-KEY:METHOD=AES-128,URI=\"/key.ts\",IV=0x{:032x}\n\
+         #EXTINF:1,\n/enc.ts\n#EXTINF:1,\n/enc.ts\n",
+        0
+    )
+    .into_bytes();
+    let drop_seg: Vec<u8> = [b"DROP ".as_slice(), &CLIP[..2048]].concat();
+    let server = serve_with(
+        move |path, hit| match path {
+            "/aes.m3u8" => Some(playlist.clone()),
+            "/key.ts" => Some(key.clone()),
+            "/enc.ts" => Some(encrypted.clone()),
+            "/drop.m3u8" => Some(media_playlist(&["drop_seg.ts", "s1.ts", "s2.ts"], true)),
+            "/drop_seg.ts" => Some(drop_seg.clone()),
+            "/retry_master.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvar_retry.m3u8\n".to_vec()),
+            "/var_retry.m3u8" => {
+                if hit == 1 {
+                    Some(b"STATUS 403".to_vec())
+                } else {
+                    Some(media_playlist(&SEGMENTS, true))
+                }
+            }
+            "/s0.ts" | "/s1.ts" | "/s2.ts" => Some(CLIP.repeat(2)),
+            "/stall_master.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvar_stall.m3u8\n".to_vec()),
+            "/var_stall.m3u8" => Some(b"STALL".to_vec()),
+            _ => None,
+        },
+        false,
+        true,
+    );
+
+    let (player, events) = player(&[("vo", "null"), ("ao", "null"), ("network-timeout", "1")]);
+    // 1. AES-128 key fetch on live HLS
+    open(&player, 1, &format!("{}/aes.m3u8", server.base), true);
+    assert!(wait_for(&events, |e| e["g"] == 1 && e["v"] == "playing"), "{:?}", lock(&events));
+    assert!(lock(&server.log).paths.iter().any(|p| p == "/key.ts"), "{:?}", lock(&server.log).paths);
+
+    // 2. Drop in the middle of a live HLS segment with curl -> recovers/finishes cleanly without hanging
+    open(&player, 2, &format!("{}/drop.m3u8", server.base), true);
+    assert!(
+        wait_for(&events, |e| e["g"] == 2 && (e["v"] == "playing" || e["t"] == "error")),
+        "{:?}",
+        lock(&events)
+    );
+
+    // 3. App retry from variant refusal (403 -> master -> variant -> playing) with curl on
+    open(&player, 3, &format!("{}/retry_master.m3u8", server.base), true);
+    assert!(wait_for(&events, |e| e["g"] == 3 && e["v"] == "playing"), "{:?}", lock(&events));
+
+    // 4. Stalled server (accepts TCP, withholds HTTP reply for 6s -> reports error cleanly; also stops promptly if interrupted)
+    let stall_t0 = Instant::now();
+    open(&player, 4, &format!("{}/stall_master.m3u8", server.base), true);
+    assert!(wait_for(&events, |e| e["g"] == 4 && e["t"] == "error"), "{:?}", lock(&events));
+    assert!(stall_t0.elapsed() < Duration::from_secs(8), "stalled stream took {:?}", stall_t0.elapsed());
+
+    open(&player, 5, &format!("{}/stall_master.m3u8", server.base), true);
+    let until = Instant::now() + Duration::from_secs(10);
+    while lock(&server.log).paths.iter().filter(|p| *p == "/var_stall.m3u8").count() < 2 {
+        assert!(Instant::now() < until, "second stall never arrived: {:?}", lock(&server.log).paths);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let stop_t0 = Instant::now();
+    player.shutdown();
+    assert!(stop_t0.elapsed() < Duration::from_secs(2), "shutdown while stalled took {:?}", stop_t0.elapsed());
+}
+
+#[test]
+fn live_hls_with_curl_preserves_http_error_classes() {
+    let _turn = alone();
+    let server = serve_with(
+        |path, hit| match path {
+            "/e401.m3u8" | "/v401.m3u8" => Some(b"STATUS 401".to_vec()),
+            "/e403.m3u8" | "/v403.m3u8" => Some(b"STATUS 403".to_vec()),
+            "/e404.m3u8" | "/v404.m3u8" => Some(b"STATUS 404".to_vec()),
+            "/e503.m3u8" | "/v503.m3u8" => Some(b"STATUS 503".to_vec()),
+            "/m401.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv401.m3u8\n".to_vec()),
+            "/m403.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv403.m3u8\n".to_vec()),
+            "/m404.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv404.m3u8\n".to_vec()),
+            "/m503.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv503.m3u8\n".to_vec()),
+            "/mc401.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvc401.m3u8\n".to_vec()),
+            "/mc403.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvc403.m3u8\n".to_vec()),
+            "/mc404.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvc404.m3u8\n".to_vec()),
+            "/mc503.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvc503.m3u8\n".to_vec()),
+            "/vc401.m3u8" => Some(if hit == 0 { media_playlist(&SEGMENTS, true) } else { b"STATUS 401".to_vec() }),
+            "/vc403.m3u8" => Some(if hit == 0 { media_playlist(&SEGMENTS, true) } else { b"STATUS 403".to_vec() }),
+            "/vc404.m3u8" => Some(if hit == 0 { media_playlist(&SEGMENTS, true) } else { b"STATUS 404".to_vec() }),
+            "/vc503.m3u8" => Some(if hit == 0 { media_playlist(&SEGMENTS, true) } else { b"STATUS 503".to_vec() }),
+            _ => None,
+        },
+        false,
+        true,
+    );
+    let (player, events) = player(&SILENT);
+    let mut gen = 1u64;
+    for prefix in ["e", "m", "mc"] {
+        for code in [401, 403, 404, 503] {
+            let g = gen;
+            gen += 1;
+            open(&player, g, &format!("{}/{prefix}{code}.m3u8", server.base), true);
+            assert!(
+                wait_for(&events, |e| e["g"] == g && e["t"] == "error"),
+                "{prefix}{code}: {:?}",
+                lock(&events)
+            );
+            let msg = lock(&events)
+                .iter()
+                .find(|e| e["g"] == g && e["t"] == "error")
+                .and_then(|e| e["msg"].as_str())
+                .unwrap_or("")
+                .to_string();
+            assert!(msg.contains(&format!("HTTP {code}")), "{prefix}{code}, msg={msg:?}");
+        }
+    }
+    player.shutdown();
+}
+
+#[test]
+fn changing_volume_during_curl_channel_changes_does_not_deadlock() {
+    let _turn = alone();
+    let server = serve_with(
+        |path, _| match path {
+            "/a.m3u8" | "/b.m3u8" => Some(media_playlist(&SEGMENTS, true)),
+            p if p.starts_with("/s") && p.ends_with(".ts") => Some(CLIP.repeat(2)),
+            _ => None,
+        },
+        false,
+        true,
+    );
+    let (player, events) = player(&SILENT);
+    let stop_vol = Arc::new(AtomicBool::new(false));
+    let completed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let done = Arc::new(AtomicBool::new(false));
+
+    let p_vol = Arc::clone(&player);
+    let stop_v = Arc::clone(&stop_vol);
+    let vol_thread = std::thread::spawn(move || {
+        let mut step = 0usize;
+        while !stop_v.load(std::sync::atomic::Ordering::SeqCst) {
+            let delta = if step.is_multiple_of(2) { -5 } else { 5 };
+            p_vol.call("changeVolume", &[json!(delta)]);
+            if step.is_multiple_of(3) {
+                p_vol.call("toggleMute", &[]);
+            }
+            p_vol.call("volumeState", &[]);
+            step += 1;
+            std::thread::sleep(Duration::from_millis(33));
+        }
+    });
+
+    let p_open = Arc::clone(&player);
+    let ev_open = Arc::clone(&events);
+    let base = server.base.clone();
+    let comp_w = Arc::clone(&completed);
+    let done_w = Arc::clone(&done);
+    let open_thread = std::thread::spawn(move || {
+        for gen in 1u64..=15 {
+            let path = if gen % 2 == 1 { "/a.m3u8" } else { "/b.m3u8" };
+            open(&p_open, gen, &format!("{base}{path}"), true);
+            assert!(
+                wait_for(&ev_open, |e| e["g"] == gen && e["v"] == "playing"),
+                "gen={gen}: {:?}",
+                lock(&ev_open)
+            );
+            comp_w.store(gen as usize, std::sync::atomic::Ordering::SeqCst);
+        }
+        done_w.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(25);
+    while !done.load(std::sync::atomic::Ordering::SeqCst) {
+        if Instant::now() >= deadline {
+            stop_vol.store(true, std::sync::atomic::Ordering::SeqCst);
+            panic!(
+                "deadlock between volume calls and engine() during 15 curl channel changes (stuck at {}/15)",
+                completed.load(std::sync::atomic::Ordering::SeqCst)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    stop_vol.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = open_thread.join();
+    let _ = vol_thread.join();
+    player.shutdown();
+}
+
+#[test]
+fn live_hls_redirect_across_hosts_keeps_one_connection_across_all_servers() {
+    let _turn = alone();
+    let shared = Arc::new(Mutex::new(Log::default()));
+
+    // Third server: hosts segments/keys separately from the playlist server.
+    let cdn = serve_shared(
+        Arc::clone(&shared),
+        |path, _| match path {
+            "/seg0.ts" | "/seg1.ts" => Some(CLIP.repeat(3)),
+            _ => None,
+        },
+        true,
+        false,
+    );
+    let cdn_base = cdn.base.clone();
+
+    // Second server: stream server (target of panel 302s, single-use tokens).
+    let stream = serve_shared(
+        Arc::clone(&shared),
+        move |path, hit| match path {
+            "/live.m3u8" => Some(media_playlist(&SEGMENTS, true)),
+            "/master.m3u8" => Some(TWO_QUALITIES.as_bytes().to_vec()),
+            "/a.m3u8" => Some(media_playlist(&SEGMENTS, true)),
+            "/once_0.m3u8" => {
+                if hit == 0 {
+                    Some(media_playlist(&SEGMENTS, true))
+                } else {
+                    Some(b"STATUS 403".to_vec())
+                }
+            }
+            "/once_1.m3u8" => Some(media_playlist(&SEGMENTS, true)),
+            p if p.starts_with("/s") && p.ends_with(".ts") => Some(CLIP.repeat(3)),
+            _ => None,
+        },
+        true,
+        false,
+    );
+    let stream_base = stream.base.clone();
+
+    // First server: panel (issues 302 redirects and split-origin media playlists).
+    let panel_stream = stream_base.clone();
+    let panel_cdn = cdn_base.clone();
+    let panel = serve_shared(
+        Arc::clone(&shared),
+        move |path, hit| match path {
+            "/redir_media.m3u8" => Some(format!("REDIRECT {panel_stream}/live.m3u8").into_bytes()),
+            "/redir_master.m3u8" => Some(format!("REDIRECT {panel_stream}/master.m3u8").into_bytes()),
+            "/split.m3u8" => Some(
+                format!(
+                    "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n\
+                     #EXTINF:1,\n{panel_cdn}/seg0.ts\n#EXTINF:1,\n{panel_cdn}/seg1.ts\n"
+                )
+                .into_bytes(),
+            ),
+            "/token.m3u8" => {
+                let n = if hit == 0 { 0 } else { 1 };
+                Some(format!("REDIRECT {panel_stream}/once_{n}.m3u8").into_bytes())
+            }
+            _ => None,
+        },
+        true,
+        false,
+    );
+
+    let (player, events) = player(&SILENT);
+    for (gen, path) in [
+        (1u64, "/redir_media.m3u8"),
+        (2, "/redir_master.m3u8"),
+        (3, "/split.m3u8"),
+        (4, "/token.m3u8"),
+    ] {
+        open(&player, gen, &format!("{}{path}", panel.base), true);
+        let playing = move |e: &Value| e["g"].as_u64() == Some(gen) && e["v"] == "playing";
+        assert!(wait_for(&events, playing), "gen={gen} path={path}: {:?}", lock(&events));
+    }
+    player.shutdown();
+
+    let log = lock(&shared);
+    assert!(log.paths.iter().any(|p| p == "/seg0.ts"), "{:?}", log.paths);
+    assert!(log.paths.iter().any(|p| p == "/once_1.m3u8"), "{:?}", log.paths);
+    assert_eq!(log.concurrent, 1, "opened {} sockets across panel+stream+cdn: {:?}", log.concurrent, log.paths);
+
+    // Item 2d: when hls_variant cannot read the playlist (e.g. 403 behind 302), player keeps
+    // curl-enabled=no so FFmpeg closes the panel 302 socket before reaching the stream host.
+    let shared_unreadable = Arc::new(Mutex::new(Log::default()));
+    let stream_unreadable = serve_shared(
+        Arc::clone(&shared_unreadable),
+        |path, _| match path {
+            "/gone.m3u8" => Some(b"STATUS 403".to_vec()),
+            _ => None,
+        },
+        false,
+        false,
+    );
+    let stream_u_base = stream_unreadable.base.clone();
+    let panel_unreadable = serve_shared(
+        Arc::clone(&shared_unreadable),
+        move |path, _| match path {
+            "/bad.m3u8" => Some(format!("REDIRECT {stream_u_base}/gone.m3u8").into_bytes()),
+            _ => None,
+        },
+        false,
+        false,
+    );
+    let (player2, events2) = super::engine_tests::player(&SILENT);
+    open(&player2, 1, &format!("{}/bad.m3u8", panel_unreadable.base), true);
+    assert!(wait_for(&events2, |e| e["g"] == 1 && e["t"] == "error"), "{:?}", lock(&events2));
+    assert_eq!(player2.current().expect("engine").get("curl-enabled").as_deref(), Some("no"));
+    player2.shutdown();
+    assert_eq!(lock(&shared_unreadable).concurrent, 1);
+}
+
+#[test]
+fn ended_or_errored_curl_stream_closes_socket_within_two_seconds() {
+    let _turn = alone();
+    let server = serve_with(
+        |path, _| match path {
+            "/m404.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv404.m3u8\n".to_vec()),
+            "/v404.m3u8" => Some(b"STATUS 404".to_vec()),
+            "/m403.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv403.m3u8\n".to_vec()),
+            "/v403.m3u8" => Some(b"STATUS 403".to_vec()),
+            "/vod.m3u8" => Some(hls("/seg_vod.ts")),
+            "/seg_vod.ts" | "/live_ok.ts" => Some(CLIP.repeat(2)),
+            "/live_ok.m3u8" => Some(media_playlist(&SEGMENTS, true)),
+            p if p.starts_with("/s") && p.ends_with(".ts") => Some(CLIP.repeat(2)),
+            _ => None,
+        },
+        false,
+        true,
+    );
+
+    let (player, events) = player(&SILENT);
+    let wait_closed = |label: &str| {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let mut log = lock(&server.log);
+            log.sockets.retain(|(_, s)| still_open(s));
+            if log.sockets.is_empty() {
+                break;
+            }
+            let left = log.sockets.len();
+            drop(log);
+            assert!(Instant::now() < deadline, "{label}: {left} socket(s) stayed open past 2s");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    };
+
+    // 1. Direct error on curl stream (HTTP 404) -> error message preserved and socket closed within 2s
+    open(&player, 1, &format!("{}/m404.m3u8", server.base), true);
+    assert!(wait_for(&events, |e| e["g"] == 1 && e["t"] == "error"), "{:?}", lock(&events));
+    let err1 = lock(&events)
+        .iter()
+        .find(|e| e["g"] == 1 && e["t"] == "error")
+        .and_then(|e| e["msg"].as_str())
+        .unwrap_or("")
+        .to_string();
+    assert!(err1.contains("HTTP 404"), "{err1:?}");
+    wait_closed("after 404 error");
+
+    // 2. Refused variant (HTTP 403 -> one-time fallback -> HTTP 403) -> retries once, reports 403, closes socket
+    open(&player, 2, &format!("{}/m403.m3u8", server.base), true);
+    assert!(wait_for(&events, |e| e["g"] == 2 && e["t"] == "error"), "{:?}", lock(&events));
+    let m403_hits = lock(&server.log).paths.iter().filter(|p| *p == "/m403.m3u8").count();
+    assert!(m403_hits >= 2, "expected one-time fallback to /m403.m3u8: {:?}", lock(&server.log).paths);
+    let err2 = lock(&events)
+        .iter()
+        .find(|e| e["g"] == 2 && e["t"] == "error")
+        .and_then(|e| e["msg"].as_str())
+        .unwrap_or("")
+        .to_string();
+    assert!(err2.contains("HTTP 403"), "{err2:?}");
+    wait_closed("after 403 retry error");
+
+    // 3. Normal end on curl stream (VOD HLS) -> emits ended cleanly and closes socket within 2s
+    open(&player, 3, &format!("{}/vod.m3u8", server.base), false);
+    assert!(wait_for(&events, |e| e["g"] == 3 && e["v"] == "ended"), "{:?}", lock(&events));
+    assert!(lock(&events).iter().any(|e| e["g"] == 3 && e["t"] == "time"), "{:?}", lock(&events));
+    wait_closed("after normal end");
+
+    // 4. Reconnection afterwards works normally
+    open(&player, 4, &format!("{}/live_ok.m3u8", server.base), true);
+    assert!(wait_for(&events, |e| e["g"] == 4 && e["v"] == "playing"), "{:?}", lock(&events));
+    player.shutdown();
+}
+
+#[test]
+fn without_libcurl_property_player_does_not_recreate_mpv_instance() {
+    let _turn = alone();
+    let server = serve(
+        vec![
+            ("/a.m3u8", media_playlist(&SEGMENTS, true)),
+            ("/b.m3u8", media_playlist(&SEGMENTS, true)),
+            ("/s0.ts", CLIP.repeat(2)),
+            ("/s1.ts", CLIP.repeat(2)),
+            ("/s2.ts", CLIP.repeat(2)),
+        ],
+        false,
+    );
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let probe = Arc::new(Probe::default());
+    let mut inner = Player::new(Arc::new(Recorder(Arc::clone(&events), Arc::clone(&probe))), libmpv());
+    inner.overrides = SILENT.map(|(k, v)| (k, v.to_string())).to_vec();
+    inner.curl_option = "no-such-curl-enabled";
+    let player = Arc::new(inner);
+
+    open(&player, 1, &format!("{}/a.m3u8", server.base), true);
+    assert!(wait_for(&events, |e| e["g"] == 1 && e["v"] == "playing"), "{:?}", lock(&events));
+    let first = player.current().expect("first mpv instance");
+    assert!(!first.try_set("no-such-curl-enabled", "yes"));
+    assert!(first.try_set("curl-enabled", "yes"));
+
+    open(&player, 2, &format!("{}/b.m3u8", server.base), true);
+    assert!(wait_for(&events, |e| e["g"] == 2 && e["v"] == "playing"), "{:?}", lock(&events));
+    let second = player.current().expect("second mpv instance");
+    assert!(Arc::ptr_eq(&first, &second), "mpv instance was recreated even though libcurl was absent");
+    assert!(!player.curl_used.load(Ordering::SeqCst), "curl_used must stay false without libcurl");
+    player.shutdown();
+}
+
+#[test]
+fn live_hls_master_variant_redirect_or_split_segments_keeps_one_connection() {
+    let _turn = alone();
+    let shared = Arc::new(Mutex::new(Log::default()));
+
+    let cdn = serve_shared(
+        Arc::clone(&shared),
+        |path, _| match path {
+            "/c0.ts" | "/c1.ts" => Some(CLIP.repeat(3)),
+            _ => None,
+        },
+        true,
+        false,
+    );
+    let edge = serve_shared(
+        Arc::clone(&shared),
+        |path, _| match path {
+            "/edge_var.m3u8" => Some(media_playlist(&["/e0.ts", "/e1.ts"], true)),
+            "/e0.ts" | "/e1.ts" => Some(CLIP.repeat(3)),
+            _ => None,
+        },
+        true,
+        false,
+    );
+    let cdn_base = cdn.base.clone();
+    let edge_base = edge.base.clone();
+    let panel = serve_shared(
+        Arc::clone(&shared),
+        move |path, _| match path {
+            "/m_split.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvar_split.m3u8\n".to_vec()),
+            "/var_split.m3u8" => Some(
+                format!(
+                    "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n\
+                     #EXTINF:1,\n{cdn_base}/c0.ts\n#EXTINF:1,\n{cdn_base}/c1.ts\n"
+                )
+                .into_bytes(),
+            ),
+            "/m_redir_var.m3u8" => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvar_redir.m3u8\n".to_vec()),
+            "/var_redir.m3u8" => Some(format!("REDIRECT {edge_base}/edge_var.m3u8").into_bytes()),
+            _ => None,
+        },
+        true,
+        false,
+    );
+
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/m_split.m3u8", panel.base), true);
+    assert!(wait_for(&events, |e| e["g"] == 1 && e["v"] == "playing"), "{:?}", lock(&events));
+
+    open(&player, 2, &format!("{}/m_redir_var.m3u8", panel.base), true);
+    assert!(wait_for(&events, |e| e["g"] == 2 && e["v"] == "playing"), "{:?}", lock(&events));
+    player.shutdown();
+
+    let log = lock(&shared);
+    assert!(log.paths.iter().any(|p| p == "/c0.ts"), "{:?}", log.paths);
+    assert!(log.paths.iter().any(|p| p == "/edge_var.m3u8"), "{:?}", log.paths);
+    assert_eq!(log.concurrent, 1, "opened {} connections across panel+edge+cdn: {:?}", log.concurrent, log.paths);
+}
+
+#[test]
+fn live_hls_master_with_subtitles_and_split_segments_keeps_one_connection() {
+    let _turn = alone();
+    let shared = Arc::new(Mutex::new(Log::default()));
+
+    let cdn = serve_shared(
+        Arc::clone(&shared),
+        |path, _| match path {
+            "/v0.ts" | "/v1.ts" => Some(CLIP.repeat(3)),
+            "/sub0.vtt" => Some(b"WEBVTT\n\n00:00:00.000 --> 00:00:05.000\noi\n".to_vec()),
+            _ => None,
+        },
+        false,
+        false,
+    );
+    let cdn_base = cdn.base.clone();
+    let panel = serve_shared(
+        Arc::clone(&shared),
+        move |path, _| match path {
+            "/master_sub.m3u8" => Some(
+                b"#EXTM3U\n\
+                  #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"pt\",LANGUAGE=\"pt\",DEFAULT=YES,URI=\"sub.m3u8\"\n\
+                  #EXT-X-STREAM-INF:BANDWIDTH=1000000,SUBTITLES=\"subs\"\nvideo.m3u8\n"
+                    .to_vec(),
+            ),
+            "/video.m3u8" => Some(
+                format!(
+                    "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n\
+                     #EXTINF:1,\n{cdn_base}/v0.ts\n#EXTINF:1,\n{cdn_base}/v1.ts\n"
+                )
+                .into_bytes(),
+            ),
+            "/sub.m3u8" => Some(
+                format!(
+                    "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n\
+                     #EXTINF:1,\n{cdn_base}/sub0.vtt\n"
+                )
+                .into_bytes(),
+            ),
+            _ => None,
+        },
+        false,
+        false,
+    );
+
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/master_sub.m3u8", panel.base), true);
+    assert!(wait_for(&events, |e| e["g"] == 1 && e["v"] == "playing"), "{:?}", lock(&events));
+    player.shutdown();
+
+    let log = lock(&shared);
+    assert!(log.paths.iter().any(|p| p == "/v0.ts"), "{:?}", log.paths);
+    assert_eq!(log.concurrent, 1, "opened {} connections across panel+cdn: {:?}", log.concurrent, log.paths);
+}
+
+#[test]
+fn single_use_redirect_and_variant_fall_back_on_any_failure_before_picture() {
+    let _turn = alone();
+    let shared = Arc::new(Mutex::new(Log::default()));
+    let drop_bytes = b"DROP #EXTM3U\n#EXT-X-TARGETDURATION:1\n".to_vec();
+
+    let stream = serve_shared(
+        Arc::clone(&shared),
+        move |path, hit| {
+            // /once_<kind>_0.m3u8 succeeds for the core pre-read (hit 0), then refuses mpv (hit 1).
+            // /mvar_<kind>_0.m3u8 refuses immediately or on mpv; *_1.m3u8 plays cleanly.
+            if let Some(rest) = path.strip_prefix("/once_").and_then(|s| s.strip_suffix(".m3u8")) {
+                let (kind, n) = rest.split_once('_')?;
+                if n == "0" && hit == 0 {
+                    return Some(media_playlist(&SEGMENTS, true));
+                }
+                if n == "0" {
+                    return match kind {
+                        "401" => Some(b"STATUS 401".to_vec()),
+                        "403" => Some(b"STATUS 403".to_vec()),
+                        "404" => Some(b"STATUS 404".to_vec()),
+                        "410" => Some(b"STATUS 410".to_vec()),
+                        "drop" => Some(drop_bytes.clone()),
+                        _ => None,
+                    };
+                }
+                return Some(media_playlist(&SEGMENTS, true));
+            }
+            if let Some(rest) = path.strip_prefix("/mvar_").and_then(|s| s.strip_suffix(".m3u8")) {
+                let (kind, n) = rest.split_once('_')?;
+                if n == "0" {
+                    return match kind {
+                        "401" => Some(b"STATUS 401".to_vec()),
+                        "403" => Some(b"STATUS 403".to_vec()),
+                        "404" => Some(b"STATUS 404".to_vec()),
+                        "410" => Some(b"STATUS 410".to_vec()),
+                        "drop" => Some(drop_bytes.clone()),
+                        _ => None,
+                    };
+                }
+                return Some(media_playlist(&SEGMENTS, true));
+            }
+            if path == "/dead.m3u8" {
+                return Some(b"STATUS 410".to_vec());
+            }
+            if path.starts_with("/s") && path.ends_with(".ts") {
+                return Some(CLIP.repeat(2));
+            }
+            None
+        },
+        false,
+        false,
+    );
+    let stream_base = stream.base.clone();
+    let panel = serve_shared(
+        Arc::clone(&shared),
+        move |path, hit| {
+            if let Some(kind) = path.strip_prefix("/redir_").and_then(|s| s.strip_suffix(".m3u8")) {
+                let n = if hit == 0 { 0 } else { 1 };
+                return Some(format!("REDIRECT {stream_base}/once_{kind}_{n}.m3u8").into_bytes());
+            }
+            if let Some(kind) = path.strip_prefix("/master_").and_then(|s| s.strip_suffix(".m3u8")) {
+                let n = if hit == 0 { 0 } else { 1 };
+                return Some(
+                    format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n{stream_base}/mvar_{kind}_{n}.m3u8\n")
+                        .into_bytes(),
+                );
+            }
+            if path == "/loop.m3u8" {
+                return Some(format!("REDIRECT {stream_base}/dead.m3u8").into_bytes());
+            }
+            if path == "/other.m3u8" {
+                return Some(media_playlist(&SEGMENTS, true));
+            }
+            if path.starts_with("/s") && path.ends_with(".ts") {
+                return Some(CLIP.repeat(2));
+            }
+            None
+        },
+        false,
+        false,
+    );
+
+    let (player, events) = player(&SILENT);
+    let mut gen = 1u64;
+    for kind in ["401", "403", "404", "410", "drop"] {
+        for prefix in ["redir", "master"] {
+            let g = gen;
+            gen += 1;
+            open(&player, g, &format!("{}/{prefix}_{kind}.m3u8", panel.base), true);
+            assert!(
+                wait_for(&events, |e| e["g"] == g && e["v"] == "playing"),
+                "{prefix}_{kind} failed: {:?}",
+                lock(&events)
+            );
+        }
+    }
+
+    // Persistent 410 behind a redirect falls back once (2 hits to /loop.m3u8) and stops with error.
+    let g_loop = gen;
+    gen += 1;
+    open(&player, g_loop, &format!("{}/loop.m3u8", panel.base), true);
+    assert!(wait_for(&events, |e| e["g"] == g_loop && e["t"] == "error"), "{:?}", lock(&events));
+    assert_eq!(lock(&shared).paths.iter().filter(|p| *p == "/loop.m3u8").count(), 2);
+
+    // Channel change while failing/returning cancels the return and plays the new channel.
+    let g_cancel = gen;
+    let g_next = gen + 1;
+    open(&player, g_cancel, &format!("{}/loop.m3u8", panel.base), true);
+    let until = Instant::now() + Duration::from_secs(10);
+    while !lock(&shared).paths.iter().any(|p| p == "/dead.m3u8") {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    open(&player, g_next, &format!("{}/other.m3u8", panel.base), true);
+    assert!(wait_for(&events, |e| e["g"] == g_next && e["v"] == "playing"), "{:?}", lock(&events));
+    player.shutdown();
+
+    let log = lock(&shared);
+    assert_eq!(log.concurrent, 1, "opened {} connections across panel+stream: {:?}", log.concurrent, log.paths);
+}
+
+#[test]
+fn fallback_drop_after_variant_probe_403_does_not_keep_old_http_status() {
+    let _turn = alone();
+    let drop_bytes = b"DROP #EXTM3U\n#EXT-X-TARGETDURATION:1\n".to_vec();
+    let server = serve_with(
+        move |path, hit| match path {
+            "/chan.m3u8" if hit == 0 => Some(b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvar.m3u8\n".to_vec()),
+            "/chan.m3u8" => Some(drop_bytes.clone()),
+            "/var.m3u8" => Some(b"STATUS 403".to_vec()),
+            _ => None,
+        },
+        false,
+        false,
+    );
+
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/chan.m3u8", server.base), true);
+    assert!(wait_for(&events, |e| e["g"] == 1 && e["t"] == "error"), "{:?}", lock(&events));
+    player.shutdown();
+
+    let paths = lock(&server.log).paths.clone();
+    assert!(paths.iter().filter(|p| *p == "/chan.m3u8").count() >= 2, "{paths:?}");
+    let msg = lock(&events)
+        .iter()
+        .find(|e| e["g"] == 1 && e["t"] == "error")
+        .and_then(|e| e["msg"].as_str())
+        .unwrap_or("")
+        .to_string();
+    assert!(!msg.contains("403") && !msg.contains("HTTP"), "stale probe_error leaked into msg={msg:?}");
 }

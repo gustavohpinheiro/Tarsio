@@ -673,6 +673,42 @@ impl Runtime {
         self.snapshot().settings.allowed_cleartext_hosts.clone()
     }
 
+    fn fetch_hls(
+        &self,
+        url: &str,
+        user_agent: &str,
+        referer: Option<&str>,
+        deadline: Duration,
+        cancel: &AtomicBool,
+    ) -> std::result::Result<(String, Vec<u8>), iptv_net::NetError> {
+        /// Uma playlist mestre tem poucos KiB; acima disso não é o caso que se quer resolver.
+        const MASTER_LIMIT: u64 = 1024 * 1024;
+        if !iptv_core::hls::looks_like_hls(url) {
+            return Err(iptv_net::NetError::Parse("not hls".into()));
+        }
+        let sources = lock(&self.inner.reader)
+            .sources()
+            .map_err(|_| iptv_net::NetError::Timeout)?;
+        let cfg = self.inner.net_cfg.clone();
+        let limit = cfg.max_decoded.for_kind(iptv_core::limits::ResourceKind::M3u).min(MASTER_LIMIT);
+        let mut http = iptv_net::HttpClient::new(&sources, cfg);
+        // pedido explícito de reprodução: o host do endereço está liberado, como no guia por URL
+        let host = url::Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .ok_or_else(|| iptv_net::NetError::Parse("bad url".into()))?;
+        http.allow_host(&host);
+        for allowed in self.allowed_hosts() {
+            http.allow_host(&allowed);
+        }
+        let opts = RequestOpts {
+            user_agent: Some(user_agent.to_string()),
+            referer: referer.map(str::to_string),
+            ..RequestOpts::default()
+        };
+        http.fetch_playlist(url, &opts, limit, deadline, cancel)
+    }
+
     /// Endereço da variante a reproduzir quando `url` é uma playlist mestre HLS (ver
     /// [`iptv_core::hls::select_variant`]). Usa a rede das fontes (DNS escolhido, política de texto
     /// puro) e não deixa conexão aberta. `None` em qualquer dúvida: reproduzir `url` como está. Há um
@@ -685,29 +721,82 @@ impl Runtime {
         max_height: u32,
         cancel: &AtomicBool,
     ) -> Option<String> {
-        /// Prazo do pedido inteiro, redirecionamentos incluídos: a reprodução espera por ele.
         const MASTER_DEADLINE: Duration = Duration::from_secs(5);
-        /// Uma playlist mestre tem poucos KiB; acima disso não é o caso que se quer resolver.
-        const MASTER_LIMIT: u64 = 1024 * 1024;
-        if !iptv_core::hls::looks_like_hls(url) {
-            return None;
-        }
-        let sources = lock(&self.inner.reader).sources().ok()?;
-        let cfg = self.inner.net_cfg.clone();
-        let limit = cfg.max_decoded.for_kind(iptv_core::limits::ResourceKind::M3u).min(MASTER_LIMIT);
-        let mut http = iptv_net::HttpClient::new(&sources, cfg);
-        // pedido explícito de reprodução: o host do endereço está liberado, como no guia por URL
-        http.allow_host(url::Url::parse(url).ok()?.host_str()?);
-        for host in self.allowed_hosts() {
-            http.allow_host(&host);
-        }
-        let opts = RequestOpts {
-            user_agent: Some(user_agent.to_string()),
-            referer: referer.map(str::to_string),
-            ..RequestOpts::default()
-        };
-        let (address, body) = http.fetch_playlist(url, &opts, limit, MASTER_DEADLINE, cancel).ok()?;
+        let (address, body) = self.fetch_hls(url, user_agent, referer, MASTER_DEADLINE, cancel).ok()?;
         iptv_core::hls::select_variant(&body, &address, max_height)
+    }
+
+    /// Inspeção da playlist HLS em `url`: lê a playlist inicial e, em fluxos ao vivo cuja mestre
+    /// escolhe uma variante, lê sequencialmente também a variante escolhida dentro do mesmo prazo
+    /// total (fechando cada conexão ao terminar) para verificar redirecionamentos e origem dos
+    /// segmentos antes de ligar `libcurl`. Filmes (`!live`) continuam em pedido único. Preserva
+    /// o status HTTP quando uma das etapas falha por HTTP.
+    pub fn hls_target(
+        &self,
+        url: &str,
+        user_agent: &str,
+        referer: Option<&str>,
+        max_height: u32,
+        live: bool,
+        cancel: &AtomicBool,
+    ) -> iptv_core::hls::HlsProbe {
+        use iptv_core::hls::{HlsProbe, HlsTarget};
+        const MASTER_DEADLINE: Duration = Duration::from_secs(5);
+        let http_code = |err: &iptv_net::NetError| match err {
+            iptv_net::NetError::Http(code) => Some(*code),
+            _ => None,
+        };
+        let started = std::time::Instant::now();
+        let (address, body) = match self.fetch_hls(url, user_agent, referer, MASTER_DEADLINE, cancel) {
+            Ok(ok) => ok,
+            Err(err) => return HlsProbe { target: None, status: http_code(&err) },
+        };
+        let Some(target) = iptv_core::hls::inspect_target(&body, &address, max_height) else {
+            return HlsProbe::default();
+        };
+        if !live || !target.master || target.url == address {
+            return HlsProbe { target: Some(target), status: None };
+        }
+        if cancel.load(Ordering::SeqCst) {
+            return HlsProbe::default();
+        }
+        let left = MASTER_DEADLINE.saturating_sub(started.elapsed());
+        let chosen = target.url;
+        if left.is_zero() {
+            return HlsProbe {
+                target: Some(HlsTarget { url: chosen, master: true, segments: Vec::new(), same_origin: false }),
+                status: None,
+            };
+        }
+        match self.fetch_hls(&chosen, user_agent, referer, left, cancel) {
+            Ok((var_address, var_body)) => {
+                if cancel.load(Ordering::SeqCst) {
+                    return HlsProbe::default();
+                }
+                if let Some(inspected) = iptv_core::hls::inspect_target(&var_body, &var_address, max_height) {
+                    if !inspected.master {
+                        return HlsProbe {
+                            target: Some(HlsTarget {
+                                url: inspected.url,
+                                master: true,
+                                segments: inspected.segments,
+                                same_origin: inspected.same_origin,
+                            }),
+                            status: None,
+                        };
+                    }
+                }
+                HlsProbe {
+                    target: Some(HlsTarget { url: var_address, master: true, segments: Vec::new(), same_origin: false }),
+                    status: None,
+                }
+            }
+            Err(_) if cancel.load(Ordering::SeqCst) => HlsProbe::default(),
+            Err(err) => HlsProbe {
+                target: Some(HlsTarget { url: chosen, master: true, segments: Vec::new(), same_origin: false }),
+                status: http_code(&err),
+            },
+        }
     }
 
     /// Fontes em atualização neste momento.
@@ -2178,5 +2267,137 @@ mod anonymous_tests {
         assert!(rt.is_anonymous());
         rt.set_anonymous(false);
         assert!(!rt.is_anonymous());
+    }
+}
+
+#[cfg(test)]
+mod hls_target_tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    type RequestLog = Arc<Mutex<Vec<(&'static str, String, Vec<String>)>>>;
+
+    fn serve_hls(
+        name: &'static str,
+        log: RequestLog,
+        responder: impl Fn(&str) -> String + Send + Sync + 'static,
+    ) -> (String, Arc<AtomicBool>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_accept = Arc::clone(&stop);
+        let responder = Arc::new(responder);
+        std::thread::spawn(move || {
+            while !stop_accept.load(Ordering::SeqCst) {
+                let socket = match listener.accept() {
+                    Ok((s, _)) => s,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                let _ = socket.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = socket.set_write_timeout(Some(Duration::from_secs(2)));
+                let log = Arc::clone(&log);
+                let responder = Arc::clone(&responder);
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(socket.try_clone().unwrap());
+                    let mut req_line = String::new();
+                    if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let req_line = req_line.trim_end_matches(['\r', '\n']).to_string();
+                    let path = req_line.split(' ').nth(1).unwrap_or("").to_string();
+                    let mut headers = Vec::new();
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line.len() <= 2 {
+                            break;
+                        }
+                        headers.push(line.trim_end_matches(['\r', '\n']).to_string());
+                    }
+                    lock(&log).push((name, req_line, headers));
+                    let resp = responder(&path);
+                    let mut s = socket;
+                    let _ = s.write_all(resp.as_bytes());
+                });
+            }
+        });
+        (base, stop)
+    }
+
+    #[test]
+    fn hls_target_never_sends_master_address_as_referer() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (cdn_base, _stop_cdn) = serve_hls("cdn", Arc::clone(&log), |path| {
+            if path == "/cdn/media.m3u8" {
+                let body = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nseg0.ts\n";
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".into()
+            }
+        });
+        let cdn_target = format!("{cdn_base}/cdn/media.m3u8");
+        let (var_base, _stop_var) = serve_hls("variant", Arc::clone(&log), move |path| {
+            if path == "/live/var.m3u8" {
+                format!("HTTP/1.1 302 Found\r\nLocation: {cdn_target}\r\nContent-Length: 0\r\n\r\n")
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".into()
+            }
+        });
+        let var_target = format!("{var_base}/live/var.m3u8");
+        let (panel_base, _stop_panel) = serve_hls("panel", Arc::clone(&log), move |path| {
+            if path == "/alice-secret/s3cr3t-pw/m.m3u8" {
+                let body = format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\n{var_target}\n");
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".into()
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::open(
+            &Runtime::db_path_in(dir.path()),
+            Arc::new(iptv_core::secrets::MemorySecretStore::new()),
+            NetConfig::default(),
+        )
+        .unwrap();
+        let cancel = AtomicBool::new(false);
+        let probe = rt.hls_target(
+            &format!("{panel_base}/alice-secret/s3cr3t-pw/m.m3u8"),
+            "Tarsio/0.1",
+            None,
+            1080,
+            true,
+            &cancel,
+        );
+        let target = probe.target.expect("resolved target");
+        assert_eq!(target.url, format!("{cdn_base}/cdn/media.m3u8"));
+        assert!(target.same_origin);
+
+        let recorded = lock(&log);
+        assert_eq!(recorded.len(), 3, "{recorded:?}");
+        for (srv, req_line, headers) in recorded.iter() {
+            for h in headers {
+                assert!(
+                    !h.to_ascii_lowercase().starts_with("referer:"),
+                    "{srv} received Referer header: {h} (headers={headers:?})"
+                );
+                for secret in ["alice-secret", "s3cr3t-pw", "m.m3u8", panel_base.as_str()] {
+                    assert!(!h.contains(secret), "{srv} header leaked {secret:?}: {h}");
+                }
+            }
+            if *srv != "panel" {
+                for secret in ["alice-secret", "s3cr3t-pw", "m.m3u8", panel_base.as_str()] {
+                    assert!(
+                        !req_line.contains(secret),
+                        "{srv} request line leaked {secret:?}: {req_line}"
+                    );
+                }
+            }
+        }
     }
 }

@@ -21,12 +21,28 @@ necesitan la [render API](https://github.com/mpv-player/mpv/blob/master/include/
 superficie OpenGL bajo el WebView, que todavía no está escrita.
 
 Los Mac Intel quedan fuera: no hay un libmpv fijado para ellos (Homebrew no publica paquetes Intel del mpv actual).
-Fuera de Windows, al buscar en una película la conexión nueva puede abrirse justo antes de cerrar la anterior (HTTP de
-FFmpeg); con un proveedor que admite una sola conexión la búsqueda puede rechazarse. En directo no se busca. HLS y DASH se
-descargan un segmento cada vez. La lista maestra HLS se descarga antes, se cierra la conexión y solo se abre una calidad:
-la de mayor ancho de banda que cabe en la pantalla, con códec admitido y el audio dentro. En caso de duda (pistas de
-subtítulos o de cámara, variables) la app abre la propia maestra, y entonces son dos conexiones. Un flujo cuyo audio
-solo existe en una pista aparte necesita las dos, como en cualquier reproductor.
+Fuera de Windows (libmpv sin libcurl), buscar en una película puede dejar una conexión extra un instante, mientras que
+reproducir HLS en directo en un servidor que ignora `Connection: close` mantiene esa conexión extra durante toda la
+reproducción (HTTP de FFmpeg); los cambios normales de canal reutilizan la ventana de mpv sin recrearla. En Windows
+(libcurl), películas, series y HLS en directo del mismo origen reutilizan una única conexión persistente, y la instancia
+de mpv se retira tras error, fin normal, parada o cambio de canal para cerrar el grupo inactivo de libcurl. Los flujos
+TS en directo y URLs ilegibles u opacas mantienen el HTTP sin búsqueda de FFmpeg (`curl-enabled=no`) para no buscar
+nunca. Antes de abrir HLS en directo, el núcleo lee la lista secuencialmente — y, cuando una maestra elige una
+variante, lee también la variante elegida — cerrando cada conexión y siguiendo redirecciones; entrega a mpv la dirección
+final (conservando la original como respaldo único ante cualquier fallo antes del primer cuadro, abierta directamente sin
+volver a leerla) y activa libcurl solo si segmentos, claves y mapa de inicialización comparten esquema, host y puerto con
+esa dirección final. Las variantes y listas con distinto origen o ilegibles — así como las maestras abiertas sin
+variante elegida (subtítulos, cámaras, variables o audio solo en pista aparte) — siguen en HTTP de FFmpeg para que servidores normales
+cierren cada lista antes de los segmentos. Para películas y series solo se predescarga la maestra (sin sondear
+variantes aparte). Límites conocidos: películas y series no se predescargan como medio directo (para no contar dos
+accesos en el panel), por lo que una película redirigida a otro host/puerto mantiene ambas conexiones; del mismo modo,
+un segmento HLS que redirija por sí solo a otro host/puerto abre una segunda conexión con libcurl activo. HLS y DASH se
+descargan un segmento cada vez. La lista maestra HLS elige la calidad de mayor ancho de banda que cabe en la pantalla,
+con códec admitido y el audio dentro. En caso de duda (pistas de subtítulos o de cámara, variables) la app abre la
+propia maestra: en servidores normales que respetan `Connection: close`, las listas y subtítulos secuenciales se cierran
+antes del siguiente pedido (una conexión); en servidores que ignoran `Connection: close`, en servidores lentos que
+siguen enviando video cuando se piden los subtítulos o cuando el audio solo existe en una pista aparte hacen falta
+dos, como en cualquier reproductor.
 
 Todavía no hay: grabación (oculta), Chromecast, búsqueda por voz.
 

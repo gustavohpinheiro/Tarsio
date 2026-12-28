@@ -10,14 +10,16 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use iptv_core::hls::HlsProbe;
 use serde_json::{json, Value};
 
 use crate::audio;
 use crate::filters;
+use crate::layout;
 use crate::mpv::{self, Event, Mpv};
 
 /// The window side of the player.
@@ -27,16 +29,17 @@ pub trait Stage: Send + Sync {
     fn set_video_visible(&self, visible: bool);
     /// Places the video, in CSS pixels of a viewport `css_width` wide.
     fn set_video_rect(&self, x: f64, y: f64, width: f64, height: f64, css_width: f64);
+    /// Places the video stretched to `surface`, clipped to `clip`, in CSS pixels of a viewport `css_width` wide.
+    fn set_video_rect_clipped(&self, surface: layout::Rect, clip: layout::Rect, css_width: f64);
     /// Runs JavaScript in the page.
     fn run_script(&self, script: String);
     /// Playback started or stopped (keeps the computer awake).
     fn set_awake(&self, awake: bool);
     /// A writable folder for the shader files of the picture filters.
     fn filter_folder(&self) -> PathBuf;
-    /// The variant to open instead of the HLS master playlist at `url` (`None` = open `url`). Blocks
-    /// while it downloads (a few seconds at most, less once `cancel` is set) and leaves no
-    /// connection open.
-    fn hls_variant(&self, url: &str, user_agent: &str, cancel: &AtomicBool) -> Option<String>;
+    /// The playlist/variant target and HTTP probe status for `url`. Blocks while it downloads
+    /// (a few seconds at most, less once `cancel` is set) and leaves no connection open.
+    fn hls_variant(&self, url: &str, user_agent: &str, live: bool, cancel: &AtomicBool) -> HlsProbe;
     /// Closes the background downloads from the provider (guide, lists) before the stream connects.
     fn hold_background(&self);
 }
@@ -54,8 +57,14 @@ struct Session {
     subtitle: String,
     size: (u32, u32),
     http_error: Option<u32>,
-    /// The master playlist behind the variant being played, to go back to once if it is refused.
+    /// HTTP status observed by the core playlist probe, used when libmpv reports none.
+    probe_error: Option<u32>,
+    /// Address currently open in mpv, and options/fallback for a one-time retry on refusal.
+    current_url: String,
+    options: Value,
+    /// Original URL before redirect or variant pick, to go back to once if the resolved URL is refused.
     fallback: Option<String>,
+    resolved: bool,
     choices: Choices,
 }
 
@@ -72,15 +81,31 @@ struct Choices {
     tracks: Vec<(String, f64)>,
 }
 
+struct EngineInstance {
+    mpv: Arc<Mpv>,
+    thread: JoinHandle<()>,
+    discard: Arc<AtomicBool>,
+}
+
+/// Lock order (outermost to innermost):
+/// `opening` -> `audio_state` -> `retiring` -> `engine` -> `session` (`audio_filter` and `cancel`
+/// are leaf locks). Never take `audio_state` while holding `engine`.
 pub struct Player {
     stage: Arc<dyn Stage>,
     exe_dir: PathBuf,
     session: Arc<Mutex<Session>>,
-    engine: Mutex<Option<(Arc<Mpv>, JoinHandle<()>)>>,
+    engine: Arc<Mutex<Option<EngineInstance>>>,
+    retiring: Arc<Mutex<Option<JoinHandle<()>>>>,
     closing: Arc<AtomicBool>,
     /// libmpv quit by itself (its own window was closed): a new instance is needed.
     quit: Arc<AtomicBool>,
+    /// Whether the current/last stream on `engine` used libcurl (which keeps an idle CURLM pool across `stop`).
+    curl_used: Arc<AtomicBool>,
+    #[cfg(test)]
+    curl_option: &'static str,
     audio_filter: Mutex<String>,
+    /// `(volume, muted)` kept on the Player so recreating an idle libmpv preserves audio state.
+    audio_state: Mutex<(f64, bool)>,
     /// One open request at a time: resolving a master playlist is a connection of its own.
     opening: Mutex<()>,
     /// Set when the request being resolved is no longer wanted.
@@ -118,18 +143,39 @@ pub fn whitelist_option(url: &str) -> String {
 }
 
 /// What the stream of `url` needs on the mpv side. Applied before every `loadfile`.
+#[cfg(test)]
 pub fn stream_settings(url: &str, live: bool) -> [(&'static str, String); 3] {
+    stream_settings_for(url, live, iptv_core::hls::looks_like_hls(url))
+}
+
+fn stream_settings_for(url: &str, live: bool, hls: bool) -> [(&'static str, String); 3] {
     let whitelist = whitelist_option(url);
     // live: read forward only, so that the player never seeks (a second request) on a stream. The
-    // libcurl backend of the Windows build ignores `seekable`, so live streams use FFmpeg's own.
+    // libcurl backend of the Windows build ignores `seekable` on continuous TS streams, so non-HLS
+    // live streams keep FFmpeg's HTTP (`no`), while live HLS uses libcurl (`yes`) to reuse one
+    // persistent connection across playlist reloads and segments even when the server ignores
+    // `Connection: close`.
     let stream = if live { format!("{whitelist},seekable=0") } else { whitelist.clone() };
     [
         // one request at a time: the HLS demuxer would fetch the next segment alongside the current one
         // (mpv turns `http_multiple` on with libcurl) or keep a second connection for its playlist
         ("demuxer-lavf-o", format!("{whitelist},http_multiple=0,http_persistent=0")),
         ("stream-lavf-o", stream),
-        ("curl-enabled", if live { "no" } else { "yes" }.to_string()),
+        ("curl-enabled", if !live || hls { "yes" } else { "no" }.to_string()),
     ]
+}
+
+/// Applies `stream_settings_for` to `mpv` and returns whether libcurl was actually enabled.
+fn apply_stream_settings(mpv: &Mpv, curl_prop: &str, url: &str, live: bool, hls: bool) -> bool {
+    let mut active = false;
+    for (name, value) in stream_settings_for(url, live, hls) {
+        if name == "curl-enabled" {
+            active = mpv.try_set(curl_prop, &value) && value == "yes";
+        } else {
+            mpv.set(name, &value);
+        }
+    }
+    active
 }
 
 /// How long to wait for the previous stream to be gone, and then for its sockets to close.
@@ -163,10 +209,16 @@ fn apply_track(mpv: &Mpv, kind: &str, index: f64) {
     }
 }
 
-/// The master playlist to open again after its variant was refused: once, and only while the
-/// variant never started (going back later would restart from the beginning).
+/// The original playlist/URL to open again after a resolved variant or redirect failed:
+/// once, and before playback starts. Resolved addresses retry on any failure before first picture;
+/// unresolved streams keep the 401/403 rule.
+#[cfg(test)]
 fn retry_address(played: bool, status: Option<u32>, fallback: &mut Option<String>) -> Option<String> {
-    if played || !matches!(status, Some(401 | 403)) {
+    retry_address_for(played, false, status, fallback)
+}
+
+fn retry_address_for(played: bool, resolved: bool, status: Option<u32>, fallback: &mut Option<String>) -> Option<String> {
+    if played || (!resolved && !matches!(status, Some(401 | 403))) {
         return None;
     }
     fallback.take()
@@ -184,10 +236,19 @@ fn emit(stage: &dyn Stage, generation: u64, mut event: Value) {
     ));
 }
 
-/// `HTTP error 403 Forbidden` in an mpv log line; the line itself may hold a URL and is never kept.
+/// `HTTP error 403 Forbidden` or FFmpeg's `Server returned 401 Unauthorized` in an mpv log line;
+/// the line itself may hold a URL and is never kept.
 pub fn http_status(log: &str) -> Option<u32> {
-    let rest = &log[log.find("HTTP error ")? + 11..];
-    rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+    for prefix in ["HTTP error ", "Server returned "] {
+        let Some(pos) = log.find(prefix) else { continue };
+        let rest = &log[pos + prefix.len()..];
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        let next_is_letter = rest[digits.len()..].chars().next().is_some_and(|c| c.is_ascii_alphabetic());
+        if digits.len() == 3 && !next_is_letter {
+            return digits.parse().ok();
+        }
+    }
+    None
 }
 
 /// The `TrackInfo` list of the page from the mpv `track-list` property.
@@ -233,7 +294,7 @@ fn options(window: Option<isize>) -> Vec<(&'static str, String)> {
         ("hwdec", "auto-safe"),
         ("stop-screensaver", "yes"),
         ("network-timeout", "30"),
-        // one item per open request: never go on to another playlist entry
+        // holds only the normal end of an item so EventLoop sees eof-reached; on_load clears next entries
         ("keep-open", "always"),
         // nothing is loaded besides what was asked for
         ("load-unsafe-playlists", "no"),
@@ -268,13 +329,29 @@ impl Player {
             stage,
             exe_dir,
             session: Arc::default(),
-            engine: Mutex::new(None),
+            engine: Arc::default(),
+            retiring: Arc::default(),
             closing: Arc::default(),
             quit: Arc::default(),
+            curl_used: Arc::default(),
+            #[cfg(test)]
+            curl_option: "curl-enabled",
             audio_filter: Mutex::default(),
+            audio_state: Mutex::new((100.0, false)),
             opening: Mutex::default(),
             cancel: Mutex::default(),
             overrides: Vec::new(),
+        }
+    }
+
+    fn curl_prop(&self) -> &'static str {
+        #[cfg(test)]
+        {
+            self.curl_option
+        }
+        #[cfg(not(test))]
+        {
+            "curl-enabled"
         }
     }
 
@@ -283,33 +360,86 @@ impl Player {
     }
 
     fn current(&self) -> Option<Arc<Mpv>> {
-        lock(&self.engine).as_ref().map(|(mpv, _)| Arc::clone(mpv))
+        lock(&self.engine).as_ref().map(|inst| Arc::clone(&inst.mpv))
     }
 
-    fn engine(&self) -> Result<Arc<Mpv>, String> {
-        let mut engine = lock(&self.engine);
-        if self.quit.swap(false, Ordering::SeqCst) {
-            if let Some((_, thread)) = engine.take() {
-                let _ = thread.join();
+    fn finish_retiring(&self) {
+        let thread = lock(&self.retiring).take();
+        if let Some(thread) = thread {
+            let _ = thread.join();
+        }
+    }
+
+    fn retire_sync(&self) {
+        loop {
+            let mut retiring = lock(&self.retiring);
+            if let Some(prev) = retiring.take() {
+                drop(retiring);
+                let _ = prev.join();
+                continue;
             }
+            let inst = lock(&self.engine).take();
+            drop(retiring);
+            if let Some(inst) = inst {
+                inst.discard.store(true, Ordering::SeqCst);
+                let _ = inst.mpv.command(&["quit"]);
+                drop(inst.mpv);
+                let _ = inst.thread.join();
+                continue;
+            }
+            break;
         }
-        if let Some((mpv, _)) = engine.as_ref() {
-            return Ok(Arc::clone(mpv));
+    }
+
+    fn retire_async(&self) {
+        retire_handover(&self.engine, &self.retiring, None);
+    }
+
+    fn engine(self: &Arc<Self>) -> Result<Arc<Mpv>, String> {
+        loop {
+            self.finish_retiring();
+            let audio = lock(&self.audio_state);
+            let mut engine = lock(&self.engine);
+            if self.quit.swap(false, Ordering::SeqCst)
+                || engine.as_ref().is_some_and(|inst| inst.discard.load(Ordering::SeqCst))
+            {
+                let stale = engine.take();
+                drop(engine);
+                drop(audio);
+                if let Some(inst) = stale {
+                    inst.discard.store(true, Ordering::SeqCst);
+                    let _ = inst.mpv.command(&["quit"]);
+                    drop(inst.mpv);
+                    let _ = inst.thread.join();
+                }
+                continue;
+            }
+            if let Some(inst) = engine.as_ref() {
+                return Ok(Arc::clone(&inst.mpv));
+            }
+            let candidates = mpv::library_candidates(&self.exe_dir);
+            let mut settings = options(self.stage.video_window());
+            settings.extend(self.overrides.iter().cloned());
+            let mpv = Arc::new(Mpv::open(&candidates, &settings)?);
+            mpv.set("volume", &audio.0.to_string());
+            mpv.set("mute", if audio.1 { "yes" } else { "no" });
+            let discard = Arc::new(AtomicBool::new(false));
+            let events = EventLoop {
+                mpv: Arc::clone(&mpv),
+                player: Arc::downgrade(self),
+                stage: Arc::clone(&self.stage),
+                session: Arc::clone(&self.session),
+                engine: Arc::clone(&self.engine),
+                retiring: Arc::clone(&self.retiring),
+                closing: Arc::clone(&self.closing),
+                quit: Arc::clone(&self.quit),
+                discard: Arc::clone(&discard),
+                curl_used: Arc::clone(&self.curl_used),
+            };
+            let thread = std::thread::spawn(move || events.run());
+            *engine = Some(EngineInstance { mpv: Arc::clone(&mpv), thread, discard });
+            return Ok(mpv);
         }
-        let candidates = mpv::library_candidates(&self.exe_dir);
-        let mut settings = options(self.stage.video_window());
-        settings.extend(self.overrides.iter().cloned());
-        let mpv = Arc::new(Mpv::open(&candidates, &settings)?);
-        let events = EventLoop {
-            mpv: Arc::clone(&mpv),
-            stage: Arc::clone(&self.stage),
-            session: Arc::clone(&self.session),
-            closing: Arc::clone(&self.closing),
-            quit: Arc::clone(&self.quit),
-        };
-        let thread = std::thread::spawn(move || events.run());
-        *engine = Some((Arc::clone(&mpv), thread));
-        Ok(mpv)
     }
 
     /// One `playerX(args)` call of the page. Returns what the page gets back.
@@ -323,6 +453,11 @@ impl Player {
             "playerStop" | "playerSuspend" => self.stop(),
             "playerSeek" => self.seek(number(0).max(0.0) / 1000.0),
             "playerRect" => self.stage.set_video_rect(number(0), number(1), number(2), number(3), number(4)),
+            "playerRectClipped" => self.stage.set_video_rect_clipped(
+                layout::Rect::new(number(0), number(1), number(2), number(3)),
+                layout::Rect::new(number(4), number(5), number(6), number(7)),
+                number(8),
+            ),
             "playerSelectTrack" => self.select_track(text(0), number(1)),
             "playerAudio" => {
                 let filter = audio::filter(text(0));
@@ -337,28 +472,49 @@ impl Player {
             }
             "playerFilter" => {
                 let name = text(0).to_string();
-                let mut session = lock(&self.session);
-                self.with(|mpv| self.apply_filter(mpv, &name));
-                session.choices.filter = Some(name);
+                let mpv = self.current();
+                lock(&self.session).choices.filter = Some(name.clone());
+                if let Some(mpv) = mpv {
+                    self.apply_filter(&mpv, &name);
+                }
             }
             "toggleMute" => {
+                let mut audio = lock(&self.audio_state);
                 if let Some(mpv) = self.current() {
                     let _ = mpv.command(&["cycle", "mute"]);
-                    return json!({ "muted": mpv.flag("mute"), "volume": mpv.number("volume") });
+                    audio.1 = mpv.flag("mute");
+                    if let Some(vol) = mpv.number("volume") {
+                        audio.0 = vol;
+                    }
+                    return json!({ "muted": audio.1, "volume": mpv.number("volume").unwrap_or(audio.0) });
                 }
+                audio.1 = !audio.1;
+                return json!({ "muted": audio.1, "volume": audio.0 });
             }
             "volumeState" => {
+                let mut audio = lock(&self.audio_state);
                 if let Some(mpv) = self.current() {
-                    return json!({ "volume": mpv.number("volume") });
+                    if let Some(vol) = mpv.number("volume") {
+                        audio.0 = vol;
+                        return json!({ "volume": vol });
+                    }
                 }
+                return json!({ "volume": audio.0 });
             }
             "changeVolume" => {
+                let mut audio = lock(&self.audio_state);
                 if let Some(mpv) = self.current() {
-                    let volume = (mpv.number("volume").unwrap_or(100.0) + number(0)).clamp(0.0, 130.0);
+                    let current = mpv.number("volume").unwrap_or(audio.0);
+                    let volume = (current + number(0)).clamp(0.0, 130.0);
+                    audio.0 = volume;
+                    audio.1 = false;
                     mpv.set("volume", &volume.to_string());
                     mpv.set("mute", "no");
                     return json!({ "muted": false, "volume": volume });
                 }
+                audio.0 = (audio.0 + number(0)).clamp(0.0, 130.0);
+                audio.1 = false;
+                return json!({ "muted": false, "volume": audio.0 });
             }
             "changeSpeed" => {
                 if let Some(mpv) = self.current() {
@@ -421,7 +577,7 @@ impl Player {
         session.active && session.generation == generation && !self.closing.load(Ordering::SeqCst)
     }
 
-    fn load(&self, generation: u64, url: &str, options: &Value, live: bool, cancel: &AtomicBool) -> Result<(), String> {
+    fn load(self: &Arc<Self>, generation: u64, url: &str, options: &Value, live: bool, cancel: &AtomicBool) -> Result<(), String> {
         if !playable_url(url) {
             return Err("unsupported address".to_string());
         }
@@ -429,24 +585,37 @@ impl Player {
         if !self.wanted(generation) {
             return Ok(());
         }
-        let mpv = self.engine()?;
         self.stage.hold_background();
-        // the previous stream goes first, and is gone before anything else connects
-        let _ = mpv.command(&["stop"]);
-        let idle = wait_idle(&mpv, IDLE_LIMIT);
-        if idle {
-            // the connections of the demuxer are closed shortly after mpv reports it is idle
-            std::thread::sleep(SOCKET_GRACE);
-        }
+        let (mpv, idle) = if self.curl_used.swap(false, Ordering::SeqCst) {
+            // libcurl's CURLM pool inside libmpv survives `stop` and keeps keep-alive sockets open
+            // after finished or failed requests when the server never closes first. Destroy and
+            // recreate the instance so the old sockets are dropped before the next connection.
+            self.retire_sync();
+            (self.engine()?, true)
+        } else {
+            let mpv = self.engine()?;
+            // the previous stream goes first, and is gone before anything else connects
+            let _ = mpv.command(&["stop"]);
+            let idle = wait_idle(&mpv, IDLE_LIMIT);
+            if idle {
+                // the connections of the demuxer are closed shortly after mpv reports it is idle
+                std::thread::sleep(SOCKET_GRACE);
+            }
+            (mpv, idle)
+        };
         let agent = user_agent(options);
         // in doubt, `None`: the address is played as it is. So is it while the old stream lingers:
         // `loadfile replace` waits for it, a download of ours would not.
-        let variant = if idle { self.stage.hls_variant(url, agent, cancel) } else { None };
-        let variant = variant.filter(|v| playable_url(v));
+        let probe = if idle { self.stage.hls_variant(url, agent, live, cancel) } else { HlsProbe::default() };
+        let target = probe.target.filter(|t| playable_url(&t.url));
         if !self.wanted(generation) {
             return Ok(());
         }
-        let address = variant.as_deref().unwrap_or(url);
+        let address = target.as_ref().map(|t| t.url.as_str()).unwrap_or(url);
+        // For live HLS, libcurl is used only when the playlist was read and every referenced
+        // segment, key and init map shares scheme, host and port with `address`. Unreadable or
+        // split-origin playlists keep FFmpeg HTTP (`curl-enabled=no`).
+        let hls = target.as_ref().is_some_and(|t| t.same_origin);
         self.stage.set_video_visible(true);
         // held from the settings to the entry being known: the page cannot choose in between, and
         // the event loop cannot see the file before we do
@@ -456,19 +625,72 @@ impl Player {
         }
         self.configure(&mpv, options, live, &session.choices);
         session.choices.seek = None;
-        for (name, value) in stream_settings(address, live) {
-            mpv.set(name, &value);
+        if apply_stream_settings(&mpv, self.curl_prop(), address, live, hls) {
+            self.curl_used.store(true, Ordering::SeqCst);
         }
         mpv.command(&["loadfile", address, "replace"])?;
         session.entry = mpv.number("playlist/0/id").unwrap_or(0.0) as i64;
-        session.fallback = variant.map(|_| url.to_string());
+        session.probe_error = probe.status.map(u32::from);
+        session.current_url = address.to_string();
+        session.options = options.clone();
+        let can_retry = target.as_ref().is_some_and(|t| t.url != url);
+        session.resolved = can_retry;
+        session.fallback = can_retry.then(|| url.to_string());
         Ok(())
     }
 
+    fn open_fallback(self: &Arc<Self>, generation: u64, master: &str, options: &Value, live: bool) {
+        let _turn = lock(&self.opening);
+        if !self.wanted(generation) {
+            return;
+        }
+        let mpv = match self.engine() {
+            Ok(mpv) => mpv,
+            Err(message) => {
+                if !self.wanted(generation) {
+                    return;
+                }
+                lock(&self.session).active = false;
+                self.stage.set_awake(false);
+                emit(&*self.stage, generation, json!({ "t": "state", "v": "error" }));
+                emit(&*self.stage, generation, json!({ "t": "error", "msg": message }));
+                return;
+            }
+        };
+        let mut session = lock(&self.session);
+        if !session.active || session.generation != generation || self.closing.load(Ordering::SeqCst) {
+            return;
+        }
+        self.configure(&mpv, options, live, &session.choices);
+        session.choices.seek = None;
+        if apply_stream_settings(&mpv, self.curl_prop(), master, live, false) {
+            self.curl_used.store(true, Ordering::SeqCst);
+        }
+        session.current_url = master.to_string();
+        session.resolved = false;
+        match mpv.command(&["loadfile", master, "replace"]) {
+            Ok(()) => {
+                session.entry = mpv.number("playlist/0/id").unwrap_or(0.0) as i64;
+                session.http_error = None;
+                session.probe_error = None;
+            }
+            Err(message) => {
+                session.active = false;
+                self.stage.set_awake(false);
+                emit(&*self.stage, generation, json!({ "t": "state", "v": "error" }));
+                emit(&*self.stage, generation, json!({ "t": "error", "msg": message }));
+            }
+        }
+    }
+
     fn seek(&self, seconds: f64) {
+        let mpv = self.current();
         let mut session = lock(&self.session);
         if session.loaded {
-            self.with(|mpv| seek_to(mpv, seconds));
+            drop(session);
+            if let Some(mpv) = mpv {
+                seek_to(&mpv, seconds);
+            }
         } else {
             // the file is not there to be sought yet
             session.choices.seek = Some(seconds);
@@ -476,9 +698,11 @@ impl Player {
     }
 
     fn pause(&self, paused: bool) {
-        let mut session = lock(&self.session);
-        session.choices.paused = Some(paused);
-        self.with(|mpv| mpv.set("pause", if paused { "yes" } else { "no" }));
+        let mpv = self.current();
+        lock(&self.session).choices.paused = Some(paused);
+        if let Some(mpv) = mpv {
+            mpv.set("pause", if paused { "yes" } else { "no" });
+        }
     }
 
     fn configure(&self, mpv: &Mpv, options: &Value, live: bool, choices: &Choices) {
@@ -518,17 +742,25 @@ impl Player {
             session.active = false;
             session.generation += 1;
         }
-        self.with(|mpv| {
-            let _ = mpv.command(&["stop"]);
-        });
+        if self.curl_used.swap(false, Ordering::SeqCst) {
+            self.retire_async();
+        } else {
+            self.with(|mpv| {
+                let _ = mpv.command(&["stop"]);
+            });
+        }
         self.stage.set_video_visible(false);
         self.stage.set_awake(false);
     }
 
     fn select_track(&self, kind: &str, index: f64) {
+        let mpv = self.current();
         let mut session = lock(&self.session);
         if session.loaded {
-            self.with(|mpv| apply_track(mpv, kind, index));
+            drop(session);
+            if let Some(mpv) = mpv {
+                apply_track(&mpv, kind, index);
+            }
         } else {
             // no track list yet: picked when the file is there
             session.choices.tracks.retain(|(picked, _)| picked != kind);
@@ -541,35 +773,78 @@ impl Player {
     pub fn shutdown(&self) {
         self.stop();
         self.closing.store(true, Ordering::SeqCst);
-        let engine = lock(&self.engine).take();
-        if let Some((mpv, thread)) = engine {
-            let _ = mpv.command(&["quit"]);
-            let _ = thread.join();
-        }
+        self.retire_sync();
     }
+}
+
+fn retire_handover(
+    engine: &Arc<Mutex<Option<EngineInstance>>>,
+    retiring: &Arc<Mutex<Option<JoinHandle<()>>>>,
+    expected: Option<&Arc<Mpv>>,
+) {
+    let mut retiring_guard = lock(retiring);
+    let inst = {
+        let mut engine_guard = lock(engine);
+        match expected {
+            Some(mpv) if !engine_guard.as_ref().is_some_and(|i| Arc::ptr_eq(&i.mpv, mpv)) => None,
+            _ => engine_guard.take(),
+        }
+    };
+    if let Some(inst) = inst {
+        inst.discard.store(true, Ordering::SeqCst);
+        let _ = inst.mpv.command(&["quit"]);
+        let prev = retiring_guard.take();
+        *retiring_guard = Some(std::thread::spawn(move || {
+            if let Some(prev) = prev {
+                let _ = prev.join();
+            }
+            let _ = inst.thread.join();
+            drop(inst.mpv);
+        }));
+    }
+}
+
+fn retire_instance_async(
+    engine: &Arc<Mutex<Option<EngineInstance>>>,
+    retiring: &Arc<Mutex<Option<JoinHandle<()>>>>,
+    mpv: &Arc<Mpv>,
+) {
+    retire_handover(engine, retiring, Some(mpv));
+}
+
+enum FinishAction {
+    Done,
+    Retire,
+    Continue,
+    RetryCrossOrigin { generation: u64, master: String, live: bool, options: Value },
 }
 
 struct EventLoop {
     mpv: Arc<Mpv>,
+    player: Weak<Player>,
     stage: Arc<dyn Stage>,
     session: Arc<Mutex<Session>>,
+    engine: Arc<Mutex<Option<EngineInstance>>>,
+    retiring: Arc<Mutex<Option<JoinHandle<()>>>>,
     closing: Arc<AtomicBool>,
     quit: Arc<AtomicBool>,
+    discard: Arc<AtomicBool>,
+    curl_used: Arc<AtomicBool>,
 }
 
 impl EventLoop {
     /// Ends the session: reports the failure or the end and releases the connection.
-    fn finish(&self, session: &mut Session, error: Option<String>) {
+    fn finish(&self, session: &mut Session, error: Option<String>) -> FinishAction {
         let played = session.loaded;
         session.loaded = false;
         let generation = session.generation;
-        // first of all: clears the playlist, so that nothing else gets opened while the reason is read
+        // stop playback first while reading queued error logs (on_load has already cleared any next entry)
         let _ = self.mpv.command(&["stop"]);
         // libmpv hands out log messages only after other events: the reason may still be queued.
         // A fixed window, because a wait may also return empty before anything arrives.
         if error.is_some() {
             let until = Instant::now() + Duration::from_millis(300);
-            while Instant::now() < until {
+            while Instant::now() < until && !self.discard.load(Ordering::SeqCst) {
                 match self.mpv.wait(0.05) {
                     Event::Log(line) => session.http_error = http_status(&line).or(session.http_error),
                     Event::Shutdown => break,
@@ -577,37 +852,66 @@ impl EventLoop {
                 }
             }
         }
-        // the address of a variant may be good for one use only: ask for the master again, once
-        let refused = if error.is_some() { session.http_error } else { None };
-        if let Some(master) = retry_address(played, refused, &mut session.fallback) {
-            for (name, value) in stream_settings(&master, session.live) {
-                self.mpv.set(name, &value);
+        if self.discard.load(Ordering::SeqCst) || self.closing.load(Ordering::SeqCst) {
+            return FinishAction::Done;
+        }
+        // the address of a variant/redirected playlist may be good for one use only: ask for the original again, once
+        let refused = if error.is_some() { session.http_error.or(session.probe_error) } else { None };
+        let resolved = session.resolved;
+        if let Some(master) = retry_address_for(played, resolved, refused, &mut session.fallback) {
+            session.resolved = false;
+            let had_curl = self.curl_used.load(Ordering::SeqCst);
+            let same = iptv_core::hls::same_origin(&master, &session.current_url);
+            if had_curl && !same {
+                session.entry = -1;
+                session.http_error = None;
+                session.probe_error = None;
+                session.current_url = master.clone();
+                self.discard.store(true, Ordering::SeqCst);
+                return FinishAction::RetryCrossOrigin {
+                    generation,
+                    master,
+                    live: session.live,
+                    options: session.options.clone(),
+                };
             }
+            let use_curl = had_curl && same;
+            if apply_stream_settings(&self.mpv, "curl-enabled", &master, session.live, use_curl) {
+                self.curl_used.store(true, Ordering::SeqCst);
+            }
+            session.current_url = master.clone();
             if self.mpv.command(&["loadfile", &master, "replace"]).is_ok() {
                 session.entry = self.mpv.number("playlist/0/id").unwrap_or(0.0) as i64;
                 session.http_error = None;
-                return;
+                session.probe_error = None;
+                return FinishAction::Continue;
             }
         }
         session.active = false;
         match error {
             None => emit(&*self.stage, generation, json!({ "t": "state", "v": "ended" })),
             Some(error) => {
-                let status = session.http_error.map(|c| format!(" HTTP {c}")).unwrap_or_default();
+                let status = session.http_error.or(session.probe_error).map(|c| format!(" HTTP {c}")).unwrap_or_default();
                 emit(&*self.stage, generation, json!({ "t": "state", "v": "error" }));
                 emit(&*self.stage, generation, json!({ "t": "error", "msg": format!("{error}{status}") }));
             }
         }
         self.stage.set_awake(false);
+        if self.curl_used.swap(false, Ordering::SeqCst) {
+            self.discard.store(true, Ordering::SeqCst);
+            FinishAction::Retire
+        } else {
+            FinishAction::Done
+        }
     }
 
     fn run(self) {
         let mut last_time = Instant::now();
         let mut started = 0;
-        while !self.closing.load(Ordering::SeqCst) {
+        while !self.closing.load(Ordering::SeqCst) && !self.discard.load(Ordering::SeqCst) {
             let event = self.mpv.wait(0.2);
             if event == Event::Shutdown {
-                if !self.closing.load(Ordering::SeqCst) {
+                if !self.closing.load(Ordering::SeqCst) && !self.discard.load(Ordering::SeqCst) {
                     {
                         let mut session = lock(&self.session);
                         if session.active {
@@ -630,10 +934,14 @@ impl EventLoop {
             }
             let generation = session.generation;
             let send = |value: Value| emit(&*self.stage, generation, value);
-            match event {
-                Event::Log(line) => session.http_error = http_status(&line).or(session.http_error),
+            let action = match event {
+                Event::Log(line) => {
+                    session.http_error = http_status(&line).or(session.http_error);
+                    FinishAction::Continue
+                }
                 Event::FileLoaded if started == session.entry => {
                     session.loaded = true;
+                    session.probe_error = None;
                     if let Some(seconds) = session.choices.seek.take() {
                         seek_to(&self.mpv, seconds);
                     }
@@ -641,28 +949,48 @@ impl EventLoop {
                         apply_track(&self.mpv, &kind, index);
                     }
                     send(json!({ "t": "ready" }));
+                    FinishAction::Continue
                 }
                 // a plain playlist: its first item is what was asked for
                 Event::Redirected { entry, first, count } if entry == session.entry => {
                     if count > 0 {
                         session.entry = first;
+                        FinishAction::Continue
                     } else {
-                        self.finish(&mut session, Some("empty playlist".into()));
-                        continue;
+                        self.finish(&mut session, Some("empty playlist".into()))
                     }
                 }
-                Event::Ended { entry, error } if entry == session.entry => {
-                    self.finish(&mut session, error);
-                    continue;
+                Event::Ended { entry, error } if entry == session.entry => self.finish(&mut session, error),
+                _ => {
+                    // keep-open=always holds only a normal end of file; failed items end immediately with an empty next entry
+                    if session.loaded && self.mpv.flag("eof-reached") {
+                        self.finish(&mut session, None)
+                    } else {
+                        FinishAction::Continue
+                    }
                 }
-                _ => {}
+            };
+            match action {
+                FinishAction::Retire => {
+                    drop(session);
+                    retire_instance_async(&self.engine, &self.retiring, &self.mpv);
+                    break;
+                }
+                FinishAction::RetryCrossOrigin { generation, master, live, options } => {
+                    drop(session);
+                    self.curl_used.store(false, Ordering::SeqCst);
+                    retire_instance_async(&self.engine, &self.retiring, &self.mpv);
+                    let weak = self.player.clone();
+                    std::thread::spawn(move || {
+                        if let Some(player) = weak.upgrade() {
+                            player.open_fallback(generation, &master, &options, live);
+                        }
+                    });
+                    break;
+                }
+                FinishAction::Done | FinishAction::Continue => {}
             }
             if !session.loaded {
-                continue;
-            }
-            // `keep-open` holds the finished item instead of reporting an end of file
-            if self.mpv.flag("eof-reached") {
-                self.finish(&mut session, None);
                 continue;
             }
             let position = (self.mpv.number("time-pos").unwrap_or(0.0).max(0.0) * 1000.0) as u64;
@@ -754,6 +1082,14 @@ mod tests {
         assert_eq!(retry_address(false, None, &mut fallback), None);
         assert_eq!(retry_address(false, Some(401), &mut fallback).as_deref(), Some("http://a/master.m3u8"));
         assert_eq!(retry_address(false, Some(401), &mut fallback), None, "once");
+
+        // Resolved targets retry once on any refusal before first picture, never after.
+        let mut resolved_fb = Some("http://panel/redir.m3u8".to_string());
+        assert_eq!(retry_address_for(true, true, Some(404), &mut resolved_fb), None);
+        assert_eq!(retry_address_for(false, true, Some(410), &mut resolved_fb).as_deref(), Some("http://panel/redir.m3u8"));
+        assert_eq!(retry_address_for(false, true, None, &mut resolved_fb), None, "once");
+        let mut drop_fb = Some("http://panel/drop.m3u8".to_string());
+        assert_eq!(retry_address_for(false, true, None, &mut drop_fb).as_deref(), Some("http://panel/drop.m3u8"));
     }
 
     #[test]
@@ -769,7 +1105,32 @@ mod tests {
     #[test]
     fn reads_the_http_status_of_a_log_line() {
         assert_eq!(http_status("http: HTTP error 403 Forbidden"), Some(403));
+        assert_eq!(
+            http_status("hls: parse_playlist error Server returned 401 Unauthorized (authorization failed)"),
+            Some(401)
+        );
+        assert_eq!(http_status("Server returned 4XX Client Error"), None);
         assert_eq!(http_status("Failed to open."), None);
+    }
+
+    #[test]
+    fn live_hls_uses_curl_while_live_ts_keeps_ffmpeg_http() {
+        let curl = |url: &str, live: bool| {
+            stream_settings(url, live).into_iter().find(|(k, _)| *k == "curl-enabled").expect("curl-enabled").1
+        };
+        assert_eq!(curl("http://a/live.m3u8", true), "yes");
+        assert_eq!(curl("http://a/play?output=m3u8", true), "yes");
+        assert_eq!(curl("http://a/live/u/p/1", true), "no");
+        assert_eq!(curl("http://a/live/u/p/1.ts", true), "no");
+        assert_eq!(curl("http://a/movie.mp4", false), "yes");
+        assert_eq!(
+            stream_settings_for("http://a/variant_without_ext", true, true)
+                .into_iter()
+                .find(|(k, _)| *k == "curl-enabled")
+                .expect("curl-enabled")
+                .1,
+            "yes"
+        );
     }
 
     #[test]
@@ -783,5 +1144,317 @@ mod tests {
         assert_eq!(mpv_track_id(list, 1), Some(2));
         assert_eq!(mpv_track_id(list, 2), Some(1));
         assert_eq!(mpv_track_id(list, 3), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn joining_event_or_retiring_thread_does_not_hold_player_locks() {
+        struct NoopStage;
+        impl Stage for NoopStage {
+            fn video_window(&self) -> Option<isize> { None }
+            fn set_video_visible(&self, _v: bool) {}
+            fn set_video_rect(&self, _x: f64, _y: f64, _w: f64, _h: f64, _c: f64) {}
+            fn set_video_rect_clipped(&self, _s: layout::Rect, _c: layout::Rect, _cw: f64) {}
+            fn run_script(&self, _s: String) {}
+            fn set_awake(&self, _a: bool) {}
+            fn filter_folder(&self) -> PathBuf { PathBuf::new() }
+            fn hls_variant(&self, _u: &str, _a: &str, _l: bool, _c: &AtomicBool) -> HlsProbe { HlsProbe::default() }
+            fn hold_background(&self) {}
+        }
+
+        let vendor = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vendor");
+        let open_mpv = || {
+            let mut opts = options(None);
+            opts.extend([("vo", "null".into()), ("ao", "null".into())]);
+            Arc::new(Mpv::open(&mpv::library_candidates(&vendor), &opts).expect("libmpv"))
+        };
+        let mut player = Player::new(Arc::new(NoopStage), vendor.clone());
+        player.overrides = vec![("vo", "null".into()), ("ao", "null".into())];
+        let player = Arc::new(player);
+
+        // 1. finish_retiring must not hold `retiring` across join
+        let p = Arc::clone(&player);
+        let saw_retiring_unlocked = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&saw_retiring_unlocked);
+        *lock(&player.retiring) = Some(std::thread::spawn(move || {
+            flag.store(p.retiring.try_lock().is_ok(), Ordering::SeqCst);
+        }));
+        player.finish_retiring();
+        assert!(saw_retiring_unlocked.load(Ordering::SeqCst), "finish_retiring held `retiring` lock during join");
+
+        // 2. retire_sync must not hold `engine` across join
+        let p = Arc::clone(&player);
+        let saw_engine_unlocked = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&saw_engine_unlocked);
+        *lock(&player.engine) = Some(EngineInstance {
+            mpv: open_mpv(),
+            discard: Arc::new(AtomicBool::new(true)),
+            thread: std::thread::spawn(move || {
+                flag.store(p.engine.try_lock().is_ok(), Ordering::SeqCst);
+            }),
+        });
+        player.retire_sync();
+        assert!(saw_engine_unlocked.load(Ordering::SeqCst), "retire_sync held `engine` lock during join");
+
+        // 3. engine() on quit must not hold `audio_state` or `engine` across join
+        let p = Arc::clone(&player);
+        let saw_both_unlocked = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&saw_both_unlocked);
+        *lock(&player.engine) = Some(EngineInstance {
+            mpv: open_mpv(),
+            discard: Arc::new(AtomicBool::new(true)),
+            thread: std::thread::spawn(move || {
+                let ok = p.engine.try_lock().is_ok() && p.audio_state.try_lock().is_ok();
+                flag.store(ok, Ordering::SeqCst);
+            }),
+        });
+        player.quit.store(true, Ordering::SeqCst);
+        let _ = player.engine().expect("recreate after quit");
+        assert!(saw_both_unlocked.load(Ordering::SeqCst), "engine() held lock during quit thread join");
+        player.shutdown();
+    }
+
+    #[test]
+    fn pause_seek_filter_and_track_do_not_hold_session_while_locking_engine() {
+        struct NoopStage;
+        impl Stage for NoopStage {
+            fn video_window(&self) -> Option<isize> { None }
+            fn set_video_visible(&self, _v: bool) {}
+            fn set_video_rect(&self, _x: f64, _y: f64, _w: f64, _h: f64, _c: f64) {}
+            fn set_video_rect_clipped(&self, _s: layout::Rect, _c: layout::Rect, _cw: f64) {}
+            fn run_script(&self, _s: String) {}
+            fn set_awake(&self, _a: bool) {}
+            fn filter_folder(&self) -> PathBuf { PathBuf::new() }
+            fn hls_variant(&self, _u: &str, _a: &str, _l: bool, _c: &AtomicBool) -> HlsProbe { HlsProbe::default() }
+            fn hold_background(&self) {}
+        }
+
+        let player = Arc::new(Player::new(Arc::new(NoopStage), PathBuf::new()));
+        lock(&player.session).loaded = true;
+        let engine_guard = lock(&player.engine);
+        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for kind in 0..4 {
+            let p = Arc::clone(&player);
+            let s = Arc::clone(&started);
+            handles.push(std::thread::spawn(move || {
+                s.fetch_add(1, Ordering::SeqCst);
+                match kind {
+                    0 => p.pause(true),
+                    1 => p.seek(1.0),
+                    2 => { p.call("playerFilter", &[json!("bw")]); }
+                    _ => p.select_track("audio", 0.0),
+                }
+            }));
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while started.load(Ordering::SeqCst) < 4 {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        let session_free = player.session.try_lock().is_ok();
+        drop(engine_guard);
+        for h in handles {
+            let _ = h.join();
+        }
+        assert!(session_free, "a control call held `session` while waiting for `engine`");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn retire_handover_holds_retiring_across_taking_engine() {
+        struct NoopStage;
+        impl Stage for NoopStage {
+            fn video_window(&self) -> Option<isize> { None }
+            fn set_video_visible(&self, _v: bool) {}
+            fn set_video_rect(&self, _x: f64, _y: f64, _w: f64, _h: f64, _c: f64) {}
+            fn set_video_rect_clipped(&self, _s: layout::Rect, _c: layout::Rect, _cw: f64) {}
+            fn run_script(&self, _s: String) {}
+            fn set_awake(&self, _a: bool) {}
+            fn filter_folder(&self) -> PathBuf { PathBuf::new() }
+            fn hls_variant(&self, _u: &str, _a: &str, _l: bool, _c: &AtomicBool) -> HlsProbe { HlsProbe::default() }
+            fn hold_background(&self) {}
+        }
+
+        let vendor = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vendor");
+        let open_mpv = || {
+            let mut opts = options(None);
+            opts.extend([("vo", "null".into()), ("ao", "null".into())]);
+            Arc::new(Mpv::open(&mpv::library_candidates(&vendor), &opts).expect("libmpv"))
+        };
+        let player = Arc::new(Player::new(Arc::new(NoopStage), vendor.clone()));
+
+        // Check both `retire_async` and `retire_instance_async`: neither may empty `engine`
+        // before acquiring `retiring`.
+        for use_instance_helper in [false, true] {
+            let mpv = open_mpv();
+            *lock(&player.engine) = Some(EngineInstance {
+                mpv: Arc::clone(&mpv),
+                discard: Arc::new(AtomicBool::new(true)),
+                thread: std::thread::spawn(|| {}),
+            });
+            let retiring_guard = lock(&player.retiring);
+            let p = Arc::clone(&player);
+            let entered = Arc::new(AtomicBool::new(false));
+            let e = Arc::clone(&entered);
+            let h = std::thread::spawn(move || {
+                e.store(true, Ordering::SeqCst);
+                if use_instance_helper {
+                    retire_instance_async(&p.engine, &p.retiring, &mpv);
+                } else {
+                    p.retire_async();
+                }
+            });
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !entered.load(Ordering::SeqCst) {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            let took_engine_early = player.engine.try_lock().is_ok_and(|g| g.is_none());
+            drop(retiring_guard);
+            let _ = h.join();
+            player.retire_sync();
+            assert!(!took_engine_early, "window existed where engine became None before retiring was held (helper={use_instance_helper})");
+        }
+        player.shutdown();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn finish_clears_probe_error_on_cross_origin_fallback() {
+        struct NoopStage;
+        impl Stage for NoopStage {
+            fn video_window(&self) -> Option<isize> { None }
+            fn set_video_visible(&self, _v: bool) {}
+            fn set_video_rect(&self, _x: f64, _y: f64, _w: f64, _h: f64, _c: f64) {}
+            fn set_video_rect_clipped(&self, _s: layout::Rect, _c: layout::Rect, _cw: f64) {}
+            fn run_script(&self, _s: String) {}
+            fn set_awake(&self, _a: bool) {}
+            fn filter_folder(&self) -> PathBuf { PathBuf::new() }
+            fn hls_variant(&self, _u: &str, _a: &str, _l: bool, _c: &AtomicBool) -> HlsProbe { HlsProbe::default() }
+            fn hold_background(&self) {}
+        }
+
+        let vendor = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vendor");
+        let mut opts = options(None);
+        opts.extend([("vo", "null".into()), ("ao", "null".into())]);
+        let mpv = Arc::new(Mpv::open(&mpv::library_candidates(&vendor), &opts).expect("libmpv"));
+        let player = Arc::new(Player::new(Arc::new(NoopStage), vendor));
+        let curl_used = Arc::new(AtomicBool::new(true));
+        let discard = Arc::new(AtomicBool::new(false));
+        let events = EventLoop {
+            mpv: Arc::clone(&mpv),
+            player: Arc::downgrade(&player),
+            stage: Arc::clone(&player.stage),
+            session: Arc::clone(&player.session),
+            engine: Arc::clone(&player.engine),
+            retiring: Arc::clone(&player.retiring),
+            closing: Arc::clone(&player.closing),
+            quit: Arc::clone(&player.quit),
+            discard,
+            curl_used,
+        };
+        let mut session = Session {
+            generation: 1,
+            active: true,
+            live: true,
+            resolved: true,
+            probe_error: Some(403),
+            current_url: "http://edge.invalid/v.m3u8".into(),
+            fallback: Some("http://panel.invalid/m.m3u8".into()),
+            ..Session::default()
+        };
+        let action = events.finish(&mut session, Some("loading failed".into()));
+        assert!(matches!(action, FinishAction::RetryCrossOrigin { .. }));
+        assert_eq!(session.probe_error, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn finish_marks_discard_while_session_locked_and_engine_refuses_it() {
+        struct NoopStage;
+        impl Stage for NoopStage {
+            fn video_window(&self) -> Option<isize> { None }
+            fn set_video_visible(&self, _v: bool) {}
+            fn set_video_rect(&self, _x: f64, _y: f64, _w: f64, _h: f64, _c: f64) {}
+            fn set_video_rect_clipped(&self, _s: layout::Rect, _c: layout::Rect, _cw: f64) {}
+            fn run_script(&self, _s: String) {}
+            fn set_awake(&self, _a: bool) {}
+            fn filter_folder(&self) -> PathBuf { PathBuf::new() }
+            fn hls_variant(&self, _u: &str, _a: &str, _l: bool, _c: &AtomicBool) -> HlsProbe { HlsProbe::default() }
+            fn hold_background(&self) {}
+        }
+
+        let vendor = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vendor");
+        let open_mpv = || {
+            let mut opts = options(None);
+            opts.extend([("vo", "null".into()), ("ao", "null".into())]);
+            Arc::new(Mpv::open(&mpv::library_candidates(&vendor), &opts).expect("libmpv"))
+        };
+        let mut player = Player::new(Arc::new(NoopStage), vendor.clone());
+        player.overrides = vec![("vo", "null".into()), ("ao", "null".into())];
+        let player = Arc::new(player);
+
+        // 1. finish() returning Retire must mark `discard` before releasing `session`.
+        let retire_discard = Arc::new(AtomicBool::new(false));
+        let retire_events = EventLoop {
+            mpv: open_mpv(),
+            player: Arc::downgrade(&player),
+            stage: Arc::clone(&player.stage),
+            session: Arc::clone(&player.session),
+            engine: Arc::clone(&player.engine),
+            retiring: Arc::clone(&player.retiring),
+            closing: Arc::clone(&player.closing),
+            quit: Arc::clone(&player.quit),
+            discard: Arc::clone(&retire_discard),
+            curl_used: Arc::new(AtomicBool::new(true)),
+        };
+        let mut retire_session = Session { generation: 1, active: true, ..Session::default() };
+        assert!(matches!(retire_events.finish(&mut retire_session, Some("failed".into())), FinishAction::Retire));
+        assert!(retire_discard.load(Ordering::SeqCst), "finish returning Retire did not set discard before unlocking session");
+
+        // 2. finish() returning RetryCrossOrigin must also mark `discard` before releasing `session`.
+        let retry_discard = Arc::new(AtomicBool::new(false));
+        let retry_events = EventLoop {
+            mpv: open_mpv(),
+            player: Arc::downgrade(&player),
+            stage: Arc::clone(&player.stage),
+            session: Arc::clone(&player.session),
+            engine: Arc::clone(&player.engine),
+            retiring: Arc::clone(&player.retiring),
+            closing: Arc::clone(&player.closing),
+            quit: Arc::clone(&player.quit),
+            discard: Arc::clone(&retry_discard),
+            curl_used: Arc::new(AtomicBool::new(true)),
+        };
+        let mut retry_session = Session {
+            generation: 2,
+            active: true,
+            live: true,
+            resolved: true,
+            http_error: Some(403),
+            current_url: "http://edge.invalid/v.m3u8".into(),
+            fallback: Some("http://panel.invalid/m.m3u8".into()),
+            ..Session::default()
+        };
+        assert!(matches!(
+            retry_events.finish(&mut retry_session, Some("failed".into())),
+            FinishAction::RetryCrossOrigin { .. }
+        ));
+        assert!(retry_discard.load(Ordering::SeqCst), "finish returning RetryCrossOrigin did not set discard before unlocking session");
+
+        // 3. engine() must refuse a discarded instance sitting in `engine` and open a fresh one.
+        let stale = open_mpv();
+        *lock(&player.engine) = Some(EngineInstance {
+            mpv: Arc::clone(&stale),
+            discard: Arc::new(AtomicBool::new(true)),
+            thread: std::thread::spawn(|| {}),
+        });
+        let fresh = player.engine().expect("fresh engine");
+        assert!(!Arc::ptr_eq(&stale, &fresh), "engine() handed out a discarded instance");
+        drop(stale);
+        player.shutdown();
     }
 }

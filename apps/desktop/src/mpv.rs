@@ -41,6 +41,12 @@ struct RawLog {
     log_level: c_int,
 }
 
+#[repr(C)]
+struct RawHook {
+    name: *const c_char,
+    id: u64,
+}
+
 /// Events the player reacts to.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -70,6 +76,8 @@ struct Api {
     free: unsafe extern "C" fn(*mut c_void),
     wait_event: unsafe extern "C" fn(Handle, f64) -> *const RawEvent,
     request_log_messages: unsafe extern "C" fn(Handle, *const c_char) -> c_int,
+    hook_add: unsafe extern "C" fn(Handle, u64, *const c_char, c_int) -> c_int,
+    hook_continue: unsafe extern "C" fn(Handle, u64) -> c_int,
     error_string: unsafe extern "C" fn(c_int) -> *const c_char,
 }
 
@@ -146,6 +154,8 @@ impl Mpv {
                 free: symbol!(library, "mpv_free"),
                 wait_event: symbol!(library, "mpv_wait_event"),
                 request_log_messages: symbol!(library, "mpv_request_log_messages"),
+                hook_add: symbol!(library, "mpv_hook_add"),
+                hook_continue: symbol!(library, "mpv_hook_continue"),
                 error_string: symbol!(library, "mpv_error_string"),
             }
         };
@@ -168,6 +178,12 @@ impl Mpv {
         let level = cstring("warn");
         // SAFETY: valid handle and string.
         unsafe { (mpv.api.request_log_messages)(mpv.handle, level.as_ptr()) };
+        let hook = cstring("on_load");
+        // SAFETY: valid handle and NUL-terminated hook name.
+        let code = unsafe { (mpv.api.hook_add)(mpv.handle, 0, hook.as_ptr(), 0) };
+        if code < 0 {
+            return Err(mpv.describe(code));
+        }
         Ok(mpv)
     }
 
@@ -191,9 +207,14 @@ impl Mpv {
     }
 
     pub fn set(&self, name: &str, value: &str) {
+        let _ = self.try_set(name, value);
+    }
+
+    /// Sets `name` to `value`, returning `false` if libmpv rejected or does not know the property.
+    pub fn try_set(&self, name: &str, value: &str) -> bool {
         let (name, value) = (cstring(name), cstring(value));
         // SAFETY: valid handle and strings.
-        unsafe { (self.api.set_property_string)(self.handle, name.as_ptr(), value.as_ptr()) };
+        unsafe { (self.api.set_property_string)(self.handle, name.as_ptr(), value.as_ptr()) >= 0 }
     }
 
     pub fn get(&self, name: &str) -> Option<String> {
@@ -250,6 +271,18 @@ impl Mpv {
                     }
                 }
                 8 => Event::FileLoaded,
+                25 => {
+                    let hook = &*(event.data as *const RawHook);
+                    let id = hook.id;
+                    let on_load = !hook.name.is_null() && CStr::from_ptr(hook.name).to_bytes() == b"on_load";
+                    if on_load {
+                        // drop trailing playlist items before opening this one so failure never connects to another
+                        let _ = self.command(&["playlist-clear"]);
+                    }
+                    // always answer the hook, even if the command failed or playback is stopping, so mpv never stalls
+                    let _ = (self.api.hook_continue)(self.handle, id);
+                    Event::Other
+                }
                 _ => Event::Other,
             }
         }
