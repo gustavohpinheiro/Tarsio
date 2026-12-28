@@ -491,6 +491,70 @@ fn dedup_incremental_so_refaz_o_hash_da_lista_atualizada() {
     let _ = a;
 }
 
+#[test]
+fn superseded_version_build_before_publish_does_not_double_count_scans() {
+    use std::sync::Condvar;
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+
+    // Pausa a 1ª montagem (só A) dentro de `writer.post` antes de travar `web_versions`
+    let pub_gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+    let pub_gate_h = Arc::clone(&pub_gate);
+    let pub_fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let pub_fired_h = Arc::clone(&pub_fired);
+    e.set_web_before_publish_hook(Some(Arc::new(move || {
+        if pub_fired_h.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let (mtx, cv) = &*pub_gate_h;
+        let mut g = mtx.lock().unwrap();
+        g.0 = true;
+        cv.notify_all();
+        while !g.1 {
+            g = cv.wait(g).unwrap();
+        }
+    })));
+
+    let a = e.add_source_m3u_bytes("A".into(), list_of("a.invalid", &["Filme Bom (2020) HD", "So em A (2019)", "Filme Raro (2018)", "Filme Bom (2020) 4K"])).unwrap();
+    {
+        let (mtx, cv) = &*pub_gate;
+        let mut g = mtx.lock().unwrap();
+        while !g.0 {
+            g = cv.wait(g).unwrap();
+        }
+    }
+
+    // Com A parada antes da publicação, B inicia a 2ª montagem e termina `distinct_tkeys` sem ver `source_tkeys` de A
+    let scan_done = Arc::new((Mutex::new(false), Condvar::new()));
+    let scan_done_h = Arc::clone(&scan_done);
+    e.set_web_after_scan_hook(Some(Arc::new(move || {
+        let (mtx, cv) = &*scan_done_h;
+        *mtx.lock().unwrap() = true;
+        cv.notify_all();
+    })));
+    let _b = e.add_source_m3u_bytes("B".into(), list_of("b.invalid", &["Filme Bom (2020) DUB", "So em B (2021)"])).unwrap();
+    {
+        let (mtx, cv) = &*scan_done;
+        let mut g = mtx.lock().unwrap();
+        while !*g {
+            g = cv.wait(g).unwrap();
+        }
+    }
+
+    e.set_web_before_publish_hook(None);
+    e.set_web_after_scan_hook(None);
+    {
+        let (mtx, cv) = &*pub_gate;
+        let mut g = mtx.lock().unwrap();
+        g.1 = true;
+        cv.notify_all();
+    }
+    e.set_active_source(a);
+    assert!(e.wait_idle(20_000));
+    let scans = call(&e, "version_scans", "[]")[1..].parse::<f64>().unwrap() as u64;
+    assert_eq!(scans, 4, "montagem substituída não pode inflar version_scans");
+}
+
 fn save(e: &Engine, source: &str, id: &str, pos: i64) {
     e.save_progress(iptv_ffi::MediaKind::Movie, source.into(), id.into(), pos, Some(100)).unwrap();
 }

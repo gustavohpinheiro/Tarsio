@@ -312,6 +312,9 @@ pub(crate) struct VersionCache {
     normal_writer: Option<Arc<NormalWriter>>,
     /// Hook opcional para testes reproduzirem corrida entre publicação e limpeza de escopos.
     before_cleanup_hook: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Hooks apenas de diagnóstico/teste para determinismo na publicação e varredura de versões.
+    before_publish_hook: Option<Arc<dyn Fn() + Send + Sync>>,
+    after_scan_hook: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Checkpoints recentes de cursor `(query_key, next_offset, source_idx, cursor)`.
     cursors: Vec<(String, usize, usize, Cursor)>,
     /// Cache de `version_siblings` por `(pid, signature, access_revision)`.
@@ -351,6 +354,8 @@ impl Default for VersionCache {
             stale_scopes: Vec::new(),
             normal_writer: None,
             before_cleanup_hook: None,
+            before_publish_hook: None,
+            after_scan_hook: None,
             cursors: Vec::new(),
             zap: None,
             siblings_key: Default::default(),
@@ -488,6 +493,16 @@ impl Engine {
     #[doc(hidden)]
     pub fn set_web_before_cleanup_hook(&self, hook: Option<Arc<dyn Fn() + Send + Sync>>) {
         lock(&self.web_versions).before_cleanup_hook = hook;
+    }
+
+    #[doc(hidden)]
+    pub fn set_web_before_publish_hook(&self, hook: Option<Arc<dyn Fn() + Send + Sync>>) {
+        lock(&self.web_versions).before_publish_hook = hook;
+    }
+
+    #[doc(hidden)]
+    pub fn set_web_after_scan_hook(&self, hook: Option<Arc<dyn Fn() + Send + Sync>>) {
+        lock(&self.web_versions).after_scan_hook = hook;
     }
 
     /// Limpa caches derivados de contagens/categorias/acesso (`hide_category`, perfil infantil, `invalidate`).
@@ -1138,6 +1153,10 @@ impl Engine {
                 }
                 Arc::new(pool)
             };
+            let after_scan = lock(&web_versions).after_scan_hook.clone();
+            if let Some(hook) = after_scan {
+                hook();
+            }
             if !still_current() {
                 settled.store(true, Ordering::Relaxed);
                 return;
@@ -1469,13 +1488,17 @@ impl Engine {
                     return;
                 }
 
+                let before_publish = lock(&web_versions).before_publish_hook.clone();
+                if let Some(hook) = before_publish {
+                    hook();
+                }
                 let cand_count = pool.total_len();
                 let cand_bytes = pool.approx_bytes();
                 let (published, cleanup_hook) = {
                     let mut cache = web_versions.lock().unwrap_or_else(|e| e.into_inner());
-                    cache.scans += new_scans;
                     cache.building_scopes.remove(&dup_scope);
                     let ok = if cache.building.as_ref().is_some_and(|(_, ds)| ds == &dup_scope) {
+                        cache.scans += new_scans;
                         cache.source_tkeys.retain(|(s, _), _| existing.contains(s));
                         for (k, v) in fresh_tkeys {
                             cache.source_tkeys.insert(k, v);

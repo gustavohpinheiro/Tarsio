@@ -6,7 +6,7 @@
 
 use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use flate2::write::GzEncoder;
@@ -47,6 +47,7 @@ struct Srv {
     full_gets: AtomicUsize,
     ratings_gets: AtomicUsize,
     not_modified: AtomicUsize,
+    hold_get: Mutex<Option<Arc<(Mutex<(bool, bool)>, Condvar)>>>,
 }
 
 fn serve(state: Arc<Srv>) -> String {
@@ -86,6 +87,17 @@ fn serve(state: Arc<Srv>) -> String {
                     state.ratings_gets.fetch_add(1, Ordering::SeqCst);
                 } else {
                     state.full_gets.fetch_add(1, Ordering::SeqCst);
+                }
+                // its own statement: `if let` would keep `hold_get` locked while waiting for the test
+                let gate = state.hold_get.lock().unwrap().clone();
+                if let Some(gate) = gate {
+                    let (mtx, cv) = &*gate;
+                    let mut g = mtx.lock().unwrap();
+                    g.0 = true;
+                    cv.notify_all();
+                    while !g.1 {
+                        g = cv.wait(g).unwrap();
+                    }
                 }
                 let _ = req.respond(tiny_http::Response::from_data(body).with_header(h));
             }
@@ -374,14 +386,47 @@ fn falha_com_plano_salvo_respeita_recuo_e_pausa_nao_incrementa() {
 
 #[test]
 fn desligar_automatico_interrompe_trabalho_automatico_sem_apagar_plano() {
+    let state = Arc::new(Srv::default());
+    let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+    *state.hold_get.lock().unwrap() = Some(Arc::clone(&gate));
+    let base = serve(Arc::clone(&state));
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open_with_catalog(dir.path(), &base);
+    assert!(rt.imdb_auto_check());
+    {
+        let (mtx, cv) = &*gate;
+        let mut g = mtx.lock().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !g.0 {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!left.is_zero(), "Srv nunca recebeu GET do trabalho automatico");
+            g = cv.wait_timeout(g, left).unwrap().0;
+        }
+    }
+    rt.imdb_set_auto(false);
+    *state.hold_get.lock().unwrap() = None;
+    {
+        let (mtx, cv) = &*gate;
+        let mut g = mtx.lock().unwrap();
+        g.1 = true;
+        cv.notify_all();
+    }
+    assert!(rt.wait_idle(Duration::from_secs(30)));
+    assert!(!rt.imdb_status().auto_enabled);
+    assert!(rt.imdb_status().resume_pending);
+}
+
+#[test]
+fn trabalho_automatico_concluido_antes_de_desligar_limpa_retomada() {
     let base = serve(Arc::new(Srv::default()));
     let dir = tempfile::tempdir().unwrap();
     let rt = open_with_catalog(dir.path(), &base);
     assert!(rt.imdb_auto_check());
+    assert!(rt.wait_idle(Duration::from_secs(30)));
     rt.imdb_set_auto(false);
     assert!(rt.wait_idle(Duration::from_secs(30)));
     assert!(!rt.imdb_status().auto_enabled);
-    assert!(rt.imdb_status().resume_pending);
+    assert!(!rt.imdb_status().resume_pending);
 }
 
 #[test]
