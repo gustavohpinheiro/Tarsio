@@ -685,8 +685,10 @@ export class PlayerScreen implements Screen {
 
   private seriesId(): string | null {
     const id = this.ctx.playback.currentId;
-    if (!id || !id.startsWith('ep:')) return null;
-    return seriesIdOfEpisode(id, sid => this.ctx.core.item(sid) !== null);
+    if (!id) return null;
+    const sid = this.ctx.core.item(id)?.series ?? this.ctx.resume?.get?.(id)?.seriesId;
+    if (sid && this.ctx.core.item(sid) !== null) return sid;
+    return seriesIdOfEpisode(id, x => this.ctx.core.item(x) !== null);
   }
 
   private manualSkipSeconds(): number {

@@ -577,3 +577,114 @@ it('pular abertura fica diretamente visível em retrato e fora de Mais, cabendo 
   screen.refresh();
   expect(visibleCtl().length).toBeLessThanOrEqual(7);
 });
+
+it('player resolve série de episódio do casco fino (id sem prefixo ep:) para Pular abertura', async () => {
+  vi.resetModules();
+  const classes = new Set(['touch', 'mobile', 'mobile-portrait']);
+  class PEl {
+    tagName = 'DIV';
+    className = '';
+    textContent = '';
+    innerHTML = '';
+    style: Record<string, string> = {};
+    dataset: Record<string, string> = {};
+    attributes: Record<string, string> = {};
+    children: PEl[] = [];
+    parentElement: PEl | null = null;
+    listeners: Record<string, ((e?: { stopPropagation?: () => void }) => void)[]> = {};
+    classList = {
+      contains: (c: string) => classes.has(c) || this.className.split(/\s+/).includes(c),
+      toggle: (c: string, f?: boolean) => { if (f !== undefined) { const has = this.className.split(/\s+/).includes(c); if (f && !has) this.className += ' ' + c; if (!f && has) this.className = this.className.split(/\s+/).filter(x => x !== c).join(' '); } },
+      add: (...cs: string[]) => cs.forEach(c => { this.className = (this.className + ' ' + c).trim(); }),
+      remove: (...cs: string[]) => { this.className = this.className.split(/\s+/).filter(x => !cs.includes(x)).join(' '); },
+    };
+    appendChild(c: PEl) { if (c.parentElement) c.parentElement.children = c.parentElement.children.filter(x => x !== c); c.parentElement = this; this.children.push(c); return c; }
+    insertBefore(c: PEl, ref: PEl | null) {
+      if (c.parentElement) c.parentElement.children = c.parentElement.children.filter(x => x !== c);
+      c.parentElement = this;
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      if (idx >= 0) this.children.splice(idx, 0, c);
+      else this.children.push(c);
+      return c;
+    }
+    setAttribute(k: string, v: string) { this.attributes[k] = v; }
+    addEventListener(ev: string, fn: (e?: { stopPropagation?: () => void }) => void) { (this.listeners[ev] ??= []).push(fn); }
+    click() { for (const fn of this.listeners.click ?? []) fn({ stopPropagation() {} }); }
+    querySelector(sel: string) { return this.all().find(n => n.className.split(/\s+/).includes(sel.replace(/^\./, ''))) ?? null; }
+    getBoundingClientRect() { return { left: 0, width: 100 }; }
+    all(): PEl[] { return [this as PEl].concat(...this.children.map(c => c.all())); }
+  }
+  vi.stubGlobal('document', {
+    documentElement: { classList: { contains: (c: string) => classes.has(c) } },
+    createElement: () => new PEl(),
+    createTextNode: (t: string) => Object.assign(new PEl(), { textContent: t }),
+    querySelectorAll: () => [],
+    hidden: false,
+  });
+
+  const { PlayerScreen } = await import('../src/ui/screens/player');
+  const { setLang, tr } = await import('../src/ui/strings');
+  setLang('pt-BR');
+  const pb = {
+    state: 'playing',
+    live: false,
+    reconnecting: 0,
+    frameRendered: true,
+    hasPlayed: true,
+    currentId: 'e12345678',
+    currentUrl: 'http://example.com/ep.mp4',
+    hasCustomHeaders: false,
+    currentFormat: 'mp4',
+    adapter: { name: 'android', duration: () => 1_000_000, position: () => 5_000, bufferPercent: () => null },
+    videoFilters: () => ['normal'],
+    videoFilter: 'normal',
+    aspect: 'auto',
+    errorMessage: () => '',
+    position: () => 5_000,
+    duration: () => 1_000_000,
+    nextEpisodeCached: () => null,
+    nextEpisodeOf: async () => null,
+    providerBusy: () => false,
+    onChange: () => () => {},
+    tracks: () => [],
+  };
+  const ctx = {
+    core: {
+      raw: {
+        t: (k: string) => k,
+        video_resolution: () => '',
+        subtitle_delay: (ms: number) => ms,
+        sleep_due: () => false,
+        sleep_warning: () => false,
+        next_offer: () => false,
+        next_episode_due: () => false,
+        subtitle_queue: () => ({ add() {}, text_at: () => '', clear() {}, free() {} }),
+      },
+      nowNext: () => ({}),
+      item: (id: string) => id === 'e12345678'
+        ? { id: 'e12345678', kind: 'episode', name: 'Ep 1', series: 'm3u-cam' }
+        : id === 'm3u-cam'
+          ? { id: 'm3u-cam', kind: 'series', name: 'Caminandes' }
+          : null,
+    },
+    snap: () => ({
+      session: { id: 1, channel: { id: 'e12345678', name: 'Ep 1', live: false, catchup_days: 0 } },
+      entry: null,
+      settings: {},
+    }),
+    playback: pb,
+    recorder: { activeState: () => null, isRecordingEnabled: () => false, isRecordingChannel: () => false },
+    cast: { canCast: () => false, isCasting: () => false, state: () => ({ available: false }), onChange: () => () => {} },
+    prefs: () => ({ manualSkipSeconds: 85 }),
+    resume: { get: () => undefined },
+    modal: { open: false, confirm() {}, choose: vi.fn() },
+    nowSec: () => 1000,
+    toast() {}, dispatch() {}, savePrefs() {},
+  } as never;
+
+  const screen = new PlayerScreen(ctx);
+  const root = screen.el as unknown as PEl;
+  const ctl = root.all().find(c => c.classList.contains('ctl'))!;
+  const visibleCtl = () => ctl.children.filter(b => b.style.display !== 'none');
+  expect(visibleCtl().find(b => b.attributes['aria-label'] === tr('series.skip_intro_manual', 85))).toBeDefined();
+});
