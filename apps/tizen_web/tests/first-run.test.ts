@@ -59,7 +59,7 @@ function setup(over: { relay?: boolean; child?: boolean; fail?: boolean; sources
   const root = screen.el as unknown as Node_;
   const buttons = () => root.all().filter(n => n.className.split(' ').includes('btn'));
   const focused = () => buttons().find(n => n.className.split(' ').includes('focus'))!.textContent;
-  return { screen, root, state, store, relay, create, revoke, closeAll, dispatch, toast, type, openAccount, editSource, buttons, focused };
+  return { ctx, screen, root, state, store, relay, create, revoke, closeAll, dispatch, toast, type, openAccount, editSource, buttons, focused };
 }
 
 const flush = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
@@ -561,5 +561,88 @@ describe('primeira abertura no toque (celular e tablet)', () => {
     } finally {
       overrideStrings({});
     }
+  });
+
+  it('girar o tablet durante a primeira carga ou na sua falha mantém a mesma tela', async () => {
+    const { App } = await import('../src/ui/app');
+    const classes = new Set<string>(['touch', 'mobile', 'mobile-portrait']);
+    let winW = 800;
+    let winH = 1200;
+    vi.stubGlobal('document', {
+      documentElement: {
+        clientWidth: 800,
+        clientHeight: 1200,
+        classList: {
+          contains: (c: string) => classes.has(c),
+          toggle: (c: string, f?: boolean) => {
+            if (f === undefined) classes.has(c) ? classes.delete(c) : classes.add(c);
+            else if (f) classes.add(c);
+            else classes.delete(c);
+          },
+          add: (...cs: string[]) => cs.forEach(c => classes.add(c)),
+          remove: (...cs: string[]) => cs.forEach(c => classes.delete(c)),
+        },
+      },
+      body: { classList: { toggle() {}, add() {}, remove() {} } },
+      activeElement: null,
+      createElement: () => new Node_(),
+      createTextNode: (s: string) => Object.assign(new Node_(), { textContent: s }),
+      getElementById: () => null,
+      querySelectorAll: () => [],
+    });
+    vi.stubGlobal('window', {
+      get innerWidth() { return winW; },
+      get innerHeight() { return winH; },
+      screen: { width: 1200, height: 800 },
+    });
+
+    const t = setup({ diag: () => 'auth' });
+    const app = Object.create(App.prototype) as any;
+    app.stage = new Node_();
+    app.core = t.ctx.core;
+    app.screen = t.screen;
+    app.screenKey = 'onboarding';
+    app.modal = { repositionForViewport: vi.fn(), keepFocusVisible: vi.fn(), open: false };
+    app.fitSize = null;
+    app.fitKey = '';
+    app.modalRepositioned = false;
+    app.playback = undefined;
+    app.refresh = () => {
+      if (app.screenKey === '') {
+        app.screenKey = 'onboarding';
+        app.screen = new OnboardingScreen(t.ctx, t.type, t.openAccount, t.editSource);
+      } else {
+        app.screen.refresh();
+      }
+    };
+
+    const texts = () => (app.screen.el as Node_).all().map(n => n.textContent);
+
+    // 1. Primeira carga em curso -> gira para deitado e volta para em pé
+    t.state.sources = [{ id: 's1', name: 'Lista' }];
+    app.screen.refresh();
+    expect(texts()).toContain('Carregando o conteúdo…');
+
+    winW = 1200; winH = 800;
+    app.fit();
+    expect(texts()).toContain('Carregando o conteúdo…');
+    expect(texts()).toContain('Continuar em segundo plano');
+    expect(texts()).not.toContain('onboarding.next');
+
+    // 2. Falha exibida -> gira de volta para em pé
+    t.store.save('source_errors', { s1: 'auth' });
+    app.screen.refresh();
+    expect(texts()).toContain('Não foi possível carregar a lista.');
+
+    winW = 800; winH = 1200;
+    app.fit();
+    expect(texts()).toContain('Não foi possível carregar a lista.');
+    expect(texts()).not.toContain('onboarding.next');
+
+    // Mesmo se a tela for remontada do zero durante a falha ou carga, mantém o fluxo de primeira abertura
+    const remounted = new OnboardingScreen(t.ctx, t.type, t.openAccount, t.editSource);
+    const remountTexts = (remounted.el as unknown as Node_).all().map(n => n.textContent);
+    expect(remountTexts).toContain('Não foi possível carregar a lista.');
+    expect(remountTexts).not.toContain('onboarding.next');
   });
 });

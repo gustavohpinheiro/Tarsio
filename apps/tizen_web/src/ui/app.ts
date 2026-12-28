@@ -926,8 +926,12 @@ export class App implements Ctx {
     else this.playback?.refitRect();
     // as listas escolhem as medidas ao serem criadas: girar um tablet para dentro ou fora do arranjo de celular remonta a tela
     if (wasMobile !== isMobileUi() && this.screen && this.screenKey !== 'player') {
-      this.screenKey = '';
-      this.refresh();
+      if (this.screen instanceof OnboardingScreen) {
+        this.screen.refresh();
+      } else {
+        this.screenKey = '';
+        this.refresh();
+      }
     }
   }
   private fitSize: { w: number; h: number } | null = null;

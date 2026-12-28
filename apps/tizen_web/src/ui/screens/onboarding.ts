@@ -24,6 +24,12 @@ type PhonePhase = 'idle' | 'creating' | 'waiting' | 'failed';
 /** Tempo da confirmação na tela antes de seguir para o carregamento. */
 const CONFIRM_MS = 2500;
 interface Action { label: string; run: () => void; primary?: boolean; small?: boolean; quiet?: boolean; group?: 'lang' }
+interface OnboardingSession {
+  empty: boolean;
+  dismissedErrors: Map<string, string>;
+}
+/** Mantém o estado da primeira abertura em memória caso a tela seja remontada ao girar o tablet. */
+const firstRunSessions = new WeakMap<object, OnboardingSession>();
 
 export class OnboardingScreen implements Screen {
   readonly el = h('div', { class: 'screen', style: { flexDirection: 'column' } });
@@ -36,12 +42,13 @@ export class OnboardingScreen implements Screen {
   private pending: Promise<void> | null = null;
   /** Primeira abertura: sem nenhuma fonte ao entrar. A lista que chegar conclui o assistente. */
   private readonly empty: boolean;
+  private readonly sessionKey: object;
   private finished = false;
   private loading = false;
   private loadingId: string | null = null;
   private leftLoading = false;
   private failed: { id: string; error: string } | null = null;
-  private dismissedErrors = new Map<string, string>();
+  private dismissedErrors: Map<string, string>;
   private phoneClosed = false;
 
   constructor(
@@ -50,7 +57,14 @@ export class OnboardingScreen implements Screen {
     private readonly openAccount?: () => void,
     private readonly openEditSource?: (id: string) => void,
   ) {
-    this.empty = !ctx.snap().sources?.length;
+    this.sessionKey = ctx.core ?? ctx;
+    let session = firstRunSessions.get(this.sessionKey);
+    if (!ctx.snap().sources?.length) {
+      session = { empty: true, dismissedErrors: session?.dismissedErrors ?? new Map() };
+      firstRunSessions.set(this.sessionKey, session);
+    }
+    this.empty = session?.empty ?? false;
+    this.dismissedErrors = session?.dismissedErrors ?? new Map();
     this.syncState();
     this.draw();
   }
@@ -100,7 +114,10 @@ export class OnboardingScreen implements Screen {
       this.loadingId = null;
       this.finished = true;
       // confirma só depois da primeira carga concluir; seguir leva à Início
-      setTimeout(() => this.ctx.dispatch({ type: 'onboarding_skip' }), CONFIRM_MS);
+      setTimeout(() => {
+        firstRunSessions.delete(this.sessionKey);
+        this.ctx.dispatch({ type: 'onboarding_skip' });
+      }, CONFIRM_MS);
     } else if (target && targetErr) {
       if (!this.failed || this.failed.id !== target.id || this.failed.error !== targetErr) this.idx = 0;
       this.failed = { id: target.id, error: targetErr };
@@ -172,6 +189,7 @@ export class OnboardingScreen implements Screen {
     this.leftLoading = true;
     this.loading = false;
     this.loadingId = null;
+    firstRunSessions.delete(this.sessionKey);
     this.ctx.dispatch({ type: 'onboarding_skip' });
   }
 
@@ -260,7 +278,7 @@ export class OnboardingScreen implements Screen {
       const id = this.failed.id;
       a.push({ label: tr('first.retry'), primary: true, run: () => this.retryImport(id) });
       if (this.openEditSource) a.push({ label: tr('first.edit_playlist'), run: () => this.openEditSource!(id) });
-      a.push({ label: t('onboarding.skip'), run: () => this.ctx.dispatch({ type: 'onboarding_skip' }) });
+      a.push({ label: t('onboarding.skip'), run: () => { firstRunSessions.delete(this.sessionKey); this.ctx.dispatch({ type: 'onboarding_skip' }); } });
       return a;
     }
     if (this.loading) {
