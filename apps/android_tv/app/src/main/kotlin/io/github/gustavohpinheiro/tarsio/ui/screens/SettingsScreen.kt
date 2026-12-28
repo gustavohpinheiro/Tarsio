@@ -561,8 +561,7 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
         }
 
         // ---- sobre
-        item { Text(stringResource(R.string.settings_about), color = colors.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 16.dp)) }
-        item { Text(stringResource(R.string.imdb_attribution), color = colors.muted, fontSize = 12.sp) }
+        item { Text(stringResource(R.string.imdb_attribution), color = colors.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 16.dp)) }
         item { Text(stringResource(R.string.tmdb_attribution), color = colors.muted, fontSize = 12.sp) }
     }
 

@@ -113,7 +113,6 @@
     <string name="settings_import_hint">Ruta del archivo JSON (vacío = archivo exportado)</string>
     <string name="settings_imported" formatted="true">%1$d lista(s) importada(s). Introduzca las contraseñas Xtream al editar cada lista.</string>
     <string name="settings_import_fail">No se pudo leer el archivo.</string>
-    <string name="settings_about">Tarsio es solo un reproductor: no proporciona contenido, canales ni listas.</string>
     <string name="field_name">Nombre</string>
     <string name="field_url">URL de la lista M3U</string>
     <string name="field_server">Servidor (http://host:puerto)</string>

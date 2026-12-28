@@ -119,7 +119,7 @@ pub const PT_BR: &[(&str, &str)] = &[
     ("empty.title", "Nenhuma lista configurada"),
     (
         "empty.body",
-        "Este aplicativo é apenas um player: ele não fornece conteúdo, canais nem listas. Você precisa de uma lista própria e legítima.",
+        "Você precisa de uma lista própria e legítima.",
     ),
     (
         "empty.hint",
@@ -201,7 +201,7 @@ pub const EN: &[(&str, &str)] = &[
     ("empty.title", "No playlist configured"),
     (
         "empty.body",
-        "This app is only a player: it does not provide content, channels or playlists. You need your own legitimate playlist.",
+        "You need your own legitimate playlist.",
     ),
     (
         "empty.hint",
@@ -283,7 +283,7 @@ pub const ES: &[(&str, &str)] = &[
     ("empty.title", "Ninguna lista configurada"),
     (
         "empty.body",
-        "Esta aplicación es solo un reproductor: no proporciona contenido, canales ni listas. Necesitas tu propia lista legítima.",
+        "Necesitas tu propia lista legítima.",
     ),
     (
         "empty.hint",

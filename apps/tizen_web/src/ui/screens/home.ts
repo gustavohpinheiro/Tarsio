@@ -284,7 +284,6 @@ export class HomeScreen extends MainScreen {
           h('p', { text: t('empty.body') }),
           h('p', { text: t('empty.hint') }),
           this.cta,
-          h('div', { class: 'disclaimer', text: tr('onb.disclaimer') }),
         ),
       );
       this.cta.classList.toggle('focus', this.zone === 'content');

@@ -113,7 +113,6 @@
     <string name="settings_import_hint">JSON file path (empty = exported file)</string>
     <string name="settings_imported" formatted="true">%1$d playlist(s) imported. Enter Xtream passwords by editing each playlist.</string>
     <string name="settings_import_fail">Could not read the file.</string>
-    <string name="settings_about">Tarsio is only a player: it provides no content, channels or lists.</string>
     <string name="field_name">Name</string>
     <string name="field_url">M3U playlist URL</string>
     <string name="field_server">Server (http://host:port)</string>
