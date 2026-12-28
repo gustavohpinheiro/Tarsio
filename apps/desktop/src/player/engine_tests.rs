@@ -246,6 +246,8 @@ where
                 }
                 Err(_) => break,
             };
+            // on Windows the accepted socket inherits the non-blocking mode of the listener
+            let _ = socket.set_nonblocking(false);
             let _ = socket.set_read_timeout(Some(Duration::from_millis(500)));
             let _ = socket.set_write_timeout(Some(Duration::from_secs(5)));
             let conn_id = NEXT_CONN_ID.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

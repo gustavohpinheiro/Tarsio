@@ -2299,6 +2299,8 @@ mod hls_target_tests {
                     }
                     Err(_) => break,
                 };
+                // on Windows the accepted socket inherits the non-blocking mode of the listener
+                let _ = socket.set_nonblocking(false);
                 let _ = socket.set_read_timeout(Some(Duration::from_secs(2)));
                 let _ = socket.set_write_timeout(Some(Duration::from_secs(2)));
                 let log = Arc::clone(&log);
@@ -2327,6 +2329,21 @@ mod hls_target_tests {
             }
         });
         (base, stop)
+    }
+
+    #[test]
+    fn the_test_server_waits_for_a_request_that_arrives_late() {
+        use std::io::Read;
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (base, _stop) =
+            serve_hls("late", Arc::clone(&log), |_| "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".into());
+        let mut client = std::net::TcpStream::connect(base.trim_start_matches("http://")).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        let _ = client.write_all(b"GET /late HTTP/1.1\r\n\r\n");
+        let mut answer = [0u8; 12];
+        client.read_exact(&mut answer).expect("the server hung up before the request arrived");
+        assert_eq!(&answer, b"HTTP/1.1 200");
     }
 
     #[test]
