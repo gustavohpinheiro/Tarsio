@@ -71,7 +71,7 @@ pub fn classify(err: &PlaybackError) -> Diagnosis {
         ),
         PlaybackError::HttpStatus(403) => d(
             Fault::Provider,
-            "Acesso negado pelo servidor: pode ser bloqueio da conta, da região ou do IP.",
+            "Servidor indisponível: ele não aceitou o acesso agora.",
             "Fale com o provedor para verificar o acesso.",
             false,
         ),
@@ -120,7 +120,7 @@ pub fn classify(err: &PlaybackError) -> Diagnosis {
         PlaybackError::CleartextBlocked(host) => d(
             Fault::AppOrDevice,
             &format!(
-                "Conexão sem criptografia bloqueada para {host}: o app só permite HTTP simples para servidores das suas fontes."
+                "Conexão sem criptografia indisponível para {host}: o app só permite HTTP simples para servidores das suas fontes."
             ),
             "Use o endereço https da fonte ou cadastre o servidor como fonte.",
             false,

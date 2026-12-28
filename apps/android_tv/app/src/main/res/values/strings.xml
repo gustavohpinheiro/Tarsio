@@ -278,7 +278,7 @@
     <string name="connection_limit_warning">Limite de conexões atingido. Pressione para dispensar.</string>
     <string name="fault_offline">O aparelho está sem conexão com a internet.</string>
     <string name="fault_account_expired">A assinatura desta conta expirou.</string>
-    <string name="fault_account_disabled">Esta conta está desativada ou bloqueada.</string>
+    <string name="fault_account_disabled">Esta conta está desativada.</string>
     <string name="fault_playlist_invalid">A lista está vazia ou inválida.</string>
     <string name="aspect_auto">Automático</string>
     <string name="aspect_zoom">Zoom</string>

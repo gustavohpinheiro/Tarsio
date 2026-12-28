@@ -278,7 +278,7 @@
     <string name="connection_limit_warning">Connection limit reached. Press to dismiss.</string>
     <string name="fault_offline">The device is offline.</string>
     <string name="fault_account_expired">This account subscription has expired.</string>
-    <string name="fault_account_disabled">This account is disabled or blocked.</string>
+    <string name="fault_account_disabled">This account is disabled.</string>
     <string name="fault_playlist_invalid">The playlist is empty or invalid.</string>
     <string name="aspect_auto">Auto</string>
     <string name="aspect_zoom">Zoom</string>

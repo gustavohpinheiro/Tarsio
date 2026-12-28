@@ -83,7 +83,7 @@ impl NetError {
         let (fault, message, hint, retryable) = match self {
             NetError::HostNotAllowed { host } => (
                 Fault::AppOrDevice,
-                format!("Acesso bloqueado ao servidor {host}: ele não está entre as suas fontes."),
+                format!("Servidor {host} indisponível: ele não está entre as suas fontes."),
                 "Cadastre o servidor como fonte ou libere-o explicitamente nas configurações.",
                 false,
             ),
