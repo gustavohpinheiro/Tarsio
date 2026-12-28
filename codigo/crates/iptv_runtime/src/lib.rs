@@ -768,7 +768,7 @@ impl Runtime {
                 status: None,
             };
         }
-        match self.fetch_hls(&chosen, user_agent, Some(&address), left, cancel) {
+        match self.fetch_hls(&chosen, user_agent, referer, left, cancel) {
             Ok((var_address, var_body)) => {
                 if cancel.load(Ordering::SeqCst) {
                     return HlsProbe::default();
@@ -2267,5 +2267,135 @@ mod anonymous_tests {
         assert!(rt.is_anonymous());
         rt.set_anonymous(false);
         assert!(!rt.is_anonymous());
+    }
+}
+
+#[cfg(test)]
+mod hls_target_tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    fn serve_hls(
+        name: &'static str,
+        log: Arc<Mutex<Vec<(&'static str, String, Vec<String>)>>>,
+        responder: impl Fn(&str) -> String + Send + Sync + 'static,
+    ) -> (String, Arc<AtomicBool>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_accept = Arc::clone(&stop);
+        let responder = Arc::new(responder);
+        std::thread::spawn(move || {
+            while !stop_accept.load(Ordering::SeqCst) {
+                let socket = match listener.accept() {
+                    Ok((s, _)) => s,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                let _ = socket.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = socket.set_write_timeout(Some(Duration::from_secs(2)));
+                let log = Arc::clone(&log);
+                let responder = Arc::clone(&responder);
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(socket.try_clone().unwrap());
+                    let mut req_line = String::new();
+                    if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let req_line = req_line.trim_end_matches(['\r', '\n']).to_string();
+                    let path = req_line.split(' ').nth(1).unwrap_or("").to_string();
+                    let mut headers = Vec::new();
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line.len() <= 2 {
+                            break;
+                        }
+                        headers.push(line.trim_end_matches(['\r', '\n']).to_string());
+                    }
+                    lock(&log).push((name, req_line, headers));
+                    let resp = responder(&path);
+                    let mut s = socket;
+                    let _ = s.write_all(resp.as_bytes());
+                });
+            }
+        });
+        (base, stop)
+    }
+
+    #[test]
+    fn hls_target_never_sends_master_address_as_referer() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (cdn_base, _stop_cdn) = serve_hls("cdn", Arc::clone(&log), |path| {
+            if path == "/cdn/media.m3u8" {
+                let body = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nseg0.ts\n";
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".into()
+            }
+        });
+        let cdn_target = format!("{cdn_base}/cdn/media.m3u8");
+        let (var_base, _stop_var) = serve_hls("variant", Arc::clone(&log), move |path| {
+            if path == "/live/var.m3u8" {
+                format!("HTTP/1.1 302 Found\r\nLocation: {cdn_target}\r\nContent-Length: 0\r\n\r\n")
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".into()
+            }
+        });
+        let var_target = format!("{var_base}/live/var.m3u8");
+        let (panel_base, _stop_panel) = serve_hls("panel", Arc::clone(&log), move |path| {
+            if path == "/alice-secret/s3cr3t-pw/m.m3u8" {
+                let body = format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\n{var_target}\n");
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".into()
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::open(
+            &Runtime::db_path_in(dir.path()),
+            Arc::new(iptv_core::secrets::MemorySecretStore::new()),
+            NetConfig::default(),
+        )
+        .unwrap();
+        let cancel = AtomicBool::new(false);
+        let probe = rt.hls_target(
+            &format!("{panel_base}/alice-secret/s3cr3t-pw/m.m3u8"),
+            "Tarsio/0.1",
+            None,
+            1080,
+            true,
+            &cancel,
+        );
+        let target = probe.target.expect("resolved target");
+        assert_eq!(target.url, format!("{cdn_base}/cdn/media.m3u8"));
+        assert!(target.same_origin);
+
+        let recorded = lock(&log);
+        assert_eq!(recorded.len(), 3, "{recorded:?}");
+        for (srv, req_line, headers) in recorded.iter() {
+            for h in headers {
+                assert!(
+                    !h.to_ascii_lowercase().starts_with("referer:"),
+                    "{srv} received Referer header: {h} (headers={headers:?})"
+                );
+                for secret in ["alice-secret", "s3cr3t-pw", "m.m3u8", panel_base.as_str()] {
+                    assert!(!h.contains(secret), "{srv} header leaked {secret:?}: {h}");
+                }
+            }
+            if *srv != "panel" {
+                for secret in ["alice-secret", "s3cr3t-pw", "m.m3u8", panel_base.as_str()] {
+                    assert!(
+                        !req_line.contains(secret),
+                        "{srv} request line leaked {secret:?}: {req_line}"
+                    );
+                }
+            }
+        }
     }
 }
