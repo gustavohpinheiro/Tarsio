@@ -38,11 +38,10 @@ variantes aparte). Límites conocidos: películas y series no se predescargan co
 accesos en el panel), por lo que una película redirigida a otro host/puerto mantiene ambas conexiones; del mismo modo,
 un segmento HLS que redirija por sí solo a otro host/puerto abre una segunda conexión con libcurl activo. HLS y DASH se
 descargan un segmento cada vez. La lista maestra HLS elige la calidad de mayor ancho de banda que cabe en la pantalla,
-con códec admitido y el audio dentro. En caso de duda (pistas de subtítulos o de cámara, variables) la app abre la
-propia maestra: en servidores normales que respetan `Connection: close`, las listas y subtítulos secuenciales se cierran
-antes del siguiente pedido (una conexión); en servidores que ignoran `Connection: close`, en servidores lentos que
-siguen enviando video cuando se piden los subtítulos o cuando el audio solo existe en una pista aparte hacen falta
-dos, como en cualquier reproductor.
+con códec admitido y el audio dentro. En HLS en directo, la variante con audio integrado se reproduce sin los
+subtítulos de una lista separada. Los subtítulos incrustados y los del contenido bajo demanda siguen disponibles.
+Si la app no puede elegir una variante, abre la lista maestra y las pistas separadas pueden usar conexiones simultáneas.
+Si la app no puede leer la lista maestra de antemano, la abre completa.
 
 Todavía no hay: grabación (oculta), Chromecast, búsqueda por voz.
 

@@ -183,6 +183,25 @@ impl Stage for WindowStage {
         shell.engine.hls_target(url, user_agent, height, live, cancel)
     }
 
+    fn retry_live_hls_variant(
+        &self,
+        url: &str,
+        user_agent: &str,
+        failed_variant: &str,
+        cancel: &AtomicBool,
+    ) -> iptv_core::hls::HlsProbe {
+        let height = self
+            .window()
+            .and_then(|w| w.current_monitor().ok().flatten())
+            .map_or(0, |m| m.size().height);
+        let Some(shell) = self.app.try_state::<Shell>() else {
+            return iptv_core::hls::HlsProbe::default();
+        };
+        shell
+            .engine
+            .retry_live_hls_target(url, user_agent, height, failed_variant, cancel)
+    }
+
     fn hold_background(&self) {
         if let Some(shell) = self.app.try_state::<Shell>() {
             shell.engine.web_call("epg_hold".to_string(), "[]".to_string());

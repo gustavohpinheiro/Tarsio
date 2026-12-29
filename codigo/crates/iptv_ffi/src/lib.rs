@@ -4928,6 +4928,18 @@ impl Engine {
     ) -> iptv_core::hls::HlsProbe {
         self.rt.hls_target(url, user_agent, None, max_height, live, cancel)
     }
+
+    pub fn retry_live_hls_target(
+        &self,
+        url: &str,
+        user_agent: &str,
+        max_height: u32,
+        failed_variant: &str,
+        cancel: &AtomicBool,
+    ) -> iptv_core::hls::HlsProbe {
+        self.rt
+            .retry_live_hls_target(url, user_agent, max_height, failed_variant, cancel)
+    }
 }
 
 #[cfg(test)]

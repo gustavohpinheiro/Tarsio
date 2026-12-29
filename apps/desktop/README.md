@@ -38,11 +38,10 @@ servers close each playlist socket before opening segments. For movies and serie
 count two views), so a movie that redirects to another host/port keeps both sockets; likewise, an individual HLS
 segment that itself redirects to another host/port opens a second socket while libcurl is active. HLS and DASH are
 fetched one segment at a time. An HLS master playlist selects the highest bandwidth that fits the screen, among
-supported codecs, with its audio inside. The app opens the master itself when in doubt (subtitle or camera renditions,
-variables): on ordinary servers that honor `Connection: close`, sequential playlists and subtitle segments close before
-the next request (one connection); a server that ignores `Connection: close`, a slow server that is
-still sending video when the subtitles are requested, or a stream whose audio only exists as a separate rendition
-needs two, as in every player.
+supported codecs, with its audio inside. For live HLS, a self-contained variant plays without subtitles supplied
+in a separate playlist. Embedded subtitles and on-demand subtitles keep their normal playback path. When the
+app cannot choose a variant, it opens the master. Separate renditions can overlap in that fallback.
+If the app cannot read the master in advance, it opens the whole master.
 
 Not available yet: recording (hidden), Chromecast, voice search.
 

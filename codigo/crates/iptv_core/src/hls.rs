@@ -187,6 +187,10 @@ struct Variant {
 /// Resultado da inspeção de uma playlist HLS já baixada.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HlsTarget {
+    /// A playable variant was selected by excluding separate subtitle renditions.
+    pub subtitles_dropped: bool,
+    /// Variant URL from the master, before any redirects when opening the variant.
+    pub selected_variant: Option<String>,
     /// Endereço final após redirecionamentos (mídia) ou variante escolhida (mestre).
     pub url: String,
     /// `true` quando o corpo analisado é uma playlist mestre.
@@ -268,20 +272,60 @@ fn collect_refs(text: &str, base: &Url, master: bool) -> (Vec<String>, bool) {
 /// devolvendo a variante ou o endereço final, os endereços dos segmentos e se todos compartilham
 /// esquema, host e porta com o endereço final.
 pub fn inspect_target(bytes: &[u8], final_url: &str, max_height: u32) -> Option<HlsTarget> {
+    inspect_playback_target(bytes, final_url, max_height, false, None)
+}
+
+/// Live playback can choose a self-contained variant without the separate subtitle renditions.
+pub fn inspect_playback_target(
+    bytes: &[u8],
+    final_url: &str,
+    max_height: u32,
+    live: bool,
+    failed_variant: Option<&str>,
+) -> Option<HlsTarget> {
     let kind = detect(bytes)?;
     let base = Url::parse(final_url).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
     let (text, _) = decode_text(bytes);
     match kind {
         HlsKind::Media => {
             let (segments, same_origin) = collect_refs(&text, &base, false);
-            Some(HlsTarget { url: final_url.to_string(), master: false, segments, same_origin })
+            Some(HlsTarget {
+                url: final_url.to_string(),
+                master: false,
+                segments,
+                same_origin,
+                subtitles_dropped: false,
+                selected_variant: None,
+            })
         }
         HlsKind::Master => {
-            if let Some(variant) = select_variant(bytes, final_url, max_height) {
-                return Some(HlsTarget { url: variant, master: true, segments: Vec::new(), same_origin: false });
+            let mut subtitles_dropped = false;
+            if let Some(variant) = select_playback_variant(
+                bytes,
+                final_url,
+                max_height,
+                live,
+                failed_variant,
+                &mut subtitles_dropped,
+            ) {
+                return Some(HlsTarget {
+                    url: variant.clone(),
+                    selected_variant: Some(variant),
+                    master: true,
+                    segments: Vec::new(),
+                    same_origin: false,
+                    subtitles_dropped,
+                });
             }
             let (segments, _) = collect_refs(&text, &base, true);
-            Some(HlsTarget { url: final_url.to_string(), master: true, segments, same_origin: false })
+            Some(HlsTarget {
+                url: final_url.to_string(),
+                master: true,
+                segments,
+                same_origin: false,
+                subtitles_dropped: false,
+                selected_variant: None,
+            })
         }
     }
 }
@@ -294,6 +338,17 @@ pub fn inspect_target(bytes: &[u8], final_url: &str, max_height: u32) -> Option<
 /// separadas (abrir a variante as perderia), todas as variantes têm o áudio à parte, ou o endereço
 /// da escolhida não é http(s). `base` é o endereço final da mestre (depois dos redirecionamentos).
 pub fn select_variant(master: &[u8], base: &str, max_height: u32) -> Option<String> {
+    select_playback_variant(master, base, max_height, false, None, &mut false)
+}
+
+fn select_playback_variant(
+    master: &[u8],
+    base: &str,
+    max_height: u32,
+    live: bool,
+    failed_variant: Option<&str>,
+    subtitles_dropped: &mut bool,
+) -> Option<String> {
     if detect(master) != Some(HlsKind::Master) {
         return None;
     }
@@ -310,6 +365,7 @@ pub fn select_variant(master: &[u8], base: &str, max_height: u32) -> Option<Stri
             let kind = attr_value(line, "TYPE").unwrap_or_default().to_ascii_uppercase();
             let has_uri = attr_value(line, "URI").is_some();
             match kind.as_str() {
+                "SUBTITLES" if has_uri && live => *subtitles_dropped = true,
                 "SUBTITLES" | "VIDEO" if has_uri => return None,
                 "AUDIO" => {
                     let group = attr_value(line, "GROUP-ID").unwrap_or_default();
@@ -348,13 +404,27 @@ pub fn select_variant(master: &[u8], base: &str, max_height: u32) -> Option<Stri
             .is_none_or(|group| !separate_audio.contains(group) || muxed_audio.contains(group));
         v.supported && self_contained && (v.has_video || !any_video)
     });
+    let base = Url::parse(base).ok()?;
+    if let Some(mut failed) = failed_variant.and_then(|url| Url::parse(url).ok()) {
+        failed.set_query(None);
+        let alternative = |variant: &Variant| {
+            base.join(&variant.uri).ok().is_some_and(|mut url| {
+                url.set_query(None);
+                matches!(url.scheme(), "http" | "https") && url != failed
+            })
+        };
+        // If there is no alternative, the refreshed URL can still carry a usable one-time token.
+        if variants.iter().any(alternative) {
+            variants.retain(alternative);
+        }
+    }
     let fits = |v: &&Variant| max_height == 0 || v.height.is_none_or(|h| h <= max_height);
     let chosen = variants
         .iter()
         .filter(fits)
         .max_by_key(|v| v.bandwidth)
         .or_else(|| variants.iter().min_by_key(|v| (v.height.unwrap_or(0), u64::MAX - v.bandwidth)))?;
-    let url = Url::parse(base).ok()?.join(&chosen.uri).ok()?;
+    let url = base.join(&chosen.uri).ok()?;
     matches!(url.scheme(), "http" | "https").then(|| url.to_string())
 }
 
@@ -388,6 +458,39 @@ mod tests {
 
     const MESTRA: &str = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\nhigh/index.m3u8\n";
     const MIDIA: &str = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:10.0,\nseg0.ts\n#EXTINF:10.0,\nseg1.ts\n#EXT-X-ENDLIST\n";
+
+    #[test]
+    fn live_subtitle_filter_uses_the_master_parser() {
+        let base = "https://example.test/master.m3u8";
+        let subtitle =
+            "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"s\",NAME=\"English\",URI=\"text.m3u8\"";
+        let mixed_case =
+            "#ext-x-media:TyPe=\"sUbTiTlEs\",gRoUp-Id=\"s\",Name=\"English, CC\",uRi=\"text.m3u8\"";
+        let audio = "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"English\",URI=\"audio.m3u8\"";
+        let camera = "#EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID=\"v\",NAME=\"Other\",URI=\"camera.m3u8\"";
+        let define = "#EXT-X-DEFINE:NAME=\"name\",VALUE=\"value\"";
+        for (tags, attributes, live, drops) in [
+            (subtitle.to_string(), "", true, true),
+            (mixed_case.to_string(), "", true, true),
+            (subtitle.to_string(), "", false, false),
+            (format!("{subtitle}\n{audio}"), ",AUDIO=\"a\"", true, false),
+            (format!("{subtitle}\n{camera}"), ",VIDEO=\"v\"", true, false),
+            (format!("{subtitle}\n{define}"), "", true, false),
+        ] {
+            let master = format!("#EXTM3U\n{tags}\n#EXT-X-STREAM-INF:BANDWIDTH=1,SUBTITLES=\"s\"{attributes}\nvideo.m3u8\n");
+            let target =
+                inspect_playback_target(master.as_bytes(), base, 0, live, None).expect("master");
+            assert_eq!(target.subtitles_dropped, drops, "{tags}");
+            assert_eq!(
+                target.url,
+                if drops {
+                    "https://example.test/video.m3u8"
+                } else {
+                    base
+                }
+            );
+        }
+    }
 
     #[test]
     fn detecta_mestre_e_midia_pelo_conteudo() {

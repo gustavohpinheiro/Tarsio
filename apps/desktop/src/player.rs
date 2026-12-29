@@ -40,6 +40,16 @@ pub trait Stage: Send + Sync {
     /// The playlist/variant target and HTTP probe status for `url`. Blocks while it downloads
     /// (a few seconds at most, less once `cancel` is set) and leaves no connection open.
     fn hls_variant(&self, url: &str, user_agent: &str, live: bool, cancel: &AtomicBool) -> HlsProbe;
+    /// Resolves a fresh live variant after a pre-picture failure.
+    fn retry_live_hls_variant(
+        &self,
+        _url: &str,
+        _user_agent: &str,
+        _failed_variant: &str,
+        _cancel: &AtomicBool,
+    ) -> HlsProbe {
+        HlsProbe::default()
+    }
     /// Closes the background downloads from the provider (guide, lists) before the stream connects.
     fn hold_background(&self);
 }
@@ -64,6 +74,7 @@ struct Session {
     options: Value,
     /// Original URL before redirect or variant pick, to go back to once if the resolved URL is refused.
     fallback: Option<String>,
+    filtered_variant: Option<String>,
     resolved: bool,
     choices: Choices,
 }
@@ -635,12 +646,23 @@ impl Player {
         session.options = options.clone();
         let can_retry = target.as_ref().is_some_and(|t| t.url != url);
         session.resolved = can_retry;
+        session.filtered_variant = target
+            .filter(|t| t.subtitles_dropped)
+            .and_then(|t| t.selected_variant);
         session.fallback = can_retry.then(|| url.to_string());
         Ok(())
     }
 
-    fn open_fallback(self: &Arc<Self>, generation: u64, master: &str, options: &Value, live: bool) {
+    fn open_fallback(
+        self: &Arc<Self>,
+        generation: u64,
+        master: &str,
+        options: &Value,
+        live: bool,
+        failed_variant: Option<&str>,
+    ) {
         let _turn = lock(&self.opening);
+        let cancel = Arc::clone(&lock(&self.cancel));
         if !self.wanted(generation) {
             return;
         }
@@ -657,18 +679,50 @@ impl Player {
                 return;
             }
         };
+        let retry = failed_variant.map(|failed| {
+            self.stage
+                .retry_live_hls_variant(master, user_agent(options), failed, &cancel)
+        });
         let mut session = lock(&self.session);
         if !session.active || session.generation != generation || self.closing.load(Ordering::SeqCst) {
             return;
         }
+        let address = if let Some(probe) = &retry {
+            let Some(target) = probe
+                .target
+                .as_ref()
+                .filter(|target| playable_url(&target.url))
+            else {
+                let message = probe.status.map_or_else(
+                    || "Could not resolve a fresh live HLS variant".to_string(),
+                    |status| format!("HTTP {status}"),
+                );
+                session.active = false;
+                self.stage.set_awake(false);
+                emit(
+                    &*self.stage,
+                    generation,
+                    json!({ "t": "state", "v": "error" }),
+                );
+                emit(
+                    &*self.stage,
+                    generation,
+                    json!({ "t": "error", "msg": message }),
+                );
+                return;
+            };
+            &target.url
+        } else {
+            master
+        };
         self.configure(&mpv, options, live, &session.choices);
         session.choices.seek = None;
-        if apply_stream_settings(&mpv, self.curl_prop(), master, live, false) {
+        if apply_stream_settings(&mpv, self.curl_prop(), address, live, false) {
             self.curl_used.store(true, Ordering::SeqCst);
         }
-        session.current_url = master.to_string();
+        session.current_url = address.to_string();
         session.resolved = false;
-        match mpv.command(&["loadfile", master, "replace"]) {
+        match mpv.command(&["loadfile", address, "replace"]) {
             Ok(()) => {
                 session.entry = mpv.number("playlist/0/id").unwrap_or(0.0) as i64;
                 session.http_error = None;
@@ -816,7 +870,13 @@ enum FinishAction {
     Done,
     Retire,
     Continue,
-    RetryCrossOrigin { generation: u64, master: String, live: bool, options: Value },
+    RetryWithFreshEngine {
+        generation: u64,
+        master: String,
+        live: bool,
+        options: Value,
+        failed_variant: Option<String>,
+    },
 }
 
 struct EventLoop {
@@ -862,17 +922,18 @@ impl EventLoop {
             session.resolved = false;
             let had_curl = self.curl_used.load(Ordering::SeqCst);
             let same = iptv_core::hls::same_origin(&master, &session.current_url);
-            if had_curl && !same {
+            if session.filtered_variant.is_some() || (had_curl && !same) {
                 session.entry = -1;
                 session.http_error = None;
                 session.probe_error = None;
                 session.current_url = master.clone();
                 self.discard.store(true, Ordering::SeqCst);
-                return FinishAction::RetryCrossOrigin {
+                return FinishAction::RetryWithFreshEngine {
                     generation,
                     master,
                     live: session.live,
                     options: session.options.clone(),
+                    failed_variant: session.filtered_variant.take(),
                 };
             }
             let use_curl = had_curl && same;
@@ -976,14 +1037,26 @@ impl EventLoop {
                     retire_instance_async(&self.engine, &self.retiring, &self.mpv);
                     break;
                 }
-                FinishAction::RetryCrossOrigin { generation, master, live, options } => {
+                FinishAction::RetryWithFreshEngine {
+                    generation,
+                    master,
+                    live,
+                    options,
+                    failed_variant,
+                } => {
                     drop(session);
                     self.curl_used.store(false, Ordering::SeqCst);
                     retire_instance_async(&self.engine, &self.retiring, &self.mpv);
                     let weak = self.player.clone();
                     std::thread::spawn(move || {
                         if let Some(player) = weak.upgrade() {
-                            player.open_fallback(generation, &master, &options, live);
+                            player.open_fallback(
+                                generation,
+                                &master,
+                                &options,
+                                live,
+                                failed_variant.as_deref(),
+                            );
                         }
                     });
                     break;
@@ -1367,7 +1440,7 @@ mod tests {
             ..Session::default()
         };
         let action = events.finish(&mut session, Some("loading failed".into()));
-        assert!(matches!(action, FinishAction::RetryCrossOrigin { .. }));
+        assert!(matches!(action, FinishAction::RetryWithFreshEngine { .. }));
         assert_eq!(session.probe_error, None);
     }
 
@@ -1415,7 +1488,7 @@ mod tests {
         assert!(matches!(retire_events.finish(&mut retire_session, Some("failed".into())), FinishAction::Retire));
         assert!(retire_discard.load(Ordering::SeqCst), "finish returning Retire did not set discard before unlocking session");
 
-        // 2. finish() returning RetryCrossOrigin must also mark `discard` before releasing `session`.
+        // 2. finish() returning RetryWithFreshEngine must also mark `discard` before releasing `session`.
         let retry_discard = Arc::new(AtomicBool::new(false));
         let retry_events = EventLoop {
             mpv: open_mpv(),
@@ -1441,9 +1514,12 @@ mod tests {
         };
         assert!(matches!(
             retry_events.finish(&mut retry_session, Some("failed".into())),
-            FinishAction::RetryCrossOrigin { .. }
+            FinishAction::RetryWithFreshEngine { .. }
         ));
-        assert!(retry_discard.load(Ordering::SeqCst), "finish returning RetryCrossOrigin did not set discard before unlocking session");
+        assert!(
+            retry_discard.load(Ordering::SeqCst),
+            "finish returning RetryWithFreshEngine did not set discard before unlocking session"
+        );
 
         // 3. engine() must refuse a discarded instance sitting in `engine` and open a fresh one.
         let stale = open_mpv();

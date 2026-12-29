@@ -472,6 +472,7 @@ struct Recorder(Arc<Mutex<Vec<Value>>>, Arc<Probe>);
 #[derive(Default)]
 struct Probe {
     player: std::sync::OnceLock<std::sync::Weak<Player>>,
+    max_height: Option<u32>,
     open_paths: Mutex<Vec<Option<String>>>,
     /// Every keep-awake change, in order.
     awake: Mutex<Vec<bool>>,
@@ -509,8 +510,30 @@ impl Stage for Recorder {
         if let Some(mpv) = self.1.player.get().and_then(std::sync::Weak::upgrade).and_then(|p| p.current()) {
             lock(&self.1.open_paths).push(mpv.get("path"));
         }
-        core().hls_target(url, user_agent, SCREEN, live, cancel)
+        core().hls_target(
+            url,
+            user_agent,
+            self.1.max_height.unwrap_or(SCREEN),
+            live,
+            cancel,
+        )
     }
+    fn retry_live_hls_variant(
+        &self,
+        url: &str,
+        user_agent: &str,
+        failed_variant: &str,
+        cancel: &AtomicBool,
+    ) -> HlsProbe {
+        core().retry_live_hls_target(
+            url,
+            user_agent,
+            self.1.max_height.unwrap_or(SCREEN),
+            failed_variant,
+            cancel,
+        )
+    }
+
     fn filter_folder(&self) -> PathBuf {
         std::env::temp_dir().join(format!("tarsio-test-filters-{}", std::process::id()))
     }
@@ -522,10 +545,26 @@ fn player(extra: &[(&'static str, &str)]) -> (Arc<Player>, Arc<Mutex<Vec<Value>>
 }
 
 fn probed_player(extra: &[(&'static str, &str)]) -> (Arc<Player>, Arc<Mutex<Vec<Value>>>, Arc<Probe>) {
+    probed_player_at_height(extra, SCREEN)
+}
+
+fn probed_player_at_height(
+    extra: &[(&'static str, &str)],
+    max_height: u32,
+) -> (Arc<Player>, Arc<Mutex<Vec<Value>>>, Arc<Probe>) {
     let events: Arc<Mutex<Vec<Value>>> = Arc::default();
-    let probe = Arc::new(Probe::default());
-    let mut player = Player::new(Arc::new(Recorder(Arc::clone(&events), Arc::clone(&probe))), libmpv());
-    player.overrides = extra.iter().map(|(name, value)| (*name, value.to_string())).collect();
+    let probe = Arc::new(Probe {
+        max_height: Some(max_height),
+        ..Probe::default()
+    });
+    let mut player = Player::new(
+        Arc::new(Recorder(Arc::clone(&events), Arc::clone(&probe))),
+        libmpv(),
+    );
+    player.overrides = extra
+        .iter()
+        .map(|(name, value)| (*name, value.to_string()))
+        .collect();
     let player = Arc::new(player);
     let _ = probe.player.set(Arc::downgrade(&player));
     (player, events, probe)
@@ -2114,11 +2153,11 @@ fn live_hls_master_with_subtitles_and_split_segments_keeps_one_connection() {
     let cdn = serve_shared(
         Arc::clone(&shared),
         |path, _| match path {
-            "/v0.ts" | "/v1.ts" => Some(CLIP.repeat(3)),
+            "/v0.ts" | "/v1.ts" => Some(CLIP.repeat(2)),
             "/sub0.vtt" => Some(b"WEBVTT\n\n00:00:00.000 --> 00:00:05.000\noi\n".to_vec()),
             _ => None,
         },
-        false,
+        true,
         false,
     );
     let cdn_base = cdn.base.clone();
@@ -2159,6 +2198,246 @@ fn live_hls_master_with_subtitles_and_split_segments_keeps_one_connection() {
     let log = lock(&shared);
     assert!(log.paths.iter().any(|p| p == "/v0.ts"), "{:?}", log.paths);
     assert_eq!(log.concurrent, 1, "opened {} connections across panel+cdn: {:?}", log.concurrent, log.paths);
+    assert!(
+        log.paths
+            .iter()
+            .all(|path| path != "/sub.m3u8" && path != "/sub0.vtt"),
+        "separate subtitle rendition was requested: {:?}",
+        log.paths
+    );
+}
+
+fn subtitle_master(variant: &str, separate_audio: bool) -> Vec<u8> {
+    let audio = if separate_audio {
+        "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Audio\",DEFAULT=YES,URI=\"audio.m3u8\"\n"
+    } else {
+        ""
+    };
+    let group = if separate_audio {
+        ",AUDIO=\"audio\""
+    } else {
+        ""
+    };
+    format!(
+        "#EXTM3U\n{audio}\
+         #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"Text\",DEFAULT=YES,URI=\"sub.m3u8\"\n\
+         #EXT-X-STREAM-INF:BANDWIDTH=1000000,SUBTITLES=\"subs\"{group}\n{variant}\n"
+    )
+    .into_bytes()
+}
+
+#[test]
+fn live_hls_separate_audio_and_subtitles_keeps_playing() {
+    let _turn = alone();
+    let server = serve_with(
+        |path, _| match path {
+            "/master.m3u8" => Some(subtitle_master("video.m3u8", true)),
+            "/audio.m3u8" | "/video.m3u8" => Some(media_playlist(&SEGMENTS, true)),
+            "/sub.m3u8" => Some(media_playlist(&["/sub.vtt"], true)),
+            "/sub.vtt" => Some(b"WEBVTT\n\n00:00:00.000 --> 00:00:05.000\nText\n".to_vec()),
+            "/s0.ts" | "/s1.ts" | "/s2.ts" => Some(CLIP.repeat(2)),
+            _ => None,
+        },
+        false,
+        false,
+    );
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/master.m3u8", server.base), true);
+    assert!(wait_for(&events, state("playing")), "{:?}", lock(&events));
+    player.shutdown();
+    let log = lock(&server.log);
+    assert!(
+        log.paths.iter().any(|path| path == "/audio.m3u8"),
+        "{:?}",
+        log.paths
+    );
+}
+
+#[test]
+fn live_hls_subtitles_with_single_use_redirect_master_or_variant() {
+    let _turn = alone();
+    let server = serve_with(
+        |path, hit| match (path, hit) {
+            ("/redirect.m3u8", _) => Some(b"REDIRECT /master_once.m3u8".to_vec()),
+            ("/master_once.m3u8", 0) => Some(subtitle_master("video.m3u8", false)),
+            ("/retry.m3u8", 0) => Some(subtitle_master("token.m3u8?token=old", false)),
+            ("/retry.m3u8", 1) => Some(subtitle_master("token.m3u8?token=new", false)),
+            ("/video.m3u8", _) | ("/token.m3u8?token=old" | "/token.m3u8?token=new", 0) => {
+                Some(media_playlist(&SEGMENTS, true))
+            }
+            ("/s0.ts" | "/s1.ts" | "/s2.ts", _) => Some(CLIP.repeat(2)),
+            _ => Some(b"STATUS 403".to_vec()),
+        },
+        false,
+        false,
+    );
+    let (player, events) = player(&SILENT);
+    for (generation, path) in [(1, "redirect.m3u8"), (2, "retry.m3u8")] {
+        open(
+            &player,
+            generation,
+            &format!("{}/{path}", server.base),
+            true,
+        );
+        assert!(
+            wait_for(&events, |event| event["g"] == generation
+                && event["v"] == "playing"),
+            "{:?}",
+            lock(&events)
+        );
+    }
+    player.shutdown();
+    let log = lock(&server.log);
+    let hits = |path: &str| log.paths.iter().filter(|p| p.as_str() == path).count();
+    assert_eq!(hits("/master_once.m3u8"), 1, "{:?}", log.paths);
+    assert_eq!(hits("/retry.m3u8"), 2, "{:?}", log.paths);
+    assert_eq!(hits("/token.m3u8?token=old"), 2, "{:?}", log.paths);
+    assert_eq!(hits("/token.m3u8?token=new"), 1, "{:?}", log.paths);
+    assert_eq!(hits("/sub.m3u8"), 0, "{:?}", log.paths);
+    assert_eq!(log.concurrent, 1, "{:?}", log.paths);
+}
+
+#[test]
+fn live_hls_subtitles_preserves_master_403_and_cancels_recovery() {
+    let _turn = alone();
+    let server = serve_with(
+        |path, hit| match (path, hit) {
+            ("/retry_status.m3u8", 0) => Some(subtitle_master("missing.m3u8", false)),
+            ("/missing.m3u8", _) => Some(b"STATUS 404".to_vec()),
+            ("/recover.m3u8", 0) => Some(subtitle_master("spent.m3u8", false)),
+            ("/recover.m3u8", _) => Some(b"STALL".to_vec()),
+            ("/spent.m3u8", 0) | ("/next.m3u8", _) => Some(media_playlist(&SEGMENTS, true)),
+            ("/s0.ts" | "/s1.ts" | "/s2.ts", _) => Some(CLIP.repeat(2)),
+            _ => Some(b"STATUS 403".to_vec()),
+        },
+        false,
+        false,
+    );
+    let (player, events) = player(&SILENT);
+    open(&player, 1, &format!("{}/denied.m3u8", server.base), true);
+    assert!(
+        wait_for(&events, |event| {
+            event["g"] == 1
+                && event["t"] == "error"
+                && event["msg"]
+                    .as_str()
+                    .is_some_and(|msg| msg.contains("HTTP 403"))
+        }),
+        "{:?}",
+        lock(&events)
+    );
+    open(
+        &player,
+        2,
+        &format!("{}/retry_status.m3u8", server.base),
+        true,
+    );
+    assert!(
+        wait_for(&events, |event| {
+            event["g"] == 2
+                && event["t"] == "error"
+                && event["msg"]
+                    .as_str()
+                    .is_some_and(|msg| msg.contains("HTTP 403"))
+        }),
+        "{:?}",
+        lock(&events)
+    );
+    open(&player, 3, &format!("{}/recover.m3u8", server.base), true);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while lock(&server.log)
+        .paths
+        .iter()
+        .filter(|p| *p == "/recover.m3u8")
+        .count()
+        < 2
+    {
+        assert!(
+            Instant::now() < deadline,
+            "recovery never read the original master again"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    open(&player, 4, &format!("{}/next.m3u8", server.base), true);
+    assert!(
+        wait_for(&events, |event| event["g"] == 4 && event["v"] == "playing"),
+        "{:?}",
+        lock(&events)
+    );
+    player.shutdown();
+    assert!(!lock(&events)
+        .iter()
+        .any(|event| event["g"] == 3 && event["t"] == "error"));
+    let log = lock(&server.log);
+    assert_eq!(log.concurrent, 1, "{:?}", log.paths);
+    assert_eq!(
+        log.paths
+            .iter()
+            .filter(|p| *p == "/retry_status.m3u8")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn live_hls_subtitles_recovers_with_the_next_variant_once() {
+    let _turn = alone();
+    for lower_works in [true, false] {
+        let server = serve_with(
+            move |path, hit| {
+                match (path, hit) {
+                ("/master.m3u8", _) => Some(
+                    format!(
+                        "#EXTM3U\n\
+                         #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"Text\",URI=\"sub.m3u8\"\n\
+                         #EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x1080,SUBTITLES=\"subs\"\n\
+                         high.m3u8?token={hit}\n\
+                         #EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720,SUBTITLES=\"subs\"\n\
+                         low.m3u8?token={hit}\n"
+                    )
+                    .into_bytes(),
+                ),
+                ("/high.m3u8?token=0", _) => Some(b"REDIRECT /redirected.m3u8".to_vec()),
+                ("/redirected.m3u8", 0) => Some(media_playlist(&SEGMENTS, true)),
+                ("/low.m3u8?token=1", _) if lower_works => Some(media_playlist(&SEGMENTS, true)),
+                ("/s0.ts" | "/s1.ts" | "/s2.ts", _) => Some(CLIP.repeat(2)),
+                _ => Some(b"STATUS 404".to_vec()),
+            }
+            },
+            false,
+            false,
+        );
+        let (player, events, _) = probed_player_at_height(&SILENT, 1080);
+        open(&player, 1, &format!("{}/master.m3u8", server.base), true);
+        if lower_works {
+            assert!(wait_for(&events, state("playing")), "{:?}", lock(&events));
+        } else {
+            assert!(
+                wait_for(&events, |event| event["t"] == "error"
+                    && event["msg"]
+                        .as_str()
+                        .is_some_and(|msg| msg.contains("HTTP 404"))),
+                "{:?}",
+                lock(&events)
+            );
+        }
+        player.shutdown();
+        assert_eq!(
+            lock(&events)
+                .iter()
+                .filter(|event| event["t"] == "error")
+                .count(),
+            usize::from(!lower_works)
+        );
+        let log = lock(&server.log);
+        let hits = |path: &str| log.paths.iter().filter(|p| p.as_str() == path).count();
+        assert_eq!(hits("/master.m3u8"), 2, "{:?}", log.paths);
+        assert_eq!(hits("/redirected.m3u8"), 2, "{:?}", log.paths);
+        assert_eq!(hits("/low.m3u8?token=1"), 1, "{:?}", log.paths);
+        assert_eq!(hits("/high.m3u8?token=1"), 0, "{:?}", log.paths);
+        assert_eq!(hits("/sub.m3u8"), 0, "{:?}", log.paths);
+        assert_eq!(log.concurrent, 1, "{:?}", log.paths);
+    }
 }
 
 #[test]

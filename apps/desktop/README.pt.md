@@ -38,10 +38,10 @@ socket da lista antes dos segmentos. Para filmes e séries, só a playlist mestr
 acessos), portanto um filme redirecionado para outro host/porta mantém os dois sockets; do mesmo modo, um segmento HLS
 que redirecione sozinho para outro host/porta abre um segundo socket com libcurl ativo. HLS e DASH são baixados um
 segmento por vez. Uma playlist mestre HLS escolhe a qualidade de maior banda que cabe na tela, com codec suportado e
-o áudio junto. Na dúvida (faixas de legenda ou de câmera, variáveis) o app abre a própria mestre: em servidores comuns
-que honram `Connection: close`, as listas e legendas sequenciais fecham antes dos segmentos (uma conexão); já em
-servidores que ignoram `Connection: close`, em servidores lentos que ainda enviam vídeo quando a legenda é pedida ou
-quando o áudio só existe em faixa separada, são duas conexões, como em todo player.
+o áudio junto. Em HLS ao vivo, uma variante com áudio integrado é reproduzida sem as legendas fornecidas
+em uma playlist separada. Legendas embutidas e de conteúdo sob demanda continuam disponíveis. Quando o app
+não consegue escolher uma variante, ele abre a mestre, e faixas separadas podem usar conexões simultâneas.
+Se o app não consegue ler a lista mestre antes, ele a abre por inteiro.
 
 Ainda não há: gravação (escondida), Chromecast, busca por voz.
 

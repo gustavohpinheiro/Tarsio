@@ -747,20 +747,70 @@ impl Runtime {
         live: bool,
         cancel: &AtomicBool,
     ) -> iptv_core::hls::HlsProbe {
-        use iptv_core::hls::{HlsProbe, HlsTarget};
+        self.probe_hls_target(url, user_agent, (referer, max_height), live, None, cancel)
+    }
+
+    /// Resolve a fresh live variant for playback without spending its first request on a probe.
+    pub fn retry_live_hls_target(
+        &self,
+        url: &str,
+        user_agent: &str,
+        max_height: u32,
+        failed_variant: &str,
+        cancel: &AtomicBool,
+    ) -> iptv_core::hls::HlsProbe {
+        self.probe_hls_target(
+            url,
+            user_agent,
+            (None, max_height),
+            true,
+            Some(failed_variant),
+            cancel,
+        )
+    }
+
+    fn probe_hls_target(
+        &self,
+        url: &str,
+        user_agent: &str,
+        (referer, max_height): (Option<&str>, u32),
+        live: bool,
+        failed_variant: Option<&str>,
+        cancel: &AtomicBool,
+    ) -> iptv_core::hls::HlsProbe {
+        use iptv_core::hls::HlsProbe;
         const MASTER_DEADLINE: Duration = Duration::from_secs(5);
         let http_code = |err: &iptv_net::NetError| match err {
             iptv_net::NetError::Http(code) => Some(*code),
             _ => None,
         };
         let started = std::time::Instant::now();
-        let (address, body) = match self.fetch_hls(url, user_agent, referer, MASTER_DEADLINE, cancel) {
-            Ok(ok) => ok,
-            Err(err) => return HlsProbe { target: None, status: http_code(&err) },
-        };
-        let Some(target) = iptv_core::hls::inspect_target(&body, &address, max_height) else {
+        let (address, body) =
+            match self.fetch_hls(url, user_agent, referer, MASTER_DEADLINE, cancel) {
+                Ok(ok) => ok,
+                Err(err) => {
+                    return HlsProbe {
+                        target: None,
+                        status: http_code(&err),
+                    }
+                }
+            };
+        let Some(mut target) = iptv_core::hls::inspect_playback_target(
+            &body,
+            &address,
+            max_height,
+            live,
+            failed_variant,
+        ) else {
             return HlsProbe::default();
         };
+        if failed_variant.is_some() {
+            let target = (!target.master || target.url != address).then_some(target);
+            return HlsProbe {
+                target,
+                status: None,
+            };
+        }
         if !live || !target.master || target.url == address {
             return HlsProbe { target: Some(target), status: None };
         }
@@ -768,39 +818,32 @@ impl Runtime {
             return HlsProbe::default();
         }
         let left = MASTER_DEADLINE.saturating_sub(started.elapsed());
-        let chosen = target.url;
         if left.is_zero() {
             return HlsProbe {
-                target: Some(HlsTarget { url: chosen, master: true, segments: Vec::new(), same_origin: false }),
+                target: Some(target),
                 status: None,
             };
         }
-        match self.fetch_hls(&chosen, user_agent, referer, left, cancel) {
+        match self.fetch_hls(&target.url, user_agent, referer, left, cancel) {
             Ok((var_address, var_body)) => {
                 if cancel.load(Ordering::SeqCst) {
                     return HlsProbe::default();
                 }
                 if let Some(inspected) = iptv_core::hls::inspect_target(&var_body, &var_address, max_height) {
                     if !inspected.master {
-                        return HlsProbe {
-                            target: Some(HlsTarget {
-                                url: inspected.url,
-                                master: true,
-                                segments: inspected.segments,
-                                same_origin: inspected.same_origin,
-                            }),
-                            status: None,
-                        };
+                        target.segments = inspected.segments;
+                        target.same_origin = inspected.same_origin;
                     }
                 }
+                target.url = var_address;
                 HlsProbe {
-                    target: Some(HlsTarget { url: var_address, master: true, segments: Vec::new(), same_origin: false }),
+                    target: Some(target),
                     status: None,
                 }
             }
             Err(_) if cancel.load(Ordering::SeqCst) => HlsProbe::default(),
             Err(err) => HlsProbe {
-                target: Some(HlsTarget { url: chosen, master: true, segments: Vec::new(), same_origin: false }),
+                target: Some(target),
                 status: http_code(&err),
             },
         }
